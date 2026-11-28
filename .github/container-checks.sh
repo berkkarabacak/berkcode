@@ -22,7 +22,10 @@ check "no extra privileges" '[ALL]' "$(docker inspect -f '{{.HostConfig.CapDrop}
 check "published on the host's 127.0.0.1 only" 127.0.0.1 "$(docker inspect -f '{{(index (index .HostConfig.PortBindings "4280/tcp") 0).HostIp}}' agent-runner)"
 check "the app's code is read-only for it" no "$(yes_if docker exec agent-runner touch /app/probe)"
 check "Kimi Code CLI is installed" yes "$(yes_if docker exec agent-runner kimi --version)"
-check "Claude's engine for Linux is installed" yes "$(yes_if docker exec -w /app agent-runner node -e "require.resolve('@anthropic-ai/claude-agent-sdk-linux-x64/package.json')")"
+arch="$(docker exec agent-runner node -p process.arch)"
+check "Claude's engine for Linux ($arch) is installed" yes "$(yes_if docker exec -w /app agent-runner node -e "require.resolve('@anthropic-ai/claude-agent-sdk-linux-$arch/package.json')")"
+check "the log is rotated (json-file, 3 x 10 MB)" json-file "$(docker inspect -f '{{.HostConfig.LogConfig.Type}}' agent-runner)"
+check "the HTTPS front (Caddy) runs with the host's network" host "$(docker inspect -f '{{.HostConfig.NetworkMode}}' agent-runner-https 2>/dev/null)"
 for _ in $(seq 1 45); do [ "$(docker inspect -f '{{.State.Health.Status}}' agent-runner)" = healthy ] && break; sleep 2; done
 check "Docker's health check reports healthy" healthy "$(docker inspect -f '{{.State.Health.Status}}' agent-runner)"
 inside="$(docker exec agent-runner node -e "fetch('http://127.0.0.1:4280/mcp/x', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(async (r) => console.log(r.status, await r.text()))")"

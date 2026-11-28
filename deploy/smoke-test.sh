@@ -1,14 +1,29 @@
 #!/usr/bin/env bash
 # Checks the web version of Claude Agent Runner from the outside, without changing anything in it (it signs in and
 # out once, makes, uses and removes one access token for Claude Code, and never prints the password or the token).
-#   /opt/agent-runner/deploy/smoke-test.sh                                        the container on this server, as root
-#   BASE=https://agents.berkkarabacak.com /opt/agent-runner/deploy/smoke-test.sh  the public address
+#   /opt/agent-runner/deploy/smoke-test.sh                                   the container on this server, as root
+#   BASE=https://agents.example.com /opt/agent-runner/deploy/smoke-test.sh   the public address (from anywhere)
 # Prints one line per check and exits with the number of failed checks (0: everything works).
+# For tests: RESOLVE=127.0.0.1 sends the requests for BASE's host name to that address; INSECURE=1 accepts a test
+# certificate.
 set -uo pipefail
 
-BASE="${BASE:-http://127.0.0.1:4280}"
+# The port and the data folder chosen with deploy/run.sh (readable as root on the server).
+# shellcheck source=deploy/config.sh
+. "$(dirname "$0")/config.sh"
+load_config
+BASE="${BASE:-http://127.0.0.1:${PORT:-4280}}"
 HOST_HEADER="${HOST_HEADER:-}"
-PASSWORD_FILE="${PASSWORD_FILE:-/var/lib/agent-runner/app/initial-password.txt}"
+PASSWORD_FILE="${PASSWORD_FILE:-${DATA:-/var/lib/agent-runner}/app/initial-password.txt}"
+curl_extra=()
+if [ -n "${RESOLVE:-}" ]; then
+  base_host="${BASE#*://}"
+  base_host="${base_host%%[:/]*}"
+  base_port=443
+  case "$BASE" in http://*) base_port=80 ;; esac
+  curl_extra+=(--resolve "$base_host:$base_port:$RESOLVE")
+fi
+if [ "${INSECURE:-}" = 1 ]; then curl_extra+=(-k); fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -20,7 +35,7 @@ failed=0
 req() {
   local method="$1" path="$2"
   shift 2
-  local args=(-s -o "$body" -D "$headers" -w '%{http_code}' -X "$method")
+  local args=(-s -o "$body" -D "$headers" -w '%{http_code}' -X "$method" ${curl_extra[@]+"${curl_extra[@]}"})
   if [ -n "$HOST_HEADER" ]; then args+=(-H "Host: $HOST_HEADER" -H "X-Forwarded-Proto: https"); fi
   curl "${args[@]}" "$@" "$BASE$path" || echo 000
 }

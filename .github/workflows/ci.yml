@@ -1,5 +1,5 @@
-# The tests on Linux, and the web version's container built and checked exactly the way it is deployed
-# (deploy/HANDOVER.md). Runs on GitHub's own machines; nothing here touches a real server.
+# The tests on Linux, and the web version deployed exactly as deploy/HANDOVER.md describes it, on an x86-64 and on an
+# ARM64 server. Runs on GitHub's own machines; nothing here touches a real server.
 name: CI
 
 on:
@@ -24,19 +24,42 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: The server scripts pass shellcheck
+        run: shellcheck -x -S warning deploy/*.sh .github/container-checks.sh
 
   container:
-    name: Web version in Docker
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: Web version on a ${{ matrix.arch }} server
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            runner: ubuntu-latest
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - name: Build and start it with deploy/run.sh, as on the server
-        run: sudo PUBLIC_URL=https://agents.example.test bash deploy/run.sh
+      - name: Install and start it with deploy/run.sh, as on a server
+        run: sudo DOMAIN=agents.example.test bash deploy/run.sh
       - name: The checks from the handover (deploy/smoke-test.sh)
         run: sudo bash deploy/smoke-test.sh
+      - name: HTTPS in front of it with deploy/https.sh (a test certificate)
+        run: sudo TLS=internal bash deploy/https.sh
+      - name: The same checks through HTTPS
+        run: sudo BASE=https://agents.example.test RESOLVE=127.0.0.1 INSECURE=1 bash deploy/smoke-test.sh
       - name: How the container runs, and a whole chat inside it
         run: bash .github/container-checks.sh
-      - name: App log
+      - name: An update (deploy/run.sh without settings) keeps the settings and the data
+        run: |
+          before="$(sudo sha256sum /var/lib/agent-runner/app/initial-password.txt)"
+          sudo bash deploy/run.sh
+          test "$before" = "$(sudo sha256sum /var/lib/agent-runner/app/initial-password.txt)"
+          sudo grep -qx 'DOMAIN=agents.example.test' /etc/agent-runner/run.env
+          sudo BASE=https://agents.example.test RESOLVE=127.0.0.1 INSECURE=1 bash deploy/smoke-test.sh
+      - name: Logs
         if: always()
-        run: docker logs --tail 80 agent-runner 2>&1 || true
+        run: |
+          docker logs --tail 80 agent-runner 2>&1 || true
+          docker logs --tail 40 agent-runner-https 2>&1 || true

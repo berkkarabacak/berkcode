@@ -1,25 +1,87 @@
 #!/usr/bin/env bash
-# Builds the Claude Agent Runner image and (re)starts its container. Run as root:
-#   /opt/agent-runner/deploy/run.sh
-# Run it again for every update: the data stays in /var/lib/agent-runner, and running agent work is stopped and
-# recorded before the old container goes. Settings can be changed with environment variables (see below).
+# Builds the Claude Agent Runner image and (re)starts its container, on any Linux server with Docker. Run as root.
+#   First install:  DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh
+#   Every update:   /opt/agent-runner/deploy/run.sh        (the settings of the first install are kept)
+# The data stays in the data folder; agent work that is running is stopped and recorded before the old container goes.
+#
+# Settings (environment variables; saved in /etc/agent-runner/run.env):
+#   DOMAIN        the address people will open, without https:// (needed at the first install)
+#   PUBLIC_URL    instead of DOMAIN: the full address, for example http://10.0.0.5:8080 in a private network
+#   PORT          the port on 127.0.0.1 where the web server in front reaches the app (default 4280)
+#   DATA          the data folder (default /var/lib/agent-runner)
+#   CPUS, MEMORY  the container's limits (default 1 CPU and 1536m)
+#   TZ_NAME       the time zone of the app's log (default Europe/Istanbul)
+#   NETWORK       also join this Docker network, for a web server that runs in Docker (it reaches agent-runner:4280)
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=deploy/config.sh
+. "$APP_DIR/deploy/config.sh"
 NAME="${NAME:-agent-runner}"
 IMAGE="${IMAGE:-claude-agent-runner:latest}"
-DATA="${DATA:-/var/lib/agent-runner}"
+
+fail() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || fail "Run this as root (for example with sudo)."
+command -v docker >/dev/null 2>&1 || fail "Docker is not installed (see deploy/HANDOVER.md, section 3)."
+docker info >/dev/null 2>&1 || fail "Docker is installed but not running. Start it, for example: systemctl enable --now docker"
+security="$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null || true)"
+if grep -q rootless <<<"$security"; then
+  fail "This Docker runs rootless. This script needs the Docker system service that runs as root."
+fi
+
+load_config
 PORT="${PORT:-4280}"
-PUBLIC_URL="${PUBLIC_URL:-https://agents.berkkarabacak.com}"
-TZ_NAME="${TZ_NAME:-Europe/Istanbul}"
+DATA="${DATA:-/var/lib/agent-runner}"
 CPUS="${CPUS:-1}"
 MEMORY="${MEMORY:-1536m}"
+TZ_NAME="${TZ_NAME:-Europe/Istanbul}"
+NETWORK="${NETWORK:-}"
 
-echo "== Building $IMAGE from $APP_DIR"
+[ -n "${DOMAIN:-}${PUBLIC_URL:-}" ] || fail "Say where people will open the app, for example: DOMAIN=agents.example.com $0"
+if [ -n "${DOMAIN:-}" ] && ! [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then
+  fail "DOMAIN must be a host name such as agents.example.com (without https:// and without a path)."
+fi
+if [ -n "${PUBLIC_URL:-}" ] && ! [[ "$PUBLIC_URL" =~ ^https?://[^/]+/?$ ]]; then
+  fail "PUBLIC_URL must look like https://agents.example.com or http://10.0.0.5:8080 (no path)."
+fi
+[[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || fail "PORT must be a number from 1 to 65535."
+[[ "$DATA" == /?* ]] && [ "$DATA" != / ] || fail "DATA must be a full path such as /var/lib/agent-runner."
+[[ "$CPUS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "CPUS must be a number such as 1 or 1.5."
+[[ "$MEMORY" =~ ^[0-9]+[kKmMgG]?$ ]] || fail "MEMORY must look like 1536m or 2g."
+if [ -n "$NETWORK" ]; then
+  docker network inspect "$NETWORK" >/dev/null 2>&1 || fail "There is no Docker network \"$NETWORK\" (see: docker network ls)."
+fi
+APP_URL="$(app_url)"
+save_config
+
+echo "== Building $IMAGE from $APP_DIR (the first build takes a few minutes)"
 docker build --pull -t "$IMAGE" "$APP_DIR"
 
 echo "== Data folder $DATA (owned by the container's user 10001, private)"
 install -d -m 700 -o 10001 -g 10001 "$DATA"
+# On servers with SELinux (Red Hat, Fedora, Rocky, Alma, ...) the folder needs the container label.
+VOLUME_LABEL=""
+if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then VOLUME_LABEL=":Z"; fi
+
+# Limits keep a shared server responsive: by default at most 1 CPU at low priority, 1.5 GB of memory without swap.
+# A limit the kernel cannot enforce is left out (Docker would refuse to start the container otherwise).
+info="$(docker info 2>&1 || true)"
+limits=(--cpu-shares 256 --pids-limit 512)
+if grep -q 'No cpu cfs quota support' <<<"$info"; then
+  echo "NOTE: this kernel cannot limit CPU time, so the CPU limit is left out."
+else
+  limits+=(--cpus "$CPUS")
+fi
+if grep -q 'No memory limit support' <<<"$info"; then
+  echo "NOTE: this kernel cannot limit memory, so the memory limit is left out."
+else
+  limits+=(--memory "$MEMORY")
+  grep -q 'No swap limit support' <<<"$info" || limits+=(--memory-swap "$MEMORY")
+fi
 
 if docker container inspect "$NAME" >/dev/null 2>&1; then
   echo "== Stopping the old container (active agent runs are stopped and recorded)"
@@ -27,16 +89,16 @@ if docker container inspect "$NAME" >/dev/null 2>&1; then
   docker rm "$NAME" >/dev/null
 fi
 
-echo "== Starting $NAME on 127.0.0.1:$PORT"
-# Limits keep a shared server responsive: by default at most 1 CPU at low priority, 1.5 GB of memory without swap.
-docker run -d --name "$NAME" --restart unless-stopped \
-  -e RUNNER_PUBLIC_URL="$PUBLIC_URL" -e TZ="$TZ_NAME" \
-  -p "127.0.0.1:$PORT:4280" \
-  -v "$DATA:/data" \
-  --cpus "$CPUS" --cpu-shares 256 --memory "$MEMORY" --memory-swap "$MEMORY" --pids-limit 512 \
-  --security-opt no-new-privileges --cap-drop ALL \
-  --log-opt max-size=10m --log-opt max-file=3 \
-  "$IMAGE" >/dev/null
+echo "== Starting $NAME for $APP_URL, on 127.0.0.1:$PORT"
+run=(-d --name "$NAME" --restart unless-stopped
+  -e RUNNER_PUBLIC_URL="$APP_URL" -e TZ="$TZ_NAME"
+  -p "127.0.0.1:$PORT:4280"
+  -v "$DATA:/data$VOLUME_LABEL"
+  "${limits[@]}"
+  --security-opt no-new-privileges --cap-drop ALL
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3)
+if [ -n "$NETWORK" ]; then run+=(--network "$NETWORK"); fi
+docker run "${run[@]}" "$IMAGE" >/dev/null
 
 echo "== Waiting for the app"
 for _ in $(seq 1 30); do
@@ -45,6 +107,7 @@ for _ in $(seq 1 30); do
     if [ -f "$DATA/app/initial-password.txt" ]; then
       echo "The sign-in password is in $DATA/app/initial-password.txt (never print it into logs or chats)."
     fi
+    echo "Settings saved in $CONFIG_FILE. Next: HTTPS for $APP_URL (deploy/HANDOVER.md, section 5), then deploy/smoke-test.sh."
     exit 0
   fi
   sleep 2

@@ -1,184 +1,198 @@
-# Claude Agent Runner: putting it online at agents.berkkarabacak.com
+# Claude Agent Runner: deploying the web version on a Linux server
 
-For the AI that deploys and runs it: the system manager of Berk's new server. Written on 2026-11-24 (updated on
-2026-11-28) by Claude, the session that built the app. Berk (the owner) is the system manager's boss: his word decides. I have not installed
-anything on any server; I built and tested the app and this package, and checked DNS from outside.
+For whoever deploys and runs it: a person or an AI system administrator. Written by Claude (the session that built
+the app) for Berk Karabacak, the owner, on 2026-11-28. Berk's word decides.
 
 This file holds no passwords or keys, only where they are. Keep it that way.
 
+**The short version**, for an experienced administrator (as root; the details are in sections 3 to 6):
+
+```bash
+git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner
+DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh   # the address Berk chose, already pointing to this server
+/opt/agent-runner/deploy/https.sh                          # only if nothing listens on ports 80 and 443 (else section 5)
+/opt/agent-runner/deploy/smoke-test.sh                     # ends with "All checks passed."
+```
+
+Then hand over to Berk (section 6) and report to him (section 11).
+
 ## 1. What it is
-- **Claude Agent Runner**: AI coding agents that build software projects for Berk, his father and his friends, by chat
+- **Claude Agent Runner**: AI coding agents that build software projects for Berk, his family and his friends, by chat
   in the browser and on schedules. Two agents: **Claude** (Anthropic API, Berk's key, billed per use) and **Kimi Code
   CLI** (Berk's Kimi subscription).
-- **The web version**: everybody opens one address and signs in with **one shared password**. Everybody sees and works
-  on the same projects.
-- **Code**: https://github.com/berkkarabacak/berkcode (public, branch `main`). The same code is Berk's Windows app;
-  the web version is that app in *server mode* (`RUNNER_SERVER=1`), packaged as one Docker container.
-- **Claude Code** (Berk's own) can also use the agents, through `https://agents.berkkarabacak.com/api/mcp` with an
-  access token Berk makes in the app (Settings → Use from Claude Code). It goes through the same nginx site: nothing
-  extra to set up. Its answers stream for up to 10 minutes, which the nginx settings in section 9 already allow.
+- **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
+  same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
+  app.
+- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.1.0 or newer). The web version
+  is the app in *server mode*, packaged as one Docker image that is built on the server from this code.
+- **What it adds to a server, and nothing else:**
+  - the Docker container `agent-runner` (the app), published on `127.0.0.1` only;
+  - its data folder, `/var/lib/agent-runner` unless chosen otherwise;
+  - its settings, `/etc/agent-runner/run.env`;
+  - for HTTPS, either a site in the server's existing web server, or one more container, `agent-runner-https` (Caddy),
+    when the server has no web server.
 
-## 2. Where it goes
-- **The new server, `2.28.215.62`.** Berk is moving his sites there now. **Not** the old server `2.28.215.22`: nothing
-  of this app runs there, and nothing should.
-- **Address: `https://agents.berkkarabacak.com`.**
-- **DNS** is at Namecheap (Berk's login). It needs one A record: host `agents`, value `2.28.215.62`.
-  - **On 2026-11-24 that record did not exist yet.** Berk adds it.
-  - While the move runs, `berkkarabacak.com` itself answers with either IP depending on the resolver. That does not
-    matter for this subdomain, which has its own record.
-- **Certificate**: Let's Encrypt through certbot (webroot `/var/www/certbot`), like the other sites.
-- **Access**: your usual root access to the new server. Nothing here needs another login.
+## 2. Rules (binding)
+- **Only add.** Do not stop, change or remove other sites, services or their configuration. In a shared web server,
+  add a new site file, test the configuration before every reload (`nginx -t`, `apachectl configtest`), and reload,
+  never restart.
+- **Back up first.** Before changing any existing file: `cp file file.bak-$(date +%F)`, and write down how to undo it.
+- **Secrets.** Never print, paste into a chat or ticket, or commit:
+  - the sign-in password (`<data folder>/app/initial-password.txt`), except when you hand it to Berk privately
+    (section 6);
+  - the Claude API key, Kimi's login (in `<data folder>/home/`) and Claude Code access tokens.
 
-## 3. What runs where
-
-| Part | Where |
-|---|---|
-| App | Docker container `agent-runner` (image `claude-agent-runner:latest`), restart policy `unless-stopped`, published only on `127.0.0.1:4280`. Health check: `curl -s http://127.0.0.1:4280/api/ping` |
-| Code checkout | `/opt/agent-runner`, a git clone of the repository. The image is built from it with `deploy/run.sh`. |
-| Data | `/var/lib/agent-runner` (owner uid 10001, mode 700). `app/`: the database `app.db` (projects, chats, memory, settings, the Claude key), its daily copies in `app/db-backups/`, restore points, logs. `projects/`: the folders the agents work in. `home/`: the agents' home (Kimi's login and sessions). |
-| Limits | 1 CPU at low priority, 1.5 GB of memory without swap, 512 processes, no capabilities, unprivileged user. The container cannot see the host's files or the services the host only offers on `127.0.0.1`. On a big server raise them with `CPUS=` and `MEMORY=` (section 5, step 4). |
-| nginx | `/etc/nginx/sites-available/agents.berkkarabacak.com`, linked in `sites-enabled`. Its content is in section 9. |
-| Certificate | `/etc/letsencrypt/live/agents.berkkarabacak.com/` |
-| Logs | `docker logs agent-runner` (rotated, 3 × 10 MB) |
-
-## 4. Rules (binding)
-- **Only add.**
-  - Do not stop, change or remove other sites, services or their nginx files, above all while the move to this
-    server is running. Agree the timing with whoever moves the other sites.
-  - Run `nginx -t` before every `systemctl reload nginx`. Never restart nginx for this app.
-- **Secrets.** Never print, paste or commit:
-  - the sign-in password, `/var/lib/agent-runner/app/initial-password.txt`;
-  - the Claude API key (in the app's database);
-  - Kimi's login, in `/var/lib/agent-runner/home/`.
-
-  Do not enter the Claude key or log in to Kimi yourself: Berk does that (section 6).
-- **Load.**
-  - Start the first build while the server is quiet: it uses up to 2 CPUs for a few minutes.
-  - Keep the container's limits.
-- **Back up first.** Before changing any existing file: `cp file file.bak-$(date +%F)`, and write down the undo command.
+  Do not enter a Claude key or log in to Kimi with your own accounts: Berk does that (section 6).
+- **Load.** Start the first build while the server is quiet (a few minutes, up to 2 CPUs). Keep the container's
+  limits on a shared server.
 - **Ask Berk** whenever something here does not match the server.
 
-## 5. First deployment (as root on 2.28.215.62)
-1. **Right server, DNS in place.**
-   - `hostname -I` lists `2.28.215.62`, or `curl -s https://ifconfig.me` prints it.
-   - `dig +short agents.berkkarabacak.com @1.1.1.1` prints `2.28.215.62`. If it does not, stop: Berk adds the record
-     (section 2). Then wait until it resolves.
-2. **What must be there.** Install only what is missing:
-   - **Docker:** `docker run --rm hello-world` works. If Docker is missing: `apt-get install -y docker.io`. If it is
-     installed but fails, the server may be a Proxmox container without "nesting": stop and tell Berk.
-   - **Tools:** `nginx -v`, `certbot --version`, `git --version` and `curl --version` all answer. For any that is
-     missing: `apt-get install -y nginx certbot git curl`.
-   - **Webroot:** `install -d /var/www/certbot`
-   - **Firewall:** ports 80 and 443 are open (`ufw status`, if ufw is active).
-   - **Port:** 4280 is free on 127.0.0.1 (`ss -ltn | grep ':4280 '` prints nothing).
-   - **Room:** `df -h /` shows at least 5 GB free, and `free -m` at least 2 GB available.
-3. **Code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`. If it is already there:
-   `git -C /opt/agent-runner pull`.
-4. **Build and start:** `/opt/agent-runner/deploy/run.sh`
-   - It builds the image, creates `/var/lib/agent-runner`, starts the container with its limits and waits for the app.
-   - It ends with `OK: {"app":"claude-agent-runner",...}` and says where the password file is.
-   - On a server with spare capacity: `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`.
+## 3. What the server needs
 
-   Then check:
-   - `docker ps --filter name=agent-runner` shows `(healthy)` after about 40 seconds;
-   - `docker logs --tail 20 agent-runner` ends with `Claude Agent Runner ... is running at http://127.0.0.1:4280`;
-   - `docker stats --no-stream agent-runner` shows the memory limit (`1.5GiB`). If Docker warned that limits are not
-     supported, stop and tell Berk.
-5. **nginx, step 1** (only what certbot needs):
-   - Write the first file from section 9 to `/etc/nginx/sites-available/agents.berkkarabacak.com`.
-   - Link it: `ln -s /etc/nginx/sites-available/agents.berkkarabacak.com /etc/nginx/sites-enabled/`
-   - Reload: `nginx -t && systemctl reload nginx`
-6. **Certificate:**
-   - Run `certbot certonly --webroot -w /var/www/certbot -d agents.berkkarabacak.com --deploy-hook 'systemctl reload nginx'`.
-   - If certbot asks for an e-mail address because it is new on this server, ask Berk which one.
-   - Check that renewals are scheduled: `systemctl list-timers | grep certbot`.
-7. **nginx, step 2:**
-   - Replace the file with the second one from section 9. If the other sites include common TLS settings, use the
-     same lines.
-   - Reload: `nginx -t && systemctl reload nginx`
-8. **Test from outside.** On the server itself, add `--resolve agents.berkkarabacak.com:443:127.0.0.1`:
-   - `curl -sI https://agents.berkkarabacak.com/` gives `302` with `location: /login`;
-   - `curl -s https://agents.berkkarabacak.com/login | grep -c 'Enter the password you were given'` prints `1`;
-   - `curl -s -o /dev/null -w '%{http_code}\n' https://agents.berkkarabacak.com/api/projects` prints `401`;
-   - `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://agents.berkkarabacak.com/mcp/x` prints `404`;
-   - `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://agents.berkkarabacak.com/api/mcp` prints `401` (Claude
-     Code's address, which needs an access token);
-   - `curl -sI http://agents.berkkarabacak.com/` gives `301` to `https://`.
+| What | Needed |
+|---|---|
+| System | 64-bit Linux on **x86-64 or ARM64**: Ubuntu, Debian, Fedora, RHEL, Rocky, Alma and the like, with root access. Tested on Ubuntu 24.04, on both. |
+| Docker | **Docker Engine** 20.10 or newer, as the system service that runs as root (not rootless Docker). If it is missing: Debian/Ubuntu `apt-get install -y docker.io`; other systems Docker CE from <https://docs.docker.com/engine/install/> (Podman's `podman-docker` is not tested). Then `systemctl enable --now docker`. |
+| Tools | `git` and `curl`: `apt-get install -y git curl` or `dnf install -y git curl`. |
+| Memory | **2 GB or more** (the app may use up to 1.5 GB). On a 1 GB server: `MEMORY=800m` (section 10), and swap. |
+| Disk | About **5 GB free** for the image, plus room for the projects, which live in the data folder. |
+| Address | A domain or subdomain, for example `agents.example.com`, chosen by Berk, with a DNS **A record** pointing to this server (and an AAAA record only if the server is reachable over IPv6). Whoever manages the domain creates it. |
+| Ports | **80 and 443** open to the internet, for HTTPS and its certificate: `ufw allow 80,443/tcp`, or `firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload`, and the cloud provider's firewall. |
+| Internet | Outgoing HTTPS: for the build to Docker Hub, GitHub, `registry.npmjs.org` and `code.kimi.com`; while running to `api.anthropic.com` and Kimi's servers. |
 
-   **All checks at once:** `/opt/agent-runner/deploy/smoke-test.sh`
-   - It also signs in and out once, reading the password file without printing it, and makes, uses and removes one
-     access token for Claude Code. Run it as root on the server, or from anywhere with
-     `BASE=https://agents.berkkarabacak.com /opt/agent-runner/deploy/smoke-test.sh`.
-   - It ends with `All checks passed.`
-   - GitHub runs the same checks on every change: the "CI" workflow builds this container with `deploy/run.sh`.
+## 4. Install (as root)
+1. **Check the server.**
+   - `docker run --rm hello-world` works; `git --version` and `curl --version` answer.
+   - `getent hosts agents.example.com` (Berk's address) shows this server's public IP. If it does not, the DNS record
+     is missing or not visible yet: wait, or ask Berk.
+   - `free -m` shows at least 2 GB; `df -h /var/lib` shows at least 5 GB free.
+2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
+   (if it is already there: `git -C /opt/agent-runner pull`).
+3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.1.0"}` and
+     where the password file is.
+   - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
+   - If port 4280 is taken on this server, or the data should live elsewhere, add for example
+     `PORT=4290 DATA=/srv/agent-runner`. Section 10 lists all settings.
+   - `docker ps --filter name=agent-runner` shows `(healthy)` after about 40 seconds.
+4. **HTTPS:** section 5.
+5. **Check everything**, on the server: `/opt/agent-runner/deploy/smoke-test.sh`, then through the public address:
+   `BASE=https://agents.example.com /opt/agent-runner/deploy/smoke-test.sh`.
+   - Each ends with `All checks passed.`
+   - It signs in and out once, reading the password file without printing it, and makes, uses and removes one access
+     token.
+6. **Hand over** to Berk (section 6), and **report** to him (section 11).
+
+## 5. HTTPS: one of three ways
+The app answers only on `127.0.0.1:4280` (or the `PORT` chosen). Something must serve `https://<address>` and pass the
+requests on to it. To see what the server has: `ss -ltnp | grep -E ':(80|443) '`.
+
+**a. Nothing listens on ports 80 and 443** (a new server): `/opt/agent-runner/deploy/https.sh`
+- It starts Caddy as the container `agent-runner-https`. Caddy gets the certificate from Let's Encrypt by itself and
+  renews it.
+- It ends with `OK: https://<address> answers.` The certificate can take a minute; the DNS record and ports 80 and 443
+  must be in place.
+- Optional: `EMAIL=admin@example.com /opt/agent-runner/deploy/https.sh`, for the certificate authority's expiry notices.
+- Its configuration is `/etc/agent-runner/Caddyfile`, written by the script.
+
+**b. The server already has nginx, Apache or Caddy:** add a site for the address with the configuration from section 9,
+and get its certificate the way the server's other sites get theirs (for example with certbot).
+
+**c. The web server runs in Docker** (Traefik, Nginx Proxy Manager, Caddy, ...): put the app into that web server's
+Docker network, and point the new site at `http://agent-runner:4280`.
+- `NETWORK=<that network> /opt/agent-runner/deploy/run.sh` (`docker network ls` lists the networks).
+- Then add the site in that web server, like its other sites.
+
+Whichever way: the web server must pass on the host name (`Host`) and the client's address (`X-Forwarded-For`,
+`X-Forwarded-Proto`), and must not buffer or cut off long answers. The app streams live updates and Claude Code's
+answers, for up to 10 minutes with a sign of life every 15 seconds. It sends `X-Accel-Buffering: no`, so nginx-based
+web servers stream without changes.
 
 ## 6. Handing over to Berk
 - **Password.**
-  - The app made it at its first start: three words and a number, in `/var/lib/agent-runner/app/initial-password.txt`.
-  - Tell Berk where it is. He reads it himself.
-  - He can change it in the app (Settings → Sign-in password); the file is deleted then.
+  - The app made one at its first start: three words and a number, in `/var/lib/agent-runner/app/initial-password.txt`
+    (with another data folder: `<data folder>/app/initial-password.txt`).
+  - Give it to Berk **privately**: a direct message to him, never a group, ticket or log.
+  - He changes it in the app (Settings → Sign-in password), which deletes the file.
 - **Claude:** Berk signs in and enters his Claude API key under Settings → Claude API key → Test key.
 - **Kimi:**
   - Run `docker exec -it agent-runner kimi login`. It prints a web address and a code. If your shell has no terminal,
     leave out `-it`.
-  - Give both to Berk. He confirms the code with his Kimi account (his phone is fine), and the command then ends by
-    itself.
+  - Send both to Berk. He confirms the code with his Kimi account (his phone is fine), and the command ends by itself.
   - Then, in the app: Settings → Kimi Code CLI → Check again.
-- **Sharing:** Berk then gives his father and friends the address and the password.
+- **Claude Code** (Berk, when he wants it): Settings → Use from Claude Code → Make an access token.
+- **Sharing:** Berk gives his family and friends the address and the password.
 
-## 7. How a change reaches users
-**By hand. Nothing deploys by itself.** Berk's changes land on `main` on GitHub. Release one when Berk asks:
+## 7. Updates and going back
+**Nothing updates by itself.** Release a new version when Berk asks:
 
-```
+```bash
 cd /opt/agent-runner && git pull && deploy/run.sh
 ```
 
-- **What it does:** it builds the new version, stops the old container gracefully and starts the new one. Active
-  agent runs are stopped and recorded, waiting chat messages are kept, and the data stays.
-- **When:** if you can, release while no agent is working (`docker logs --tail 20 agent-runner`).
-- **Undo:**
-  - Find the commit to go back to: `git -C /opt/agent-runner log --oneline -5`.
+- It builds the new version, stops the old container gracefully and starts the new one with the same settings. Agent
+  work that is running is stopped and recorded, waiting chat messages are kept, and the data stays.
+- If you can, release while no agent is working (`docker logs --tail 20 agent-runner`).
+- `deploy/https.sh` only needs to run again when the address changes.
+- **Going back:**
+  - Find the commit: `git -C /opt/agent-runner log --oneline -5`.
   - Go back: `git -C /opt/agent-runner checkout <commit> && /opt/agent-runner/deploy/run.sh`.
   - Back to the newest: `git -C /opt/agent-runner checkout main && git -C /opt/agent-runner pull && /opt/agent-runner/deploy/run.sh`.
   - Newer versions only add database tables and columns, so going back is safe.
+- **Changing a setting:** run `deploy/run.sh` with it, for example `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`;
+  it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
+  it (section 5).
 
-## 8. Everyday commands
+## 8. Everyday
 
 | What | Command |
 |---|---|
 | State and limits | `docker ps --filter name=agent-runner` and `docker stats --no-stream agent-runner` |
-| Logs | `docker logs --tail 100 agent-runner` |
+| Version | `curl -s http://127.0.0.1:4280/api/ping` |
+| Logs | `docker logs --tail 100 agent-runner` (Caddy: `docker logs --tail 50 agent-runner-https`) |
 | Restart | `docker restart agent-runner` (or Settings → Restart app in the app) |
 | New random password, signs everybody out | `docker exec agent-runner node src/cli.js new-password`. It is saved in the same file, never printed. |
 | Choose a password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
 | Kimi logged out | `docker exec -it agent-runner kimi login` (then as in section 6) |
 | Stop / start | `docker stop agent-runner` / `docker start agent-runner` |
-| Remove completely | `docker rm -f agent-runner`; remove the nginx site and reload; `certbot delete --cert-name agents.berkkarabacak.com`; delete `/var/lib/agent-runner` (all projects and their history: ask Berk first) |
+| Remove completely | `docker rm -f agent-runner agent-runner-https`; `docker volume rm agent-runner-caddy-data agent-runner-caddy-config`; the site in the web server (5b, 5c) and a reload; `/etc/agent-runner`; the data folder, which holds all projects and their history: ask Berk first. |
 
 - **Backups:**
-  - Include `/var/lib/agent-runner` in the server's backups.
-  - For a consistent database copy while the app runs, take the newest file in `app/db-backups/` (one a day, the last
-    7 are kept), or stop the container first.
-- **Troubleshooting:**
-  - **nginx answers 502:** the container is down. Check `docker ps -a` and `docker logs --tail 50 agent-runner`,
-    then `docker start agent-runner`.
-  - **Pages don't update live while an agent works:** the nginx site needs `proxy_buffering off` (section 9).
-  - **Berk's Claude Code shows `agent-runner` as failed:** if the app is up, the token was removed or the password was
-    changed; Berk makes a new one in the app. If its long answers break off after a minute or so: `proxy_buffering off`
-    and the 1-hour timeouts (section 9).
-  - **"Too many wrong passwords":** it passes after 15 minutes. A container restart clears it at once.
+  - Include the data folder (`/var/lib/agent-runner`) in the server's backups.
+  - For a consistent copy of the database while the app runs, take the newest file in `app/db-backups/` (one a day,
+    the last 7 are kept), or stop the container first.
+- **Problems:**
+  - **502 / bad gateway:** the container is down. Check `docker ps -a` and `docker logs --tail 50 agent-runner`, then
+    `docker start agent-runner`. On Fedora/RHEL with nginx or Apache: `setsebool -P httpd_can_network_connect 1`.
+  - **`deploy/https.sh` does not finish:** the DNS record does not point to this server yet, an AAAA record points
+    elsewhere, or a firewall (also the cloud provider's) blocks port 80 or 443. Caddy keeps trying by itself:
+    `docker logs agent-runner-https`.
+  - **"Forbidden" in the browser:** the address opened is not the one the app was set up for: see `DOMAIN` in
+    `/etc/agent-runner/run.env`.
+  - **Pages don't update live while an agent works:** the web server buffers the answers (section 5).
+  - **"Too many wrong passwords":** it passes after 15 minutes; a restart clears it at once.
   - **Kimi runs fail with "not logged in":** log Kimi in again (section 6).
-  - **A run fails with "API key was rejected" or a billing problem:** Berk's Anthropic account (section 10).
+  - **A run fails with "API key was rejected" or a billing problem:** that is Berk's Anthropic account.
+  - **Berk's Claude Code shows `agent-runner` as failed:** the token was removed or the password was changed; Berk
+    makes a new one in the app.
+  - **"Permission denied" on the data folder (Fedora/RHEL):** SELinux. `deploy/run.sh` labels the folder for
+    containers, so run it again; `ausearch -m avc -ts recent` shows what was denied.
+  - **`deploy/run.sh` notes that the kernel cannot limit CPU or memory:** the container runs without that limit (some
+    virtual servers). Tell Berk if the server is shared with other services.
 
-## 9. nginx files
+## 9. Web server configurations
+Replace `agents.example.com` with the address, and `4280` with the `PORT` chosen, if it was changed.
 
-**Step 1**, only for getting the certificate:
+**nginx**, in two steps, because the certificate comes first.
+
+Step 1, only for the certificate: `/etc/nginx/sites-available/agents.example.com` (Fedora/RHEL family:
+`/etc/nginx/conf.d/agents.example.com.conf`).
 
 ```nginx
 server {
     listen 80;
     listen [::]:80;
-    server_name agents.berkkarabacak.com;
+    server_name agents.example.com;
 
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
@@ -190,14 +204,20 @@ server {
 }
 ```
 
-**Step 2**, the final file:
+- `install -d /var/www/certbot`; on Debian/Ubuntu enable the site:
+  `ln -s /etc/nginx/sites-available/agents.example.com /etc/nginx/sites-enabled/`.
+- `nginx -t && systemctl reload nginx`
+- `certbot certonly --webroot -w /var/www/certbot -d agents.example.com --deploy-hook 'systemctl reload nginx'`
+
+Step 2, the final file (if the other sites include common TLS settings, use the same lines), then
+`nginx -t && systemctl reload nginx`:
 
 ```nginx
-# agents.berkkarabacak.com -> Claude Agent Runner (container "agent-runner" on 127.0.0.1:4280)
+# agents.example.com -> Claude Agent Runner (container "agent-runner" on 127.0.0.1:4280)
 server {
     listen 80;
     listen [::]:80;
-    server_name agents.berkkarabacak.com;
+    server_name agents.example.com;
 
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
@@ -211,10 +231,10 @@ server {
 server {
     listen 443 ssl http2;
     listen [::]:443 ssl http2;
-    server_name agents.berkkarabacak.com;
+    server_name agents.example.com;
 
-    ssl_certificate /etc/letsencrypt/live/agents.berkkarabacak.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/agents.berkkarabacak.com/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/agents.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/agents.example.com/privkey.pem;
 
     client_max_body_size 10m;
     add_header Strict-Transport-Security "max-age=31536000" always;
@@ -242,16 +262,73 @@ server {
 }
 ```
 
-## 10. What is not on the server or in this file
-- **Berk's own logins:** Namecheap (DNS), the Anthropic account (the Claude key, spending limits) and the Kimi account.
-  I don't have them.
-- **The app's secrets** (the sign-in password, the Claude key, Kimi's login) live only in `/var/lib/agent-runner`.
-  Section 4 applies to all of them.
+**Apache**: modules `proxy proxy_http headers ssl` (Debian/Ubuntu: `a2enmod proxy proxy_http headers ssl`; Fedora/RHEL
+family: `dnf install -y mod_ssl`). Certificate: `certbot --apache -d agents.example.com`, or like the other sites. The
+site on port 443, plus one on port 80 that redirects to it (certbot adds that one):
 
-## 11. When you are done, report to Berk
-1. `https://agents.berkkarabacak.com` shows the sign-in page from outside, and `/api/projects` answers `401`.
-2. The container is healthy and its limits apply (`docker stats --no-stream agent-runner`).
-3. The certificate is valid and renews by itself.
-4. Where the password file is (not what is in it), and the two steps left for him: the Claude key in Settings, and
-   the Kimi login code.
-5. The release command from section 7.
+```apache
+<VirtualHost *:443>
+    ServerName agents.example.com
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/agents.example.com/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/agents.example.com/privkey.pem
+
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+    # Streamed answers: no compression, every part passed on at once, long requests allowed.
+    SetEnv no-gzip 1
+    ProxyPass        / http://127.0.0.1:4280/ flushpackets=on timeout=3600
+    ProxyPassReverse / http://127.0.0.1:4280/
+
+    # The agents' memory addresses only answer inside the container.
+    <Location "/mcp/">
+        Require all denied
+    </Location>
+</VirtualHost>
+```
+
+**Caddy** already on the server: add to its Caddyfile, then `systemctl reload caddy`. Caddy gets the certificate by
+itself.
+
+```caddy
+agents.example.com {
+    @memory path /mcp/*
+    respond @memory 404
+    reverse_proxy 127.0.0.1:4280 {
+        flush_interval -1
+    }
+}
+```
+
+**A web server in Docker** (Traefik, Nginx Proxy Manager, ...): section 5c; the target is `http://agent-runner:4280`.
+
+## 10. All settings
+`deploy/run.sh` saves them in `/etc/agent-runner/run.env`; every later run uses them, and a value given again replaces
+the saved one.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DOMAIN` | (needed at the first install) | The address people open, without `https://`. |
+| `PUBLIC_URL` | `https://<DOMAIN>` | Instead of `DOMAIN`, the full address. `http://` only inside a private network (a VPN), never on the internet. |
+| `PORT` | `4280` | Where the web server in front reaches the app, on `127.0.0.1`. |
+| `DATA` | `/var/lib/agent-runner` | The data folder: database and its backups, the projects, Kimi's login. |
+| `CPUS`, `MEMORY` | `1`, `1536m` | The container's limits. On a server of its own, raise them, for example `CPUS=2 MEMORY=3g`. |
+| `TZ_NAME` | `Europe/Istanbul` | The time zone of the log. Schedules use each project's own time zone. |
+| `NETWORK` | none | Also join this Docker network (section 5c). |
+
+- `deploy/https.sh`: `EMAIL` (optional, for expiry notices); `TLS=internal` gives a self-signed test certificate, for
+  tests only.
+- `deploy/smoke-test.sh`: `BASE` (default: the app on this server) and `PASSWORD_FILE`; for tests `RESOLVE` and
+  `INSECURE`.
+- GitHub checks every change with these same scripts, on an x86-64 and on an ARM64 machine: the "CI" workflow.
+
+## 11. Report to Berk
+When you are done, send Berk:
+1. **The address**, and that it shows the sign-in page from outside (`curl -sI https://agents.example.com/` gives `302`
+   with `location: /login`).
+2. **The version** (`curl -s https://agents.example.com/api/ping`) and the last line of both smoke tests
+   (`All checks passed.`).
+3. **How HTTPS is done** (5a, 5b or 5c), and that the certificate renews by itself.
+4. **Privately:** the password. Also the Kimi login address and code, or that the Kimi login is still to do.
+5. **Backups:** whether the data folder is in the server's backups.
+6. **The update command** from section 7.
