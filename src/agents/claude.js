@@ -102,8 +102,9 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
       options: {
         cwd: folder,
         model: limits.model,
-        maxTurns: limits.maxTurns,
-        maxBudgetUsd: limits.budgetUsd,
+        // null: no limit.
+        maxTurns: limits.maxTurns ?? undefined,
+        maxBudgetUsd: limits.budgetUsd ?? undefined,
         resume: resume || undefined,
         abortController: ctx.abort,
         permissionMode: 'bypassPermissions',

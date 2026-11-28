@@ -15,9 +15,10 @@ const express = (await import('express')).default;
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const { mountMemoryMcp, setServerPort, grantMemoryAccess } = await import('../src/mcpHttp.js');
-const { createProject, getProject, setProjectFields, updateProject } = await import('../src/projects.js');
+const { createProject, getProject, setProjectFields, updateProject, effectiveLimits } = await import('../src/projects.js');
 const { ensureStandardEntries, getEntry } = await import('../src/memory.js');
-const { startRun, stopRun, activeRunId } = await import('../src/runner.js');
+const { startRun, stopRun, activeRunId, sessionBudget } = await import('../src/runner.js');
+const { setSetting } = await import('../src/settings.js');
 const { db } = await import('../src/db.js');
 
 const app = express();
@@ -184,6 +185,36 @@ test('the step limit ends a runaway Kimi run as limit reached', async () => {
   const run = await runAndWait(project.id);
   assert.equal(run.status, 'limit_reached', run.error);
   assert.match(run.error, /Step limit reached \(3 steps\)/);
+});
+
+test('0 means no limit: a long Kimi run is not stopped, and Claude without a budget keeps the monthly cap', async () => {
+  const project = newProject('kimi-no-limit', { task: 'Loop. [fake:loop]' });
+  updateProject(project.id, { turn_limit: 0, max_minutes: 0 });
+  const limits = effectiveLimits(getProject(project.id));
+  assert.equal(limits.maxTurns, null);
+  assert.equal(limits.maxMinutes, null);
+  const run = await runAndWait(project.id);
+  assert.notEqual(run.status, 'limit_reached', run.error);
+  assert.ok(run.turns >= 100, `all the steps of the loop ran: ${run.turns}`);
+
+  // The defaults in Settings can be "no limit" too; a project without its own limit follows them.
+  const other = newProject('kimi-default-no-limit');
+  setSetting('default_turn_limit', 0);
+  try {
+    assert.equal(effectiveLimits(getProject(other.id)).maxTurns, null);
+  } finally {
+    setSetting('default_turn_limit', 50);
+  }
+  assert.equal(effectiveLimits(getProject(other.id)).maxTurns, 50);
+
+  const claude = createProject({ name: 'claude-budget', folder: path.join(tmp, 'claude-budget'), agent: 'claude', schedule: { type: 'daily', time: '09:00' } });
+  updateProject(claude.id, { budget_usd: 0 });
+  const capped = sessionBudget(getProject(claude.id));
+  assert.equal(capped.fromCap, true, 'no budget per run: what is left of the monthly cap');
+  assert.ok(capped.budgetUsd > 0 && capped.budgetUsd <= 100, String(capped.budgetUsd));
+  updateProject(claude.id, { budget_usd: 2 });
+  assert.deepEqual(sessionBudget(getProject(claude.id)), { budgetUsd: 2, fromCap: false });
+  assert.deepEqual(sessionBudget(getProject(project.id)), { budgetUsd: null, fromCap: false }, 'Kimi has no dollar budget');
 });
 
 test('a logged-out Kimi gives a clear message', async () => {

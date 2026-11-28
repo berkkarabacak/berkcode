@@ -301,13 +301,20 @@ test('steps and minutes per session: set when a project is made, changed later; 
   assert.deepEqual((await tool('get_project', { project: made.id })).limits_per_session, { steps: 200, minutes: 90 });
   assert.deepEqual((await tool('set_limits', { project: made.id, steps: 'default', minutes: 'default' })).limits_per_session, { steps: 50, minutes: 60 }, "the app's settings");
 
+  // 0: no limit. The loop takes 100 steps, twice the app's default, and is not stopped.
+  assert.deepEqual((await tool('set_limits', { project: made.id, steps: 0, minutes: 0 })).limits_per_session, { steps: 'no limit', minutes: 'no limit' });
+  const long = await tool('send_message', { project: made.id, message: 'Loop. [fake:loop]', wait_seconds: 60 });
+  assert.equal(long.status, 'done', JSON.stringify(long));
+  assert.ok(long.session.steps >= 100, `all the steps of the loop: ${long.session.steps}`);
+  await tool('set_limits', { project: made.id, steps: 'default', minutes: 'default' });
+
   const slow = await tool('send_message', { project: made.id, message: '[fake:slow] take your time', wait_seconds: 0 });
   assert.equal(slow.status, 'working');
   assert.match((await tool('set_limits', { project: made.id, minutes: 30 })).note, /keeps the limits it started with/);
   await tool('stop', { project: made.id });
   assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
 
-  for (const wrong of [{}, { steps: 0 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
+  for (const wrong of [{}, { steps: -1 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
     const r = await callTool('set_limits', { project: made.id, ...wrong });
     assert.ok(r.isError, `set_limits ${JSON.stringify(wrong)} must fail`);
   }

@@ -81,11 +81,13 @@ const scheduleField = z
   ])
   .describe("When the agent works on the project by itself (in the project's time zone, Europe/Istanbul unless changed in the app)");
 
-// The same ranges as the app's own defaults (src/settings.js).
-const stepsField = z.number().int().min(1).max(500);
-const minutesField = z.number().int().min(1).max(24 * 60);
+// The same ranges as the app's own defaults (src/settings.js); 0 means no limit.
+const stepsField = z.number().int().min(0).max(500);
+const minutesField = z.number().int().min(0).max(24 * 60);
+const NO_LIMIT = 'no limit';
 /** A project's limits per session as the tools show them; the budget only for Claude (Kimi is a subscription). */
-const limitsOf = (agent, limits) => drop({ steps: limits.maxTurns, minutes: limits.maxMinutes, budget_usd: agent === 'claude' ? limits.budgetUsd : undefined });
+const limitsOf = (agent, limits) =>
+  drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: agent === 'claude' ? limits.budgetUsd ?? NO_LIMIT : undefined });
 const LIMIT_NEXT =
   'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
 
@@ -427,8 +429,8 @@ function buildServer(helpers) {
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
       model: z.string().optional().describe('A model id from status (default: the best available)'),
       effort: z.enum(['low', 'high', 'max']).optional().describe('Kimi only: thinking effort (default max)'),
-      steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500 (default: the app's setting, normally 50)"),
-      minutes: minutesField.optional().describe("Minutes per session, 1 to 1440 (default: the app's setting, normally 60)"),
+      steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
+      minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
     async ({ name, agent, brief, folder, schedule, schedule_on, model, effort, steps, minutes }) => {
       if (model) {
@@ -474,11 +476,11 @@ function buildServer(helpers) {
 
   tool(
     'set_limits',
-    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The budget per Claude session is not changed here: that stays the owner's choice in the app.",
+    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. 0 means no limit; \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The budget per Claude session is not changed here: that stays the owner's choice in the app.",
     {
       project: projectRef,
-      steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, or "default"'),
-      minutes: z.union([minutesField, z.literal('default')]).optional().describe('1 to 1440, or "default"'),
+      steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, 0 for no limit, or "default"'),
+      minutes: z.union([minutesField, z.literal('default')]).optional().describe('1 to 1440, 0 for no limit, or "default"'),
     },
     async ({ project, steps, minutes }) => {
       const p = resolveProject(project);

@@ -82,8 +82,9 @@ Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/
   - 60 minutes;
   - a $5 budget (Claude only).
 
-  `set_limits` changes a project's steps and minutes (`get_project` shows them). The budget and the defaults are the
-  user's to change, in the app. Claude also has a monthly cap of $100 by default. `status` shows this month's spending.
+  `set_limits` changes a project's steps and minutes (`get_project` shows them); 0, shown as "no limit", means none.
+  The budget and the defaults are the user's to change, in the app, where 0 means no limit too. A Claude session
+  without a budget still stops at the monthly cap. Claude also has a monthly cap of $100 by default. `status` shows this month's spending.
 - **Conversation:** sessions that continue one another, so the agent remembers what was said. Your messages continue
   the project's current conversation; `new_chat: true` starts a fresh one, in which the agent knows the project only
   from its memory.
@@ -123,7 +124,7 @@ id.
 | `stop` | Stops the agent now. Changes so far stay, and waiting messages are held | `project` |
 | `run_now` | A session on the standing task (what the schedule would do: continue the plan), waited for like `send_message` | `project`, [`wait_seconds`] |
 | `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
-| `set_limits` | Changes the steps and minutes per session (`"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (1 to 500), `minutes` (1 to 1440)] |
+| `set_limits` | Changes the steps and minutes per session (0: no limit; `"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (0 to 500), `minutes` (0 to 1440)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
 
 **Schedules:**

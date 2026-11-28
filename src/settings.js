@@ -29,9 +29,10 @@ export const DEFAULTS = {
 
 /** Allowed ranges for numeric settings; out-of-range or non-numeric values fall back to the default. */
 const NUMERIC = {
-  default_turn_limit: [1, 500],
-  default_budget_usd: [0.1, 1000],
-  default_max_minutes: [1, 24 * 60],
+  // The limits per run: 0 means no limit.
+  default_turn_limit: [0, 500],
+  default_budget_usd: [0, 1000],
+  default_max_minutes: [0, 24 * 60],
   monthly_cap_usd: [1, 100000],
   port: [1024, 65535],
   backup_size_limit_mb: [10, 100000],
