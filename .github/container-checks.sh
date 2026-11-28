@@ -76,7 +76,7 @@ tool() {
 }
 check "with a token, Claude Code sees the projects" yes "$(tool list_projects '{}' | jq -r '.[].name' | grep -qx 'E2E Site' && echo yes || echo no)"
 reply="$(tool send_message "{\"project\":$id,\"message\":\"[fake:answer] How many pages are there?\",\"wait_seconds\":60}")"
-check "a message sent by Claude Code gets the agent's reply in the same call" done "$(printf '%s' "$reply" | jq -r .status)"
+check "a message sent by Claude Code gets the agent's reply in the same call" "done" "$(printf '%s' "$reply" | jq -r .status)"
 check "... with the agent's words" yes "$(printf '%s' "$reply" | jq -r .reply | grep -q 'three pages' && echo yes || echo no)"
 docker rm -f agent-runner-e2e >/dev/null
 
