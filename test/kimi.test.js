@@ -188,14 +188,14 @@ test('the step limit ends a runaway Kimi run as limit reached', async () => {
 });
 
 test('0 means no limit: a long Kimi run is not stopped, and Claude without a budget keeps the monthly cap', async () => {
-  const project = newProject('kimi-no-limit', { task: 'Loop. [fake:loop]' });
+  const project = newProject('kimi-no-limit', { task: 'Many steps. [fake:many]' });
   updateProject(project.id, { turn_limit: 0, max_minutes: 0 });
   const limits = effectiveLimits(getProject(project.id));
   assert.equal(limits.maxTurns, null);
   assert.equal(limits.maxMinutes, null);
   const run = await runAndWait(project.id);
   assert.notEqual(run.status, 'limit_reached', run.error);
-  assert.ok(run.turns >= 100, `all the steps of the loop ran: ${run.turns}`);
+  assert.ok(run.turns >= 100, `all the steps ran: ${run.turns}`);
 
   // The defaults in Settings can be "no limit" too; a project without its own limit follows them.
   const other = newProject('kimi-default-no-limit');
@@ -215,6 +215,51 @@ test('0 means no limit: a long Kimi run is not stopped, and Claude without a bud
   updateProject(claude.id, { budget_usd: 2 });
   assert.deepEqual(sessionBudget(getProject(claude.id)), { budgetUsd: 2, fromCap: false });
   assert.deepEqual(sessionBudget(getProject(project.id)), { budgetUsd: null, fromCap: false }, 'Kimi has no dollar budget');
+});
+
+test('without limits, a Kimi run that does the same thing over and over is stopped as stuck in a loop', async () => {
+  const project = newProject('kimi-same-step', { task: 'Loop. [fake:loop]' });
+  updateProject(project.id, { turn_limit: 0, max_minutes: 0 });
+  const run = await runAndWait(project.id);
+  assert.equal(run.status, 'limit_reached', run.error);
+  assert.match(run.error, /did the same step 25 times in a row with the same result \("Read index\.html"\), so it seemed stuck in a loop and the session was stopped/);
+  assert.ok(run.turns >= 25 && run.turns < 40, `stopped right after the 25th time: ${run.turns} steps`);
+  assert.ok(run.logs.some((l) => l.type === 'warning' && /It seems stuck in a loop, so the session is being stopped/.test(l.content)));
+  assert.match(getEntry(project.id, '/memories/progress.md').content, /Session ended early \(run #\d+, limit reached\)/);
+
+  // 0 in Settings turns the check off: the same loop runs to its end.
+  setSetting('loop_repeats', 0);
+  try {
+    const free = await runAndWait(project.id);
+    assert.notEqual(free.status, 'limit_reached', free.error);
+    assert.ok(free.turns >= 100, `all the steps ran: ${free.turns}`);
+  } finally {
+    setSetting('loop_repeats', 25);
+  }
+});
+
+test('a Kimi run with no sign of work for too long is stopped as stuck, also when Kimi ignores the cancel', async () => {
+  process.env.RUNNER_STUCK_MS = '2000';
+  process.env.RUNNER_HARD_STOP_MS = '1000';
+  try {
+    // A command that never ends (like a server started in the foreground): Kimi ends the turn when it is cancelled.
+    const project = newProject('kimi-hang', { task: 'Start the site. [fake:hang]' });
+    const run = await runAndWait(project.id);
+    assert.equal(run.status, 'limit_reached', run.error);
+    assert.equal(run.error, 'The agent showed no sign of work for 2 seconds, so it seemed stuck and the session was stopped.');
+    assert.ok(run.logs.some((l) => l.type === 'warning' && /No sign of work from the agent for 2 seconds\. It seems stuck/.test(l.content)));
+    assert.ok(run.duration_ms < 10_000, `stopped soon: ${run.duration_ms} ms`);
+
+    // Kimi itself hangs and ignores the cancel: its process is ended, and the session still ends the same way.
+    const hard = newProject('kimi-hang-hard', { task: 'Start the site. [fake:hang-hard]' });
+    const run2 = await runAndWait(hard.id);
+    assert.equal(run2.status, 'limit_reached', run2.error);
+    assert.match(run2.error, /no sign of work for 2 seconds, so it seemed stuck/);
+    assert.ok(run2.duration_ms < 15_000, `stopped soon: ${run2.duration_ms} ms`);
+  } finally {
+    delete process.env.RUNNER_STUCK_MS;
+    delete process.env.RUNNER_HARD_STOP_MS;
+  }
 });
 
 test('a logged-out Kimi gives a clear message', async () => {

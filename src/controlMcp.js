@@ -22,6 +22,7 @@ import {
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parsePlan } from './memory.js';
 import { listFiles } from './restorePoints.js';
+import { repeatLimit } from './stuck.js';
 import { listModels } from './anthropicApi.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { MCP_PATH } from './auth.js';
@@ -49,7 +50,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
 - Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
-- Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. status shows this month's Claude spending against its monthly cap.
+- Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -90,6 +91,14 @@ const limitsOf = (agent, limits) =>
   drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: agent === 'claude' ? limits.budgetUsd ?? NO_LIMIT : undefined });
 const LIMIT_NEXT =
   'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
+const STUCK_NEXT =
+  'Its changes so far are in the folder. Look at get_conversation to see where it got stuck, then send a message that tells it what to do differently (for example: give a long command a timeout, do not start a server that keeps running, or try another way).';
+/** What to do after a session stopped at a limit, or because it seemed stuck. */
+function nextAfter(row) {
+  if (row.status !== 'limit_reached') return undefined;
+  if (/seemed stuck/.test(row.error ?? '')) return STUCK_NEXT;
+  return /^(Step|Time) limit/.test(row.error ?? '') ? LIMIT_NEXT : undefined;
+}
 
 /** A project by its id, its name, or a unique part of its name. */
 function resolveProject(ref) {
@@ -135,7 +144,7 @@ function sessionFacts(run, helpers) {
     cost_usd: row.agent === 'kimi' ? undefined : row.cost_usd,
     files_changed: filesChanged(row.changed_files),
     error: row.status === 'success' ? undefined : row.error,
-    next: row.status === 'limit_reached' && /^(Step|Time) limit/.test(row.error ?? '') ? LIMIT_NEXT : undefined,
+    next: nextAfter(row),
   });
 }
 
@@ -357,6 +366,10 @@ function buildServer(helpers) {
         kimi: kimi
           ? drop({ ready: Boolean(kimi.installed && kimi.loggedIn), default_model: kimi.preferredModel, models: kimi.models?.map((m) => m.id), problem: kimi.installed && kimi.loggedIn ? undefined : kimi.message })
           : { ready: false },
+        stuck_check: {
+          minutes_without_work: getSetting('stuck_minutes') || 'off',
+          same_step_times_in_a_row: repeatLimit() || 'off',
+        },
         projects: projects.length,
         working_now: projects.filter((p) => activeRunId(p.id)).map((p) => ({ id: p.id, name: p.name })),
       };

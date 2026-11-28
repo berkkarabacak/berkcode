@@ -301,11 +301,17 @@ test('steps and minutes per session: set when a project is made, changed later; 
   assert.deepEqual((await tool('get_project', { project: made.id })).limits_per_session, { steps: 200, minutes: 90 });
   assert.deepEqual((await tool('set_limits', { project: made.id, steps: 'default', minutes: 'default' })).limits_per_session, { steps: 50, minutes: 60 }, "the app's settings");
 
-  // 0: no limit. The loop takes 100 steps, twice the app's default, and is not stopped.
+  // 0: no limit. 100 different steps, twice the app's default, are not stopped...
   assert.deepEqual((await tool('set_limits', { project: made.id, steps: 0, minutes: 0 })).limits_per_session, { steps: 'no limit', minutes: 'no limit' });
-  const long = await tool('send_message', { project: made.id, message: 'Loop. [fake:loop]', wait_seconds: 60 });
+  const long = await tool('send_message', { project: made.id, message: 'Many steps. [fake:many]', wait_seconds: 60 });
   assert.equal(long.status, 'done', JSON.stringify(long));
-  assert.ok(long.session.steps >= 100, `all the steps of the loop: ${long.session.steps}`);
+  assert.ok(long.session.steps >= 100, `all the steps: ${long.session.steps}`);
+  // ...but an agent that does the same thing over and over is stopped as stuck, and the reply says what to do.
+  const looping = await tool('send_message', { project: made.id, message: 'Loop. [fake:loop]', wait_seconds: 60 });
+  assert.equal(looping.status, 'limit_reached', JSON.stringify(looping));
+  assert.match(looping.session.error, /same step 25 times in a row with the same result .*seemed stuck in a loop/);
+  assert.match(looping.session.next, /get_conversation .*what to do differently/);
+  assert.deepEqual((await tool('status', {})).stuck_check, { minutes_without_work: 30, same_step_times_in_a_row: 25 });
   await tool('set_limits', { project: made.id, steps: 'default', minutes: 'default' });
 
   const slow = await tool('send_message', { project: made.id, message: '[fake:slow] take your time', wait_seconds: 0 });

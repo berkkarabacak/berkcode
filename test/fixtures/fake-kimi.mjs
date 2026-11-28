@@ -1,8 +1,10 @@
 // A stand-in for "kimi acp" used by the tests: speaks the Agent Client Protocol over stdin/stdout,
 // reads and writes the project memory through the MCP address it is given, and edits files in its folder.
-// Behaviour switches come from markers in the prompt: [fake:no-progress], [fake:slow], [fake:loop], [fake:answer],
-// [fake:continues], [fake:fail] (an error after the first step), [fake:wait] (1.5 s before working) or [fake:wait=<ms>],
-// and [fake:echo] <text> (only a reply "Echo <n>: <text>", n counting the echoes of this process).
+// Behaviour switches come from markers in the prompt: [fake:no-progress], [fake:slow], [fake:loop] (the same step 100
+// times), [fake:many] (100 different steps), [fake:hang] (a command that never ends, until cancelled), [fake:hang-hard]
+// (ignores the cancel too), [fake:answer], [fake:continues], [fake:fail] (an error after the first step), [fake:wait]
+// (1.5 s before working) or [fake:wait=<ms>], and [fake:echo] <text> (only a reply "Echo <n>: <text>", n counting the
+// echoes of this process).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -106,6 +108,24 @@ async function prompt(params) {
       await sleep(20);
     }
     return { stopReason: cancelled.has(sid) ? 'cancelled' : 'end_turn' };
+  }
+  if (/\[fake:many\]/.test(text)) {
+    for (let i = 0; i < 100 && !cancelled.has(sid); i++) {
+      await tool(sid, `Read page-${i}.html`, 'read', { path: `page-${i}.html` }, async () => `page ${i}`);
+      await sleep(10);
+    }
+    return { stopReason: cancelled.has(sid) ? 'cancelled' : 'end_turn' };
+  }
+  const hang = text.match(/\[fake:hang(-hard)?\]/);
+  if (hang) {
+    // A command that never ends, like a server started in the foreground: announced, then nothing more.
+    const toolCallId = `call_${++toolId}`;
+    update(sid, { sessionUpdate: 'tool_call', toolCallId, title: 'Shell', kind: 'execute', status: 'pending', rawInput: {} });
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress', rawInput: { command: 'npm run dev' } });
+    // -hard: Kimi itself hangs and ignores the cancel too, so only ending its process helps.
+    if (hang[1]) await new Promise(() => {});
+    while (!cancelled.has(sid)) await sleep(100);
+    return { stopReason: 'cancelled' };
   }
   await tool(sid, 'Write hello.txt', 'edit', { path: 'hello.txt' }, async () => {
     fs.writeFileSync(path.join(session.cwd, 'hello.txt'), `hello from session ${sid}\n`);
