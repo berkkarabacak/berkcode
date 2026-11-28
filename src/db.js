@@ -128,6 +128,16 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT
 );
 
+-- Access tokens with which Claude Code reaches the web version's MCP server at /api/mcp (src/auth.js). Only a hash of
+-- each token is stored.
+CREATE TABLE IF NOT EXISTS access_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  last_used TEXT
+);
+
 CREATE TABLE IF NOT EXISTS memory_entries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

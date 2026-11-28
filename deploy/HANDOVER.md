@@ -1,7 +1,7 @@
 # Claude Agent Runner: putting it online at agents.berkkarabacak.com
 
-For the AI that deploys and runs it: the system manager of Berk's new server. Written on 2026-11-24 by Claude, the
-session that built the app. Berk (the owner) is the system manager's boss: his word decides. I have not installed
+For the AI that deploys and runs it: the system manager of Berk's new server. Written on 2026-11-24 (updated on
+2026-11-28) by Claude, the session that built the app. Berk (the owner) is the system manager's boss: his word decides. I have not installed
 anything on any server; I built and tested the app and this package, and checked DNS from outside.
 
 This file holds no passwords or keys, only where they are. Keep it that way.
@@ -14,6 +14,9 @@ This file holds no passwords or keys, only where they are. Keep it that way.
   on the same projects.
 - **Code**: https://github.com/berkkarabacak/berkcode (public, branch `main`). The same code is Berk's Windows app;
   the web version is that app in *server mode* (`RUNNER_SERVER=1`), packaged as one Docker container.
+- **Claude Code** (Berk's own) can also use the agents, through `https://agents.berkkarabacak.com/api/mcp` with an
+  access token Berk makes in the app (Settings → Use from Claude Code). It goes through the same nginx site: nothing
+  extra to set up. Its answers stream for up to 10 minutes, which the nginx settings in section 9 already allow.
 
 ## 2. Where it goes
 - **The new server, `2.28.215.62`.** Berk is moving his sites there now. **Not** the old server `2.28.215.22`: nothing
@@ -98,11 +101,14 @@ This file holds no passwords or keys, only where they are. Keep it that way.
    - `curl -s https://agents.berkkarabacak.com/login | grep -c 'Enter the password you were given'` prints `1`;
    - `curl -s -o /dev/null -w '%{http_code}\n' https://agents.berkkarabacak.com/api/projects` prints `401`;
    - `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://agents.berkkarabacak.com/mcp/x` prints `404`;
+   - `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://agents.berkkarabacak.com/api/mcp` prints `401` (Claude
+     Code's address, which needs an access token);
    - `curl -sI http://agents.berkkarabacak.com/` gives `301` to `https://`.
 
    **All checks at once:** `/opt/agent-runner/deploy/smoke-test.sh`
-   - It also signs in and out once, reading the password file without printing it. Run it as root on the server, or
-     from anywhere with `BASE=https://agents.berkkarabacak.com /opt/agent-runner/deploy/smoke-test.sh`.
+   - It also signs in and out once, reading the password file without printing it, and makes, uses and removes one
+     access token for Claude Code. Run it as root on the server, or from anywhere with
+     `BASE=https://agents.berkkarabacak.com /opt/agent-runner/deploy/smoke-test.sh`.
    - It ends with `All checks passed.`
    - GitHub runs the same checks on every change: the "CI" workflow builds this container with `deploy/run.sh`.
 
@@ -157,6 +163,9 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   - **nginx answers 502:** the container is down. Check `docker ps -a` and `docker logs --tail 50 agent-runner`,
     then `docker start agent-runner`.
   - **Pages don't update live while an agent works:** the nginx site needs `proxy_buffering off` (section 9).
+  - **Berk's Claude Code shows `agent-runner` as failed:** if the app is up, the token was removed or the password was
+    changed; Berk makes a new one in the app. If its long answers break off after a minute or so: `proxy_buffering off`
+    and the 1-hour timeouts (section 9).
   - **"Too many wrong passwords":** it passes after 15 minutes. A container restart clears it at once.
   - **Kimi runs fail with "not logged in":** log Kimi in again (section 6).
   - **A run fails with "API key was rejected" or a billing problem:** Berk's Anthropic account (section 10).
@@ -224,7 +233,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header Connection "";
-        # Live updates (Server-Sent Events): pass every update on at once and keep the connection open.
+        # Live updates and Claude Code's answers (both streamed): pass every update on at once, keep the connection open.
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 1h;

@@ -16,6 +16,7 @@ import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.
 import { listProjects, getProject, createProject, updateProject, deleteProject, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, KIMI_EFFORTS } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
+import { mountControlMcp } from './controlMcp.js';
 import {
   listEntries, getEntry, memoryStore, searchMemory, entryHistory, historyVersion, ensureStandardEntries,
   exportMemory, importMemory, normalizePath, MemoryError,
@@ -380,15 +381,28 @@ function checkAgentOptions(agent, body) {
   }
 }
 
-app.post('/api/projects', wrap(async (req) => {
-  const body = req.body ?? {};
+/** A new folder in the app's projects folder for a project named `name`: empty, and not another project's folder. */
+function newProjectFolder(name) {
+  const used = new Set(listProjects().map((p) => path.resolve(p.folder).toLowerCase()));
+  let folder = uniqueFolder(PROJECTS_DIR, name);
+  for (let i = 2; used.has(path.resolve(folder).toLowerCase()); i++) folder = uniqueFolder(PROJECTS_DIR, `${name} ${i}`);
+  return folder;
+}
+
+/**
+ * Creates a project (the "Add project" form, or Claude Code). `appFolder`: without a folder in `input`, use a new one in
+ * the app's projects folder. `changedBy`: who wrote the brief, for the memory history.
+ */
+async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner' } = {}) {
+  const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   if (!AGENTS[body.agent]) throw httpError(400, 'Choose which agent should work on this project (Claude or Kimi).');
   checkAgentOptions(body.agent, body);
-  // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
-  const folder = await validateFolder(SERVER_MODE ? uniqueFolder(PROJECTS_DIR, String(body.name)) : body.folder, { create: true });
-  if (!folder.ok) throw httpError(400, folder.message);
   checkSchedule(body);
+  // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
+  const ownFolder = SERVER_MODE || (appFolder && !String(body.folder ?? '').trim());
+  const folder = await validateFolder(ownFolder ? newProjectFolder(String(body.name)) : body.folder, { create: true });
+  if (!folder.ok) throw httpError(400, folder.message);
   const project = createProject({
     ...body,
     name: String(body.name).trim(),
@@ -396,20 +410,22 @@ app.post('/api/projects', wrap(async (req) => {
     task_prompt: String(body.task_prompt ?? '').trim() || DEFAULT_TASK_PROMPT,
   });
   ensureStandardEntries(project.id);
-  if (String(body.brief ?? '').trim()) memoryStore(project.id, { changedBy: 'owner' }).save('/memories/brief.md', buildBrief(body.brief));
+  if (String(body.brief ?? '').trim()) memoryStore(project.id, { changedBy }).save('/memories/brief.md', buildBrief(body.brief));
   refreshSchedule(project.id);
   emit('projects-changed', {});
   return projectSummary(project);
-}));
+}
+
+app.post('/api/projects', wrap((req) => createProjectFromBody(req.body ?? {})));
 
 app.get('/api/projects/:id', wrap(async (req) => {
   const p = requireProject(req.params.id);
   return { ...projectSummary(p), is_git: await isGitRepo(p.folder) };
 }));
 
-app.put('/api/projects/:id', wrap(async (req) => {
-  const current = requireProject(req.params.id);
-  const body = { ...req.body };
+/** Changes a project's settings (its Setup tab, or Claude Code). Returns its summary. */
+async function updateProjectFromBody(current, input) {
+  const body = { ...input };
   if ('agent' in body && body.agent !== current.agent) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
@@ -430,7 +446,9 @@ app.put('/api/projects/:id', wrap(async (req) => {
   refreshSchedule(p.id);
   emit('projects-changed', {});
   return projectSummary(p);
-}));
+}
+
+app.put('/api/projects/:id', wrap((req) => updateProjectFromBody(requireProject(req.params.id), req.body ?? {})));
 
 app.delete('/api/projects/:id', wrap((req) => {
   const p = requireProject(req.params.id);
@@ -670,8 +688,9 @@ app.get('/api/runs/:id', wrap((req) => {
   return { ...runRow(run), logs };
 }));
 
-app.post('/api/runs/:id/restore', wrap(async (req) => {
-  const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
+/** Puts a project's folder back to how it was before run `runId` (the run's "Undo", or Claude Code). */
+async function restoreRunFolder(runId) {
+  const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(runId));
   if (!run) throw httpError(404, 'Run not found');
   const project = requireProject(run.project_id);
   if (activeRunId(project.id)) throw httpError(409, 'A run is active on this project. Stop it before restoring.');
@@ -680,7 +699,9 @@ app.post('/api/runs/:id/restore', wrap(async (req) => {
   const { problems } = await restoreFolder(project.folder, ref);
   console.log(`Project "${project.name}" folder restored to before run #${run.id}.`);
   return { ok: true, problems };
-}));
+}
+
+app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id)));
 
 // ---------- Sharing the app with family and friends ----------
 
@@ -740,6 +761,10 @@ app.get('/api/events', (req, res) => {
 // ---------- Memory tools for agents that run as separate programs (Kimi) ----------
 
 mountMemoryMcp(app);
+
+// ---------- Claude Code: this app as its team of sub-agents (MCP at /api/mcp, see src/controlMcp.js) ----------
+
+mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, restoreRunFolder });
 
 // ---------- Website preview: the project's own files, as the web version's "Open website" ----------
 

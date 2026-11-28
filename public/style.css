@@ -169,6 +169,9 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .banner { padding: 10px 20px; background: #fcefd2; border-bottom: 1px solid #efd7a3; display: flex; gap: 16px; align-items: center; font-size: 14px; }
 .banner.danger { background: #f9e0dd; border-color: #e9b4ae; }
 .hint-box { background: #fbf6ec; border: 1px solid #eee0c4; border-radius: 10px; padding: 10px 14px; font-size: 14px; }
+/* A command to copy into a terminal (Settings → Use from Claude Code). */
+.command-box { display: flex; gap: 10px; align-items: center; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.command-box code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .agent-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
 .agent-card { display: flex !important; gap: 10px; align-items: flex-start; font-weight: 400 !important; margin: 0 !important; border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 12px 14px; background: var(--panel); cursor: pointer; }
 .agent-card input { margin-top: 4px; }

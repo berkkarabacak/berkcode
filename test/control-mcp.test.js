@@ -1,0 +1,366 @@
+// Claude Code driving the app as its team of sub-agents (src/controlMcp.js): the real server with the stand-in for
+// Kimi, spoken to with the MCP SDK's own client, the way Claude Code does it. Then the web version: only an access
+// token (made by a signed-in browser) opens /api/mcp, and it opens nothing else.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PUBLIC = 'agents.example.test';
+const ORIGIN = `https://${PUBLIC}`;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-control-mcp-'));
+const children = [];
+
+function startServer(name, extraEnv = {}) {
+  const port = 41000 + Math.floor(Math.random() * 8000);
+  const dir = path.join(tmp, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const env = {
+    ...process.env,
+    RUNNER_DATA_DIR: path.join(dir, 'data'),
+    RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
+    RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-kimi.mjs')]),
+    RUNNER_KIMI_QUIET_MS: '800',
+    FAKE_KIMI_STATE: dir,
+    RUNNER_PUBLIC_URL: ORIGIN,
+    RUNNER_SERVER: '',
+    RUNNER_LAUNCHER: '',
+    ...extraEnv,
+  };
+  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (d) => (output += d));
+  child.stderr.on('data', (d) => (output += d));
+  children.push(child);
+  return { port, dir, output: () => output };
+}
+
+function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cookie } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: server.port,
+        method,
+        path: urlPath,
+        headers: {
+          Host: host,
+          'X-Forwarded-Proto': 'https',
+          ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length, Origin: ORIGIN } : {}),
+          ...(cookie ? { Cookie: cookie } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            /* not JSON */
+          }
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+async function waitUp(server) {
+  for (let i = 0; i < 100; i++) {
+    try {
+      if ((await call(server, 'GET', '/api/ping', { host: '127.0.0.1' })).status === 200) return;
+    } catch {
+      /* not listening yet */
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`The server did not start:\n${server.output()}`);
+}
+
+let desktop;
+let web;
+let client;
+
+before(async () => {
+  desktop = startServer('desktop');
+  web = startServer('web', { RUNNER_SERVER: '1' });
+  await Promise.all([waitUp(desktop), waitUp(web)]);
+  client = new Client({ name: 'test-master', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${desktop.port}/api/mcp`)));
+});
+
+after(async () => {
+  await client?.close().catch(() => {});
+  for (const child of children) {
+    if (child.exitCode === null) {
+      const exited = new Promise((r) => child.once('exit', r));
+      child.kill();
+      await exited;
+    }
+  }
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+/** Calls a tool the way Claude Code does. Returns { isError, text, data } (data: the parsed JSON answer). */
+async function callTool(name, args = {}, options = {}) {
+  try {
+    const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000, ...options });
+    const text = r.content?.[0]?.text ?? '';
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      /* an error message */
+    }
+    return { isError: Boolean(r.isError), text, data };
+  } catch (err) {
+    return { isError: true, text: err.message, data: null };
+  }
+}
+
+/** A tool call that must work: its JSON answer. */
+async function tool(name, args) {
+  const r = await callTool(name, args);
+  assert.ok(!r.isError, `${name} failed: ${r.text}\n${desktop.output().slice(-2000)}`);
+  return r.data;
+}
+
+let projectId;
+let firstConversation;
+
+test('Claude Code sees the tools and the instructions, and the state of the app', async () => {
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((t) => t.name).sort(), [
+    'create_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now', 'send_message',
+    'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+  ]);
+  assert.match(client.getInstructions() ?? '', /paid by the app, not by your tokens/);
+  const status = await tool('status');
+  assert.match(status.app, /^Claude Agent Runner /);
+  assert.equal(status.kimi.ready, true);
+  assert.ok(status.kimi.models.includes('kimi-code/k3.1-pro'));
+  assert.equal(status.projects, 0);
+  assert.deepEqual(await tool('list_projects'), []);
+});
+
+test('a project is made, and a message gets its reply in the same call', async () => {
+  const created = await tool('create_project', { name: 'Shop', agent: 'kimi', brief: 'A small online shop for handmade candles.' });
+  assert.equal(created.created, true);
+  assert.ok(created.folder.startsWith(path.join(desktop.dir, 'projects')), created.folder);
+  assert.match(created.schedule, /\(off\)$/, 'the agent works only when asked, unless the schedule is turned on');
+  projectId = created.id;
+  const twin = await tool('create_project', { name: 'Shop', agent: 'kimi', brief: 'Another shop with the same name, to check the folders.' });
+  assert.notEqual(twin.folder, created.folder, 'two projects never share a folder');
+  const badModel = await callTool('create_project', { name: 'X', agent: 'kimi', brief: 'Something with a model that does not exist.', model: 'gpt-9' });
+  assert.ok(badModel.isError);
+  assert.match(badModel.text, /There is no kimi model "gpt-9"\. Available: .*kimi-code\/k3/);
+
+  const r = await tool('send_message', { project: projectId, message: '[fake:echo] hello there' });
+  assert.equal(r.status, 'done');
+  assert.match(r.reply, /^Echo \d+: hello there$/);
+  assert.equal(r.session.status, 'done', 'the session had ended, so its facts are final');
+  assert.equal(r.session.files_changed, 'none');
+  assert.equal(r.project_id, projectId);
+  firstConversation = r.session.conversation_id;
+  const listed = await tool('list_projects');
+  assert.equal(listed.find((p) => p.id === projectId).last_session.status, 'done');
+});
+
+test('messages sent while the agent works wait in its queue, and each one gets its own reply', async () => {
+  const first = await tool('send_message', { project: projectId, message: '[fake:wait=3000] [fake:echo] first', wait_seconds: 0 });
+  assert.equal(first.status, 'working');
+  assert.match(first.ticket, /^t_[0-9a-f]+$/);
+  // The same text twice: each message must still get its own reply.
+  const second = await tool('send_message', { project: projectId, message: '[fake:echo] again', wait_seconds: 0 });
+  const third = await tool('send_message', { project: projectId, message: '[fake:echo] again', wait_seconds: 0 });
+  assert.equal(second.status, 'queued');
+  assert.equal(second.position_in_queue, 1);
+  assert.equal(third.position_in_queue, 2);
+
+  const r3 = await tool('wait_for_reply', { ticket: third.ticket, wait_seconds: 60 });
+  const r1 = await tool('wait_for_reply', { ticket: first.ticket, wait_seconds: 60 });
+  const r2 = await tool('wait_for_reply', { ticket: second.ticket, wait_seconds: 60 });
+  assert.match(r1.reply, /^Echo \d+: first$/);
+  const n2 = Number(r2.reply.match(/^Echo (\d+): again$/)?.[1]);
+  const n3 = Number(r3.reply.match(/^Echo (\d+): again$/)?.[1]);
+  assert.ok(n3 > n2, `each message gets its own reply (${r2.reply} / ${r3.reply})`);
+  assert.equal(r1.session.id, r3.session.id, 'the waiting messages were handed over in the same session');
+  assert.equal(r1.session.conversation_id, firstConversation, 'after a plain answer, the next message continues the same conversation');
+  for (const r of [r1, r2, r3]) assert.equal(r.status, 'done');
+
+  const idle = await tool('wait_for_reply', { project: projectId, wait_seconds: 30 });
+  assert.equal(idle.status, 'idle', 'without a ticket: waits until the agent is free');
+  assert.equal(idle.last_message, '[fake:echo] again');
+  assert.equal(idle.last_reply, r3.reply);
+});
+
+test('a long wait sends progress notifications to clients that ask for them', async () => {
+  let progress = 0;
+  const r = await callTool('send_message', { project: projectId, message: '[fake:wait=6000] [fake:echo] slow one' }, { onprogress: () => progress++ });
+  assert.ok(!r.isError, r.text);
+  assert.match(r.data.reply, /: slow one$/);
+  assert.ok(progress >= 1, `progress notifications: ${progress}`);
+});
+
+test("the agent's work can be checked (files, memory, conversation) and undone", async () => {
+  const build = await tool('send_message', { project: projectId, message: 'Please build the home page' });
+  assert.equal(build.status, 'done');
+  assert.match(build.reply, /wrote hello\.txt/);
+  assert.deepEqual(build.session.files_changed.added, ['hello.txt']);
+  assert.ok(build.tool_calls >= 2);
+
+  assert.ok((await tool('files', { project: projectId, action: 'list' })).files.some((f) => f.path === 'hello.txt'));
+  assert.match((await tool('files', { project: projectId, action: 'read', path: 'hello.txt' })).content, /^hello from session/);
+  const outside = await callTool('files', { project: projectId, action: 'read', path: '../../data/app.db' });
+  assert.ok(outside.isError, 'nothing outside the project folder');
+  assert.match(outside.text, /Only files inside the project folder/);
+
+  assert.match((await tool('memory', { project: projectId, action: 'read', path: '/memories/progress.md' })).content, /Fake session work/);
+  const entries = (await tool('memory', { project: projectId, action: 'read' })).entries.map((e) => e.path);
+  assert.ok(entries.includes('/memories/brief.md'));
+  await tool('memory', { project: projectId, action: 'write', path: '/memories/plan.md', content: '# Plan\n- [x] Home page\n- [ ] Shop page\n' });
+  assert.deepEqual((await tool('get_project', { project: String(projectId) })).plan, ['[done] Home page', '[todo] Shop page']);
+  const ambiguous = await callTool('get_project', { project: 'shop' });
+  assert.ok(ambiguous.isError, 'two projects are called "Shop": the id is needed');
+  assert.match(ambiguous.text, /Several projects match "shop": \d+ "Shop", \d+ "Shop"\. Use the id\./);
+
+  const conversation = await tool('get_conversation', { project: projectId, last_sessions: 30 });
+  const said = conversation.sessions.flatMap((s) => s.messages.filter((m) => m.from === 'user').map((m) => m.text));
+  assert.ok(said.includes('Please build the home page'));
+  assert.ok(said.includes('[fake:echo] hello there'));
+
+  const unconfirmed = await callTool('undo', { project: projectId, session_id: build.session.id });
+  assert.ok(unconfirmed.isError, 'undo needs confirm: true');
+  const undone = await tool('undo', { project: projectId, session_id: build.session.id, confirm: true });
+  assert.equal(undone.restored_to_before_session, build.session.id);
+  assert.ok(!(await tool('files', { project: projectId, action: 'list' })).files.some((f) => f.path === 'hello.txt'));
+});
+
+test('stop: messages that were waiting are held, and are sent when asked', async () => {
+  const slow = await tool('send_message', { project: projectId, message: '[fake:slow] take your time', wait_seconds: 0 });
+  assert.equal(slow.status, 'working');
+  const later = await tool('send_message', { project: projectId, message: '[fake:echo] after the stop', wait_seconds: 0 });
+  assert.equal(later.status, 'queued');
+  assert.equal((await tool('stop', { project: projectId })).stopped, true);
+
+  assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
+  const held = await tool('wait_for_reply', { ticket: later.ticket, wait_seconds: 30 });
+  assert.equal(held.status, 'held');
+  assert.match(held.reason, /Stop/);
+  const queue = await tool('queue', { project: projectId, action: 'send_held' });
+  assert.match(queue.note, /wait_for_reply/);
+  const sent = await tool('wait_for_reply', { ticket: later.ticket, wait_seconds: 60 });
+  assert.equal(sent.status, 'done', 'the same ticket follows the message after it was sent');
+  assert.match(sent.reply, /^Echo \d+: after the stop$/);
+  assert.equal((await tool('stop', { project: projectId })).stopped, false);
+});
+
+test('schedules can be set, and a session on the standing task started', async () => {
+  const on = await tool('set_schedule', { project: projectId, on: true, schedule: { type: 'interval', minutes: 60 } });
+  assert.doesNotMatch(on.schedule, /\(off\)/);
+  assert.ok(on.next_scheduled_session);
+  assert.match((await tool('set_schedule', { project: projectId, on: false })).schedule, /\(off\)$/);
+  const badSchedule = await callTool('set_schedule', { project: projectId, schedule: { type: 'interval', minutes: 7 } });
+  assert.ok(badSchedule.isError);
+
+  const run = await tool('run_now', { project: projectId, wait_seconds: 60 });
+  assert.equal(run.status, 'done');
+  assert.match(run.reply, /wrote hello\.txt/);
+  assert.equal(run.session.status, 'done');
+});
+
+test('mistakes get plain answers, and only programs on this computer reach the tools', async () => {
+  const missing = await callTool('send_message', { project: 'no such project', message: 'hi' });
+  assert.ok(missing.isError);
+  assert.match(missing.text, /There is no project "no such project"\. Projects: \d+ "Shop"/);
+  const ticket = await callTool('wait_for_reply', { ticket: 't_0000000000' });
+  assert.ok(ticket.isError);
+  assert.match(ticket.text, /Unknown ticket/);
+  assert.ok((await callTool('wait_for_reply', {})).isError);
+
+  const body = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
+  const accept = { Accept: 'application/json, text/event-stream' };
+  assert.equal((await call(desktop, 'POST', '/api/mcp', { host: 'evil.example', body, headers: accept })).status, 403, 'other host names');
+  assert.equal((await call(desktop, 'POST', '/api/mcp', { host: '127.0.0.1', body, headers: { ...accept, Origin: 'https://evil.example' } })).status, 403, 'websites');
+  assert.equal((await call(desktop, 'GET', '/api/mcp', { host: '127.0.0.1' })).status, 405);
+});
+
+// ---------- The web version ----------
+
+const STATUS_CALL = { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'status', arguments: {} } };
+
+/** A request to the web version's /api/mcp; `message` is the JSON-RPC answer (from the stream, or the error body). */
+async function rpc(headers = {}, message = STATUS_CALL) {
+  const r = await call(web, 'POST', '/api/mcp', { body: message, headers: { Accept: 'application/json, text/event-stream', ...headers } });
+  const line = r.text.split('\n').find((l) => l.startsWith('data: '));
+  return { ...r, message: line ? JSON.parse(line.slice(6)) : r.json };
+}
+
+const passwordFile = () => path.join(web.dir, 'data', 'initial-password.txt');
+
+async function signIn(ip) {
+  const password = fs.readFileSync(passwordFile(), 'utf8').trim();
+  const r = await call(web, 'POST', '/api/login', { body: { password }, headers: { 'X-Forwarded-For': ip } });
+  return String(r.headers['set-cookie']?.[0] ?? '').split(';')[0];
+}
+
+test('the web version: only an access token opens /api/mcp, and it opens nothing else', async () => {
+  const anonymous = await rpc();
+  assert.equal(anonymous.status, 401);
+  assert.match(anonymous.message.error.message, /needs an access token\. Make one in the app under Settings → Use from Claude Code/);
+  const wrong = await rpc({ Authorization: 'Bearer arc_not_a_token', 'X-Forwarded-For': '198.51.100.20' });
+  assert.equal(wrong.status, 401);
+  assert.match(wrong.message.error.message, /This access token is not valid/);
+
+  const cookie = await signIn('198.51.100.21');
+  const made = await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: "Berk's laptop" } });
+  assert.equal(made.status, 200);
+  assert.match(made.json.token, /^arc_[\w-]{40,}$/);
+  const auth = { Authorization: `Bearer ${made.json.token}` };
+  const ok = await rpc(auth);
+  assert.equal(ok.status, 200, ok.text);
+  assert.match(JSON.parse(ok.message.result.content[0].text).app, /\(web version\)$/);
+
+  assert.equal((await call(web, 'GET', '/api/projects', { headers: auth })).status, 401, 'the token opens nothing but /api/mcp');
+  assert.equal((await call(web, 'GET', '/api/access-tokens', { headers: auth })).status, 401, 'nor more tokens');
+  const list = await call(web, 'GET', '/api/access-tokens', { cookie });
+  assert.equal(list.json.length, 1);
+  assert.equal(list.json[0].name, "Berk's laptop");
+  assert.ok(list.json[0].last_used, 'when it was last used');
+  assert.ok(!list.text.includes(made.json.token), 'the list never shows a token again');
+  assert.ok(!web.output().includes(made.json.token), 'tokens never appear in the log');
+
+  assert.equal((await call(web, 'DELETE', `/api/access-tokens/${made.json.id}`, { cookie })).status, 200);
+  assert.equal((await rpc(auth)).status, 401, 'a removed token stops working');
+  assert.equal((await call(web, 'GET', '/.well-known/oauth-protected-resource')).status, 404, 'no OAuth here: a plain "not found"');
+});
+
+test('the web version: wrong tokens are held back without locking out the password; a new password removes all tokens', async () => {
+  for (let i = 0; i < 30; i++) await rpc({ Authorization: `Bearer arc_guess_${i}`, 'X-Forwarded-For': '198.51.100.30' });
+  const held = await rpc({ Authorization: 'Bearer arc_one_more_guess', 'X-Forwarded-For': '198.51.100.30' });
+  assert.equal(held.status, 429);
+  const cookie = await signIn('198.51.100.30');
+  assert.match(cookie, /^ar_session=./, 'the same address can still sign in with the password');
+
+  const token = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Desk' } })).json.token;
+  assert.equal((await rpc({ Authorization: `Bearer ${token}` })).status, 200);
+  const current = fs.readFileSync(passwordFile(), 'utf8').trim();
+  assert.equal((await call(web, 'POST', '/api/password', { cookie, body: { current, password: 'a brand new password' } })).status, 200);
+  assert.equal((await rpc({ Authorization: `Bearer ${token}` })).status, 401, 'whoever knew the old password may have made it');
+  assert.deepEqual((await call(web, 'GET', '/api/access-tokens', { cookie })).json, []);
+});

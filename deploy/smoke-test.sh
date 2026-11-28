@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the web version of Claude Agent Runner from the outside, without changing anything in it (it signs in and
-# out once, and never prints the password).
+# out once, makes, uses and removes one access token for Claude Code, and never prints the password or the token).
 #   /opt/agent-runner/deploy/smoke-test.sh                                        the container on this server, as root
 #   BASE=https://agents.berkkarabacak.com /opt/agent-runner/deploy/smoke-test.sh  the public address
 # Prints one line per check and exits with the number of failed checks (0: everything works).
@@ -46,6 +46,8 @@ check "the sign-in page shows its text" yes "$(has 'Enter the password you were 
 check "the API is locked without signing in" 401 "$(req GET /api/projects)"
 check "live updates are locked without signing in" 401 "$(req GET /api/events)"
 check "the agents' memory service does not answer from outside" 404 "$(req POST /mcp/x)"
+MCP_TYPES=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+check "Claude Code's address needs an access token" 401 "$(req POST /api/mcp "${MCP_TYPES[@]}" --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')"
 check "a wrong password is refused" 401 "$(req POST /api/login -H 'Content-Type: application/json' --data '{"password":"definitely not the password"}')"
 
 if [ -r "$PASSWORD_FILE" ]; then
@@ -59,6 +61,14 @@ if [ -r "$PASSWORD_FILE" ]; then
   check "signed in, the API works" 200 "$(req GET /api/state -H "Cookie: $cookie")"
   check "the app runs as the web version" yes "$(has '"server_mode":true' "$body")"
   check "signed in, the app's page loads" 200 "$(req GET / -H "Cookie: $cookie")"
+  # An access token for Claude Code: made, used once, removed again. curl reads it from a file, so it never shows up
+  # in the list of running programs.
+  check "an access token for Claude Code can be made" 200 "$(req POST /api/access-tokens -H "Cookie: $cookie" -H 'Content-Type: application/json' --data '{"name":"smoke test"}')"
+  python3 -c 'import json, sys; t = json.load(open(sys.argv[1])); open(sys.argv[2], "w").write("Authorization: Bearer %s\n" % t["token"]); print(t["id"])' "$body" "$work/auth" > "$work/token-id" 2>/dev/null
+  check "with it, Claude Code's tools answer" 200 "$(req POST /api/mcp -H @"$work/auth" "${MCP_TYPES[@]}" --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}')"
+  check "... from the web version" yes "$(has 'web version' "$body")"
+  check "the token can be removed" 200 "$(req DELETE "/api/access-tokens/$(cat "$work/token-id")" -H "Cookie: $cookie")"
+  check "a removed token no longer works" 401 "$(req POST /api/mcp -H @"$work/auth" "${MCP_TYPES[@]}" --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')"
   check "signing out works" 200 "$(req POST /api/logout -H "Cookie: $cookie")"
   check "after signing out the session is over" 401 "$(req GET /api/projects -H "Cookie: $cookie")"
 else

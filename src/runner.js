@@ -98,7 +98,7 @@ export function sendNextQueued(projectId) {
   if (!next) return null;
   let r;
   try {
-    r = startRun(projectId, 'chat', { message: next.text, newConversation: Boolean(next.new_conversation) });
+    r = startRun(projectId, 'chat', { message: next.text, newConversation: Boolean(next.new_conversation), queueId: next.id });
   } catch (err) {
     holdQueued(projectId, `Not sent: ${err.message}`, next.id);
     return null;
@@ -152,6 +152,20 @@ export function clearQueue(projectId) {
 /** After a restart nothing is sent by itself: messages that were still waiting are held. */
 export function holdQueueAfterRestart() {
   db.prepare('UPDATE chat_queue SET held_reason = ? WHERE held_reason IS NULL').run(HELD_RESTART);
+}
+
+// Where each queued message was handed to the agent: queue item id -> { runId, seq } of its entry in the run's log.
+// Lets a caller that waits for the reply to a message (src/controlMcp.js) find exactly that reply. Kept in memory,
+// like those callers.
+const deliveries = new Map();
+
+export function queueDelivery(id) {
+  return deliveries.get(Number(id)) ?? null;
+}
+
+function noteDelivery(id, runId, seq) {
+  deliveries.set(Number(id), { runId, seq });
+  if (deliveries.size > 2000) deliveries.delete(deliveries.keys().next().value);
 }
 
 // ---------- Starting and stopping ----------
@@ -215,8 +229,9 @@ function pickConversation(project, runId, freshReason, forceNew) {
 /**
  * Starts a run unless one is already active for the project. Returns immediately.
  * `message` (chat): the owner's message for the agent. `newConversation`: start a new conversation with it.
+ * `queueId`: the queue item the message comes from.
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null } = {}) {
   projectId = Number(projectId);
   let project = getProject(projectId);
   if (!project) throw new Error('Project not found');
@@ -240,6 +255,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     conversationId,
     freshReason,
     message: message ? String(message) : null,
+    queueId,
     abort: new AbortController(),
     stopReason: null,
     conversation: null,
@@ -286,13 +302,18 @@ async function executeRun(project, runId, ctx) {
     const entry = { runId, projectId, seq: ++seq, ts: now(), type, content: redact(content) };
     insertLog.run(runId, entry.seq, entry.ts, type, entry.content);
     emit('log', { ...entry, conversationId: ctx.conversationId });
+    return entry;
   };
-  if (chat) log('user', ctx.message);
+  if (chat) {
+    const entry = log('user', ctx.message);
+    if (ctx.queueId) noteDelivery(ctx.queueId, runId, entry.seq);
+  }
 
   let status = 'failed';
   let error = null;
   let summary = null;
   let turns = 0;
+  let replied = false;
   let cost = null;
   let lastTotalCost = null;
   let sessionId = null;
@@ -369,7 +390,7 @@ async function executeRun(project, runId, ctx) {
       if (ctx.stopReason) return null;
       const queued = takeForPause(projectId);
       if (queued) {
-        log('user', queued.text);
+        noteDelivery(queued.id, runId, log('user', queued.text).seq);
         return { text: chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
       }
       if (followUpSent || progressWritten()) return null;
@@ -384,6 +405,7 @@ async function executeRun(project, runId, ctx) {
     });
     sessionId = r.sessionId;
     turns = r.turns;
+    replied = r.outcomes.includes('success');
     model = r.model ?? model;
     if (resumeId && !r.resumed) {
       sessionMode = 'fresh (resume failed)';
@@ -479,7 +501,9 @@ async function executeRun(project, runId, ctx) {
     const latest = getProject(projectId);
     if (latest) {
       const fields = {};
-      if (sessionId && turns > 0) {
+      // A session that did work or replied is continued next time. (Kimi counts only tool calls as steps, so a plain
+      // answer has none; its session must still be kept, or the next message would forget the conversation.)
+      if (sessionId && (turns > 0 || replied)) {
         fields.session_id = sessionId;
         fields.session_folder = project.folder;
         fields.runs_on_session = sessionMode?.startsWith('fresh') ? 1 : latest.runs_on_session + 1;

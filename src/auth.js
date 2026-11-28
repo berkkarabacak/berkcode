@@ -1,6 +1,7 @@
 // Signing in, for the web version (server mode): one shared password for everybody. The password is kept only as a
 // scrypt hash; a signed-in browser holds a random session token in a cookie, of which only the SHA-256 is stored.
-// Wrong passwords are rate-limited per address and overall.
+// Claude Code uses an access token instead, which only opens its MCP server (/api/mcp). Wrong passwords and wrong
+// tokens are rate-limited per address and overall.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +13,9 @@ import { PUBLIC_URL } from './serverMode.js';
 export const SESSION_COOKIE = 'ar_session';
 const SESSION_DAYS = 30;
 export const MIN_PASSWORD_LENGTH = 8;
+/** Claude Code's MCP server (src/controlMcp.js). In the web version it takes an access token instead of a session. */
+export const MCP_PATH = '/api/mcp';
+const MAX_ACCESS_TOKENS = 20;
 /** Where a newly made password is left for the server's administrator (readable by the app's own user only). */
 export const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, 'initial-password.txt');
 
@@ -43,7 +47,8 @@ export const checkPassword = (password) => verifyPassword(password, getSetting('
 
 /**
  * Sets the shared password and signs everybody out, except the session with `keepSessionHash` (the browser that
- * changed it). A password file left from the first start no longer applies, so it is removed.
+ * changed it). Claude Code's access tokens are removed too: whoever had the old password may have made one. A
+ * password file left from the first start no longer applies, so it is removed.
  */
 export function setPassword(password, { keepSessionHash = null } = {}) {
   const value = String(password ?? '');
@@ -51,6 +56,7 @@ export function setPassword(password, { keepSessionHash = null } = {}) {
   setSetting('access_password_hash', hashPassword(value));
   if (keepSessionHash) db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(keepSessionHash);
   else db.prepare('DELETE FROM sessions').run();
+  db.prepare('DELETE FROM access_tokens').run();
   fs.rmSync(INITIAL_PASSWORD_FILE, { force: true });
 }
 
@@ -155,40 +161,85 @@ export function sessionCookie(token, req) {
 
 const clearedCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 
-// ---------- Wrong passwords ----------
+// ---------- Access tokens for Claude Code ----------
+// Claude Code reaches /api/mcp with the header "Authorization: Bearer <token>". A token is shown once when it is made;
+// only its SHA-256 is kept. It opens nothing but /api/mcp, and changing the password removes every token.
+
+export function createAccessToken(name) {
+  if (db.prepare('SELECT COUNT(*) AS n FROM access_tokens').get().n >= MAX_ACCESS_TOKENS) {
+    throw new Error(`There are already ${MAX_ACCESS_TOKENS} access tokens. Remove one that is no longer used first.`);
+  }
+  const label = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Claude Code';
+  const token = `arc_${crypto.randomBytes(32).toString('base64url')}`;
+  const at = now();
+  const res = db.prepare('INSERT INTO access_tokens(name, token_hash, created_at) VALUES (?, ?, ?)').run(label, tokenHash(token), at);
+  return { id: Number(res.lastInsertRowid), name: label, created_at: at, last_used: null, token };
+}
+
+export function listAccessTokens() {
+  return db.prepare('SELECT id, name, created_at, last_used FROM access_tokens ORDER BY id').all().map((r) => ({ ...r }));
+}
+
+export function revokeAccessToken(id) {
+  return db.prepare('DELETE FROM access_tokens WHERE id = ?').run(Number(id)).changes > 0;
+}
+
+/** The access token a request brings: undefined when it brings none, null when the one it brings is not valid. */
+export function accessTokenOf(req) {
+  const m = String(req.headers?.authorization ?? '').match(/^Bearer\s+(\S+)\s*$/i);
+  if (!m) return undefined;
+  const row = db.prepare('SELECT id, name, created_at, last_used FROM access_tokens WHERE token_hash = ?').get(tokenHash(m[1]));
+  if (!row) return null;
+  if (!row.last_used || Date.now() - Date.parse(row.last_used) > 60_000) db.prepare('UPDATE access_tokens SET last_used = ? WHERE id = ?').run(now(), row.id);
+  return { ...row };
+}
+
+// ---------- Wrong passwords and tokens ----------
 
 const WINDOW_MS = 15 * 60_000;
-const MAX_PER_ADDRESS = 8;
-const MAX_OVERALL = 100;
-const failures = new Map(); // address -> times of wrong passwords
-let overall = [];
 
-const recent = (times, t) => times.filter((x) => t - x < WINDOW_MS);
-
-/** Seconds this address has to wait before trying again (0: it may try now). */
-export function loginWait(address, t = Date.now()) {
-  overall = recent(overall, t);
-  const mine = recent(failures.get(address) ?? [], t);
-  if (mine.length) failures.set(address, mine);
-  else failures.delete(address);
-  const waits = [];
-  if (mine.length >= MAX_PER_ADDRESS) waits.push(mine[0] + WINDOW_MS - t);
-  if (overall.length >= MAX_OVERALL) waits.push(overall[0] + WINDOW_MS - t);
-  return waits.length ? Math.max(1, Math.ceil(Math.max(...waits) / 1000)) : 0;
+/** Counts failures per address and overall; too many within WINDOW_MS make the address (or everybody) wait. */
+function failureLimiter(maxPerAddress, maxOverall) {
+  const failures = new Map(); // address -> times of failures
+  let overall = [];
+  const recent = (times, t) => times.filter((x) => t - x < WINDOW_MS);
+  return {
+    /** Seconds this address has to wait before trying again (0: it may try now). */
+    wait(address, t = Date.now()) {
+      overall = recent(overall, t);
+      const mine = recent(failures.get(address) ?? [], t);
+      if (mine.length) failures.set(address, mine);
+      else failures.delete(address);
+      const waits = [];
+      if (mine.length >= maxPerAddress) waits.push(mine[0] + WINDOW_MS - t);
+      if (overall.length >= maxOverall) waits.push(overall[0] + WINDOW_MS - t);
+      return waits.length ? Math.max(1, Math.ceil(Math.max(...waits) / 1000)) : 0;
+    },
+    failed(address, t = Date.now()) {
+      failures.set(address, [...recent(failures.get(address) ?? [], t), t]);
+      overall.push(t);
+    },
+    succeeded(address) {
+      failures.delete(address);
+    },
+    reset() {
+      failures.clear();
+      overall = [];
+    },
+  };
 }
 
-export function loginFailed(address, t = Date.now()) {
-  failures.set(address, [...recent(failures.get(address) ?? [], t), t]);
-  overall.push(t);
-}
+const passwordFailures = failureLimiter(8, 100);
+// Counted apart from passwords, so a Claude Code with an old token cannot lock its owner's browser out.
+const tokenFailures = failureLimiter(30, 300);
 
-export function loginSucceeded(address) {
-  failures.delete(address);
-}
+export const loginWait = (address, t) => passwordFailures.wait(address, t);
+export const loginFailed = (address, t) => passwordFailures.failed(address, t);
+export const loginSucceeded = (address) => passwordFailures.succeeded(address);
 
 export function resetLoginLimits() {
-  failures.clear();
-  overall = [];
+  passwordFailures.reset();
+  tokenFailures.reset();
 }
 
 // ---------- Routes ----------
@@ -196,11 +247,18 @@ export function resetLoginLimits() {
 /** Reachable without signing in: the sign-in page and what it needs, and the health check. */
 const OPEN_PATHS = new Set(['/login', '/api/login', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js']);
 
+const rpcError = (message) => ({ jsonrpc: '2.0', error: { code: -32001, message }, id: null });
+const TOKEN_HELP = 'Make one in the app under Settings → Use from Claude Code, and give it to Claude Code as the header "Authorization: Bearer <token>".';
+
 /**
- * Adds signing in and out to the app and makes every other page and API call require a session. The memory
- * addresses for agents (/mcp/...) have their own one-time tokens and only answer this machine (src/mcpHttp.js).
+ * Adds signing in and out to the app and makes every other page and API call require a session. Claude Code's MCP
+ * server (MCP_PATH) also takes an access token. The memory addresses for agents (/mcp/...) have their own one-time
+ * tokens and only answer this machine (src/mcpHttp.js).
  */
 export function mountAuth(app) {
+  // There is no OAuth here: MCP clients that look for it get a plain "not found" instead of the sign-in page.
+  app.use('/.well-known', (req, res) => res.status(404).json({ error: 'Not found' }));
+
   app.get('/login', (req, res) => {
     if (sessionOf(req)) return res.redirect(302, '/');
     res.set('Cache-Control', 'no-store').sendFile(path.join(APP_ROOT, 'public', 'login.html'));
@@ -223,11 +281,28 @@ export function mountAuth(app) {
 
   app.use((req, res, next) => {
     if (OPEN_PATHS.has(req.path) || req.path.startsWith('/mcp/')) return next();
+    // Claude Code: an access token, which opens this one address and nothing else. (Routes ignore case and a
+    // trailing slash, so this check does too.)
+    const mcp = req.path.replace(/\/+$/, '').toLowerCase() === MCP_PATH;
+    if (mcp && req.headers.authorization) {
+      const address = String(req.ip ?? '');
+      const wait = tokenFailures.wait(address);
+      if (wait) return res.status(429).set('Retry-After', String(wait)).json(rpcError('Too many wrong access tokens. Try again in a few minutes.'));
+      const token = accessTokenOf(req);
+      if (token) {
+        tokenFailures.succeeded(address);
+        req.accessToken = token;
+        return next();
+      }
+      tokenFailures.failed(address);
+      return res.status(401).json(rpcError(`This access token is not valid: it was removed, or the sign-in password was changed. ${TOKEN_HELP}`));
+    }
     const session = sessionOf(req);
     if (session) {
       req.session = session;
       return next();
     }
+    if (mcp) return res.status(401).json(rpcError(`This address needs an access token. ${TOKEN_HELP}`));
     if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Please sign in again.', sign_in: true });
     if (req.method === 'GET') return res.redirect(302, '/login');
     return res.status(401).send('Please sign in.');
@@ -248,4 +323,17 @@ export function mountAuth(app) {
     }
     return res.json({ ok: true });
   });
+
+  // Managing access tokens takes a signed-in browser: a token itself only reaches MCP_PATH.
+  app.get('/api/access-tokens', (req, res) => res.json(listAccessTokens()));
+  app.post('/api/access-tokens', (req, res) => {
+    try {
+      res.json(createAccessToken(req.body?.name));
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+  app.delete('/api/access-tokens/:id', (req, res) =>
+    revokeAccessToken(req.params.id) ? res.json({ ok: true }) : res.status(404).json({ error: 'This access token was already removed.' })
+  );
 }

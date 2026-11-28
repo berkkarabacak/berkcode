@@ -102,11 +102,16 @@ test('the next message continues the same conversation with a short prompt', asy
 });
 
 test('a question that changes nothing needs no progress entry', async () => {
+  const runsBefore = getProject(project.id).runs_on_session;
   const r = await chat('[fake:answer] How many pages are there?');
   assert.equal(r.status, 'success', r.error);
   assert.ok(!r.logs.some((l) => /Asking it to write one now/.test(l.content)));
   assert.ok(r.logs.some((l) => l.type === 'assistant' && /three pages/.test(l.content)));
   assert.equal(r.agent_note, null);
+  assert.equal(r.turns, 0, 'a plain answer takes Kimi no steps');
+  const after = getProject(project.id);
+  assert.equal(after.session_id, r.session_id);
+  assert.equal(after.runs_on_session, runsBefore + 1, 'but it counts for its session, which is kept, so the next message continues the conversation');
 });
 
 const userMessages = (r) => r.logs.filter((l) => l.type === 'user').map((l) => l.content);

@@ -1,7 +1,8 @@
 // A stand-in for "kimi acp" used by the tests: speaks the Agent Client Protocol over stdin/stdout,
 // reads and writes the project memory through the MCP address it is given, and edits files in its folder.
 // Behaviour switches come from markers in the prompt: [fake:no-progress], [fake:slow], [fake:loop], [fake:answer],
-// [fake:continues], [fake:fail] (an error after the first step), [fake:wait] (1.5 s before working) or [fake:wait=<ms>].
+// [fake:continues], [fake:fail] (an error after the first step), [fake:wait] (1.5 s before working) or [fake:wait=<ms>],
+// and [fake:echo] <text> (only a reply "Echo <n>: <text>", n counting the echoes of this process).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -16,6 +17,7 @@ const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cancelled = new Set();
+let echoes = 0;
 
 const configOptions = (session) => [
   { id: 'model', currentValue: session.model, options: [{ value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
@@ -82,6 +84,12 @@ async function prompt(params) {
   }
   const wait = text.match(/\[fake:wait(?:=(\d+))?\]/);
   if (wait) await sleep(Number(wait[1] ?? 1500));
+  const echo = text.match(/\[fake:echo\]\s*([^\n]*)/);
+  if (echo) {
+    // Replies that tell messages apart, even messages with the same text.
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Echo ${++echoes}: ${echo[1].trim()}` } });
+    return { stopReason: 'end_turn' };
+  }
   update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking memory first. ' } });
   await tool(sid, 'mcp__agent_memory__memory', 'other', { command: 'view', path: '/memories' }, () => memoryCall(session, { command: 'view', path: '/memories' }));
   if (/\[fake:fail\]/.test(text)) {

@@ -61,6 +61,20 @@ printf '<h1>Hello from the container</h1>' | sudo tee "$data/projects/E2E Site/i
 check "the website preview works" 200 "$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" "$base/preview/$id/")"
 check "the preview runs in a sandbox" yes "$(curl -s -D - -o /dev/null -H "Cookie: $cookie" "$base/preview/$id/" | grep -qi '^content-security-policy: sandbox' && echo yes || echo no)"
 check "the project downloads as a ZIP" application/zip "$(curl -s -o /dev/null -w '%{content_type}' -H "Cookie: $cookie" "$base/api/projects/$id/download")"
+
+echo "== Claude Code's tools (/api/mcp) inside the image"
+mcp_types=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+check "they need an access token" 401 "$(curl -s -o /dev/null -w '%{http_code}' "${mcp_types[@]}" --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$base/api/mcp")"
+token="$(api -X POST --data '{"name":"CI"}' "$base/api/access-tokens" | jq -r .token)"
+# tool NAME ARGUMENTS-JSON: the tool's answer (the text in the streamed JSON-RPC result).
+tool() {
+  curl -s -H "Authorization: Bearer $token" "${mcp_types[@]}" --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$2}}" "$base/api/mcp" \
+    | sed -n 's/^data: //p' | jq -r '.result.content[0].text'
+}
+check "with a token, Claude Code sees the projects" yes "$(tool list_projects '{}' | jq -r '.[].name' | grep -qx 'E2E Site' && echo yes || echo no)"
+reply="$(tool send_message "{\"project\":$id,\"message\":\"[fake:answer] How many pages are there?\",\"wait_seconds\":60}")"
+check "a message sent by Claude Code gets the agent's reply in the same call" done "$(printf '%s' "$reply" | jq -r .status)"
+check "... with the agent's words" yes "$(printf '%s' "$reply" | jq -r .reply | grep -q 'three pages' && echo yes || echo no)"
 docker rm -f agent-runner-e2e >/dev/null
 
 echo

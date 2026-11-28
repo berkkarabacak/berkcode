@@ -1237,6 +1237,74 @@ async function showHistory(entryPath) {
 
 // ---------------- settings ----------------
 
+/** The command that adds this app to Claude Code, as an MCP server it reaches over HTTP. */
+const mcpCommand = (url, token) =>
+  `claude mcp add --transport http --scope user agent-runner ${url}${token ? ` --header "Authorization: Bearer ${token}"` : ''}`;
+
+const commandBox = (command) =>
+  `<div class="command-box"><code>${esc(command)}</code><button type="button" class="small" data-copy="${esc(command)}">Copy</button></div>`;
+
+function wireCopyButtons(root) {
+  $$('[data-copy]', root).forEach((b) =>
+    b.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(b.dataset.copy);
+        b.textContent = 'Copied';
+        setTimeout(() => (b.textContent = 'Copy'), 2000);
+      } catch {
+        // No clipboard access: select the command, so Ctrl+C copies it.
+        const range = document.createRange();
+        range.selectNodeContents(b.previousElementSibling);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        toast('Press Ctrl+C to copy the selected command.');
+      }
+    })
+  );
+}
+
+/** Settings → Use from Claude Code, in the web version: making and removing access tokens. */
+function wireAccessTokens() {
+  const showTokens = async () => {
+    const tokens = await api('GET', '/api/access-tokens').catch(() => null);
+    const box = $('#token-list');
+    if (!box) return;
+    if (!tokens) {
+      box.innerHTML = '<p class="field-msg bad">The access tokens could not be loaded.</p>';
+      return;
+    }
+    box.innerHTML = tokens.length
+      ? `<ul class="plain">${tokens
+          .map(
+            (t) => `<li class="row" style="justify-content:space-between"><span><b>${esc(t.name)}</b>
+              <span class="muted small">made ${esc(fmtTime(t.created_at))} · ${t.last_used ? `last used ${esc(timeAgo(t.last_used))}` : 'not used yet'}</span></span>
+              <button type="button" class="small" data-revoke="${t.id}">Remove</button></li>`
+          )
+          .join('')}</ul>`
+      : '<p class="muted small">No access tokens yet.</p>';
+    $$('[data-revoke]', box).forEach((b) =>
+      b.addEventListener('click', async () => {
+        const t = tokens.find((x) => String(x.id) === b.dataset.revoke);
+        const ok = await confirmModal('Remove this access token?', `Claude Code on <b>${esc(t.name)}</b> can no longer use the agents here.`, 'Remove');
+        if (!ok) return;
+        if (await attempt(() => api('DELETE', `/api/access-tokens/${t.id}`), 'The access token was removed.')) showTokens();
+      })
+    );
+  };
+  showTokens();
+  $('#token-make').addEventListener('click', async () => {
+    const r = await attempt(() => api('POST', '/api/access-tokens', { name: $('#token-name').value.trim() }));
+    if (!r || !$('#token-result')) return;
+    $('#token-name').value = '';
+    $('#token-result').innerHTML = `<div class="hint-box" style="margin-top:12px">
+      <b>Run this once in a terminal on ${esc(r.name)}.</b> The token is shown only now; if it gets lost, make a new one.
+      ${commandBox(mcpCommand(`${state.publicUrl}/api/mcp`, r.token))}
+      <span class="muted small">Then ask Claude Code, for example: "Use agent-runner to have Kimi build a small to-do website, and check its work."</span></div>`;
+    wireCopyButtons($('#token-result'));
+    showTokens();
+  });
+}
+
 async function renderSettings() {
   const stale = routeGuard();
   await refreshState();
@@ -1304,6 +1372,19 @@ async function renderSettings() {
         <div class="row" style="margin-top:14px"><button class="primary" type="submit">Change password</button></div>
         <div class="field-msg" id="password-msg"></div>
       </form>
+    </div>
+    <div class="panel" id="claude-code" style="margin-top:24px">
+      <h2 style="margin-top:0">Use from Claude Code</h2>
+      <p class="muted small">Claude Code can give the agents here coding work, chat with them back and forth and check what they did. Their work is paid by this app: Claude through the API key above, Kimi through your Kimi subscription.</p>
+      ${state.serverMode
+        ? `<p>Claude Code connects with an access token. Make one for each computer that runs Claude Code:</p>
+           <div class="row"><input type="text" id="token-name" maxlength="60" placeholder="Name, for example: Berk's laptop" style="flex:1"/><button type="button" class="primary" id="token-make">Make an access token</button></div>
+           <div id="token-result"></div>
+           <div id="token-list"></div>
+           <p class="muted small">Keep a token private, like the password: with it, anyone can use the agents and spend from the Claude budget. Changing the sign-in password removes all tokens.</p>`
+        : `<p>Run this once in a terminal on this computer:</p>
+           ${commandBox(mcpCommand(`http://127.0.0.1:${location.port || 4280}/api/mcp`))}
+           <p class="muted small">Then ask Claude Code, for example: "Use agent-runner to have Kimi build a small to-do website, and check its work." It works while this app is running.</p>`}
     </div>
     <div class="panel desktop-only" style="margin-top:24px">
       <h2 style="margin-top:0">Moving the app to another computer</h2>
@@ -1426,6 +1507,8 @@ async function renderSettings() {
   };
   showKimi(false);
   $('#kimi-check').addEventListener('click', () => showKimi(true));
+  if (state.serverMode) wireAccessTokens();
+  else wireCopyButtons($('#claude-code'));
   $('#open-app').addEventListener('click', () => attempt(() => api('POST', '/api/open', { what: 'app' })));
   $('#password-form').addEventListener('submit', async (e) => {
     e.preventDefault();
