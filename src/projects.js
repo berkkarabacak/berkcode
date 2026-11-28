@@ -76,8 +76,10 @@ function serialize(key, value) {
   if (key === 'schedule') return JSON.stringify(value);
   if (key === 'folder') return storeFolder(value);
   if (key === 'enabled') return value ? 1 : 0;
-  if (['fresh_every', 'turn_limit', 'max_minutes'].includes(key)) return value === '' || value == null ? null : Math.max(1, Math.round(Number(value)));
-  if (key === 'budget_usd') return value === '' || value == null ? null : Math.max(0.01, Number(value));
+  if (key === 'fresh_every') return value === '' || value == null ? null : Math.max(1, Math.round(Number(value)));
+  // The limits: empty means the default from Settings, 0 means no limit.
+  if (['turn_limit', 'max_minutes'].includes(key)) return value === '' || value == null ? null : Math.max(0, Math.round(Number(value)));
+  if (key === 'budget_usd') return value === '' || value == null ? null : Number(value) <= 0 ? 0 : Math.max(0.01, Number(value));
   if (key === 'effort') return KIMI_EFFORTS.includes(value) ? value : null;
   return value == null || value === '' ? null : String(value);
 }
@@ -136,8 +138,14 @@ export function deleteProject(id) {
   db.prepare('DELETE FROM projects WHERE id = ?').run(Number(id));
 }
 
+/** One limit: the project's own, else the default from Settings. 0 means no limit, given as null. */
+function limitOf(own, setting) {
+  const n = Number(own ?? getSetting(setting));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /**
- * Effective per-run limits: project overrides, else global defaults.
+ * Effective per-run limits: project overrides, else global defaults; null means no limit.
  * Kimi runs have no dollar budget (subscription); their model is resolved at run time when not set.
  */
 export function effectiveLimits(project) {
@@ -145,9 +153,9 @@ export function effectiveLimits(project) {
   return {
     model: kimi ? project.model || null : project.model || getSetting('default_model'),
     effort: kimi ? project.effort || 'max' : null,
-    maxTurns: project.turn_limit || getSetting('default_turn_limit'),
-    budgetUsd: kimi ? null : project.budget_usd || getSetting('default_budget_usd'),
-    maxMinutes: project.max_minutes || getSetting('default_max_minutes'),
+    maxTurns: limitOf(project.turn_limit, 'default_turn_limit'),
+    budgetUsd: kimi ? null : limitOf(project.budget_usd, 'default_budget_usd'),
+    maxMinutes: limitOf(project.max_minutes, 'default_max_minutes'),
   };
 }
 

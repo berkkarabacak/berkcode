@@ -8,6 +8,10 @@ import {
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 
 const view = $('#view');
+/** A limit as the forms show it: 0 means no limit. */
+const limitText = (v) => (Number(v) > 0 ? v : 'no limit');
+/** A number typed in a form: empty or not a number gives the fallback; 0 stays 0 (no limit). */
+const formNumber = (v, fallback) => (String(v ?? '').trim() === '' || !Number.isFinite(Number(v)) ? fallback : Number(v));
 
 async function loadModels() {
   if (!state.models) state.models = await api('GET', '/api/models').catch(() => ({ models: [] }));
@@ -731,12 +735,12 @@ async function renderSetupTab(el) {
 
       <h2>Limits per run</h2>
       <div class="row" style="gap:28px">
-        <div><label>Step limit</label><input type="number" name="turn_limit" min="1" value="${esc(p.turn_limit ?? '')}" placeholder="${esc(s.default_turn_limit)}"/></div>
-        ${kimi ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0.1" step="0.1" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(s.default_budget_usd)}"/></div>`}
-        <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="1" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(s.default_max_minutes)}"/></div>
+        <div><label>Step limit</label><input type="number" name="turn_limit" min="0" value="${esc(p.turn_limit ?? '')}" placeholder="${esc(limitText(s.default_turn_limit))}"/></div>
+        ${kimi ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="0.1" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(s.default_budget_usd))}"/></div>`}
+        <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="0" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(limitText(s.default_max_minutes))}"/></div>
         <div><label>Fresh session every N runs</label><input type="number" name="fresh_every" min="1" value="${esc(p.fresh_every)}"/></div>
       </div>
-      <p class="muted small">Leave a limit empty to use the default from Settings.${kimi ? ' Kimi runs use your subscription, so there is no dollar budget per run.' : ''}${kimi ? ' Changing the model or thinking level starts a fresh Kimi session on the next run.' : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
+      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${kimi ? ' Kimi runs use your subscription, so there is no dollar budget per run.' : ''}${kimi ? ' Changing the model or thinking level starts a fresh Kimi session on the next run.' : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
 
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
     </form>
@@ -1328,10 +1332,11 @@ async function renderSettings() {
         <select name="default_model">${modelOptions(models, s.default_model, false)}</select>
         ${state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
         <div class="row" style="gap:28px">
-          <div><label>Step limit per run</label><input type="number" name="default_turn_limit" min="1" value="${esc(s.default_turn_limit)}"/></div>
-          <div><label>Budget per run (USD, Claude only)</label><input type="number" name="default_budget_usd" min="0.1" step="0.1" value="${esc(s.default_budget_usd)}"/></div>
-          <div><label>Time limit per run (minutes)</label><input type="number" name="default_max_minutes" min="1" value="${esc(s.default_max_minutes)}"/></div>
+          <div><label>Step limit per run</label><input type="number" name="default_turn_limit" min="0" value="${esc(s.default_turn_limit)}"/></div>
+          <div><label>Budget per run (USD, Claude only)</label><input type="number" name="default_budget_usd" min="0" step="0.1" value="${esc(s.default_budget_usd)}"/></div>
+          <div><label>Time limit per run (minutes)</label><input type="number" name="default_max_minutes" min="0" value="${esc(s.default_max_minutes)}"/></div>
         </div>
+        <p class="muted small">0 means no limit. A Claude run without a budget still stops at the monthly cap.</p>
         <label>Monthly budget cap for Claude (USD) <span class="hint">when reached, Claude schedules pause until next month; Kimi uses your subscription and is not affected</span></label>
         <input type="number" name="monthly_cap_usd" min="1" step="1" value="${esc(s.monthly_cap_usd)}"/>
         <p class="muted small">Spent this month: ${fmtCost(state.monthCost)}</p>
@@ -1587,9 +1592,9 @@ async function renderSettings() {
     e.preventDefault();
     const body = {
       default_model: form.default_model.value,
-      default_turn_limit: Number(form.default_turn_limit.value) || 50,
-      default_budget_usd: Number(form.default_budget_usd.value) || 5,
-      default_max_minutes: Number(form.default_max_minutes.value) || 60,
+      default_turn_limit: formNumber(form.default_turn_limit.value, 50),
+      default_budget_usd: formNumber(form.default_budget_usd.value, 5),
+      default_max_minutes: formNumber(form.default_max_minutes.value, 60),
       monthly_cap_usd: Number(form.monthly_cap_usd.value) || 100,
       catch_up_missed: form.catch_up_missed.checked,
       start_with_windows: form.start_with_windows.checked,

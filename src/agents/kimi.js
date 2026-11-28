@@ -175,7 +175,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
         if (u.status !== 'completed' && u.status !== 'failed') openCalls.add(u.toolCallId);
         calls.set(u.toolCallId, { ...u, logged: false });
         if (hasInput(u.rawInput)) logCall(u.toolCallId);
-        if (limitActive && stepsThisTurn > limits.maxTurns && !forcedLimit && !ctx.stopReason) {
+        // No step limit (0 in Settings): maxTurns is null.
+        if (limitActive && limits.maxTurns && stepsThisTurn > limits.maxTurns && !forcedLimit && !ctx.stopReason) {
           forcedLimit = true;
           log('warning', `The step limit (${limits.maxTurns} steps) was reached, so the session is being stopped.`);
           if (sessionId) rpc.notify('session/cancel', { sessionId });

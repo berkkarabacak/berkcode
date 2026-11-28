@@ -188,6 +188,16 @@ function capReached(project) {
   return budgetPaused() || (cap > 0 && monthCost() >= cap);
 }
 
+/**
+ * The dollar budget of a run: its own limit or, with no limit per run (0 in Settings), what is left of the monthly
+ * cap, so that the cap holds in the middle of a long run too. Only for agents billed per use (Claude).
+ */
+export function sessionBudget(project, limits = effectiveLimits(project)) {
+  if (AGENTS[project.agent].billing !== 'api' || limits.budgetUsd != null) return { budgetUsd: limits.budgetUsd, fromCap: false };
+  const left = getSetting('monthly_cap_usd') - monthCost();
+  return { budgetUsd: Math.max(0.01, Math.round(left * 100) / 100), fromCap: true };
+}
+
 /** A chat keeps its session this many times longer than scheduled runs do (see freshSessionReason). */
 const CHAT_SESSION_FACTOR = 3;
 
@@ -295,6 +305,7 @@ async function executeRun(project, runId, ctx) {
   const projectId = project.id;
   const agent = AGENTS[project.agent];
   const limits = effectiveLimits(project);
+  const budget = sessionBudget(project, limits);
   const chat = Boolean(ctx.message);
   const startedMs = Date.now();
   let seq = 0;
@@ -323,7 +334,8 @@ async function executeRun(project, runId, ctx) {
   let progressBefore = '';
   const memoryWritten = new Set();
 
-  const timer = setTimeout(() => ctx.requestStop('timeout'), limits.maxMinutes * 60_000);
+  // No time limit (0 in Settings): no timer.
+  const timer = limits.maxMinutes ? setTimeout(() => ctx.requestStop('timeout'), limits.maxMinutes * 60_000) : null;
   const progressContent = () => getEntry(projectId, '/memories/progress.md')?.content ?? '';
   const progressWritten = () => {
     const after = progressContent();
@@ -401,7 +413,7 @@ async function executeRun(project, runId, ctx) {
     };
 
     const r = await ADAPTERS[project.agent]({
-      ctx, projectId, folder: project.folder, limits, prompt, freshPrompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend,
+      ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend,
     });
     sessionId = r.sessionId;
     turns = r.turns;
@@ -438,7 +450,8 @@ async function executeRun(project, runId, ctx) {
       }
     } else if (main === 'max_turns' || main === 'max_budget') {
       status = 'limit_reached';
-      error = main === 'max_turns' ? `Step limit reached (${limits.maxTurns} steps).` : `Budget limit for one run reached ($${limits.budgetUsd}).`;
+      if (main === 'max_turns') error = limits.maxTurns ? `Step limit reached (${limits.maxTurns} steps).` : 'The agent stopped at its own step limit.';
+      else error = budget.fromCap ? `This month's cap for Claude ($${getSetting('monthly_cap_usd')}) was reached during the run.` : `Budget limit for one run reached ($${limits.budgetUsd}).`;
     } else {
       status = 'failed';
       error = r.error || 'The agent stopped unexpectedly.';
