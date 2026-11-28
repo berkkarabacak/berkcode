@@ -150,6 +150,8 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
     'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
   ]);
   assert.match(client.getInstructions() ?? '', /paid by the app, not by your tokens/);
+  assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
+  assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
   const status = await tool('status');
   assert.match(status.app, /^Claude Agent Runner /);
   assert.equal(status.kimi.ready, true);

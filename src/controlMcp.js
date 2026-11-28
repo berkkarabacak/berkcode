@@ -49,7 +49,10 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
 - Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
-- Agents only work inside their project folder, with step and time limits per session (and a budget for Claude). status shows this month's Claude spending against its monthly cap.`;
+- Agents only work inside their project folder, with step and time limits per session (and a budget for Claude). status shows this month's Claude spending against its monthly cap.
+- The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
+
+The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
 
 const asText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
 const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
@@ -193,7 +196,9 @@ function checkTicket(t, helpers) {
         });
         return { state: answered && run.status === 'running' && !more ? 'settling' : 'final', data };
       }
-      return waiting({ status: 'working', tool_calls_so_far: toolCalls, reply_so_far: clip(reply, 4000), session: { id: run.id, status: 'running' } });
+      // Only the latest message: the whole reply comes once it is complete, so waiting does not repeat it.
+      const latest = turn.filter((l) => l.type === 'assistant').at(-1)?.content;
+      return waiting({ status: 'working', tool_calls_so_far: toolCalls, latest_message: clip(latest, 1500), session: { id: run.id, status: 'running' } });
     }
     if (t.queueId != null) {
       const queue = queuedMessages(p.id);

@@ -169,6 +169,10 @@ Claude Code itself only spends tokens on short instructions and replies.
      (`--header "Authorization: Bearer …"`) and is shown only once.
 2. Ask Claude Code, for example: *"Use agent-runner to have Kimi build a small to-do website, and check its work."*
 
+There is also a guide written for Claude Code itself: [CLAUDE_CODE.md](CLAUDE_CODE.md). It covers the setup, every
+tool, good practice and the rules. Give Claude Code this repository's address and ask it to read that file and set
+itself up; it can also install the guide as a skill, so that it knows it in every session.
+
 Claude Code then has tools such as `create_project`, `send_message` (it waits for the agent's reply), `wait_for_reply`,
 `get_conversation`, `files`, `memory`, `stop` and `undo`. Its messages appear in the app's chat like your own, so you
 can watch along and step in.

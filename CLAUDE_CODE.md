@@ -1,0 +1,278 @@
+---
+name: agent-runner
+description: How to use Claude Agent Runner's coding agents (Claude or Kimi) as your sub-agents through the agent-runner MCP tools - setting up the connection, delegating coding work, back-and-forth messages, waiting for replies, checking and undoing their work. Use when the user wants work done through agent-runner, its projects, Kimi, or the app's agents.
+---
+
+# Claude Agent Runner: a guide for Claude Code
+
+You are Claude Code. This guide shows how to use **Claude Agent Runner**, an app that runs AI coding agents on
+projects, as your team of sub-agents. You can give them coding work, chat with them back and forth, and check what
+they did. Their work is paid by the app, through its own Anthropic API key or its Kimi subscription, not by your
+tokens. So hand implementation work to them, and keep your own messages and reads short.
+
+The app belongs to Berk Karabacak. His family and friends use it too.
+
+## 1. Connect once
+
+Which case applies? Ask the user if you are not sure.
+
+**A. The app runs on this same computer** (the Windows desktop app at `http://127.0.0.1:4280`):
+
+```bash
+claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/api/mcp
+```
+
+- The app must be running: the user starts it with its desktop icon.
+- It only accepts programs on that computer.
+- If port 4280 was taken, the app uses another one. Its Settings → **Use from Claude Code** shows the exact command.
+
+**B. The web version** (for example `https://agents.example.com`) needs an access token.
+
+- The user makes one in the app: Settings → Use from Claude Code → **Make an access token**.
+- The app then shows the whole command. `--header` must come last:
+
+  ```bash
+  claude mcp add --transport http --scope user agent-runner https://agents.example.com/api/mcp --header "Authorization: Bearer <token>"
+  ```
+
+- Treat the token like a password: never print it, log it or commit it.
+
+**Then:**
+- Start a new Claude Code session, so the tools load.
+- Check the connection: `claude mcp list` shows `agent-runner` as connected, or use `/mcp` in a session.
+- Call the `status` tool.
+- If a server named `agent-runner` already exists, remove it first: `claude mcp remove agent-runner --scope user`.
+
+**Permissions.** Each tool asks for permission at its first use. To allow all of them, add `"mcp__agent-runner"` to
+`permissions.allow` in `~/.claude/settings.json`. Ask the user before doing that.
+
+**Timeouts.** You don't need to configure anything. A call that waits streams progress notifications, so Claude Code
+keeps it alive. Do not set a per-server `timeout` lower than the `wait_seconds` you use.
+
+**Optional: load this guide in every session** by installing it as a skill (ask the user first):
+
+```bash
+mkdir -p ~/.claude/skills/agent-runner
+curl -fsSL https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -o ~/.claude/skills/agent-runner/SKILL.md
+```
+
+In Windows PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.claude\skills\agent-runner" | Out-Null
+Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -OutFile "$HOME\.claude\skills\agent-runner\SKILL.md"
+```
+
+## 2. How the app works
+
+- **Project:** a folder that one agent works in, plus that agent's memory, which carries over between sessions:
+  - `/memories/brief.md`: what to build;
+  - `/memories/plan.md`: a checklist;
+  - `/memories/progress.md`: a note per session;
+  - `/memories/decisions.md`, and notes in `/memories/notes/`.
+
+  A project's agent is chosen when it is created and never changes: `claude` or `kimi`.
+- **The agents** are full coding agents. Inside their project folder they read and write files and run commands:
+  builds, tests, git, package installs.
+  - On the desktop app they work on Windows (PowerShell). On the web version they work on Linux.
+  - They cannot see your context; they only know their memory and what you send them.
+- **Session:** one run of the agent, identified by a number (`session.id`). Each session has limits, which the user can
+  change in the app:
+  - 50 steps;
+  - 60 minutes;
+  - a $5 budget (Claude only).
+
+  Claude also has a monthly cap of $100 by default. `status` shows this month's spending.
+- **Conversation:** sessions that continue one another, so the agent remembers what was said. Your messages continue
+  the project's current conversation; `new_chat: true` starts a fresh one, in which the agent knows the project only
+  from its memory.
+- **Queue:** a project runs one session at a time. A message to a busy agent waits in the queue and is handed over, in
+  order, at the agent's next pause. Different projects work at the same time.
+- **Restore points:** before every session the app saves the project folder. `undo` brings back any of the last 5.
+- **People:** the app's chat shows your messages like the user's own. The user and their family may read along and
+  write in the same conversations.
+
+## 3. Choosing the agent for a new project
+
+| | Kimi | Claude |
+|---|---|---|
+| Paid by | Berk's Kimi subscription: no extra cost, but usage limits per time window | Berk's Anthropic account, per use, counted against the monthly cap |
+| Good for | most work, iterations, larger volumes | work that needs the strongest model, or when the user asks for Claude |
+
+Use what the user asks for. If they did not say, choose Kimi for routine work and Claude where quality matters most,
+and tell the user which one you chose. `status` shows whether each agent is ready.
+
+## 4. The tools
+
+`project` is a project's id, or its name (a unique part of the name works too). When two projects share a name, use the
+id.
+
+| Tool | Does | Arguments (optional in brackets) |
+|---|---|---|
+| `status` | Whether Claude and Kimi are ready and their models, this month's Claude spending and cap, who is working | none |
+| `list_projects` | All projects: id, name, agent, working or not, queue, schedule, last session | none |
+| `get_project` | One project: folder, limits, plan steps, queue, recent conversations | `project` |
+| `create_project` | A new project with its brief; the agent works only when you message it, unless `schedule_on` | `name`, `agent` (`claude`/`kimi`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`] |
+| `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
+| `wait_for_reply` | Keeps waiting: with the `ticket` you got, or with the `project`, until its agent has nothing left to do | `ticket` or `project`, [`wait_seconds`] |
+| `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
+| `files` | `list`: the project's files (no `node_modules`, `.git` and similar). `read`: one text file, at most 256 KB | `project`, `action`, [`path`] |
+| `memory` | `read` (without `path`: the list of entries) or `write` (replaces one entry) | `project`, `action`, [`path`, `content`] |
+| `queue` | `list`, `send_held`, `remove` or `clear` the messages waiting for the agent | `project`, `action`, [`item_id`] |
+| `stop` | Stops the agent now. Changes so far stay, and waiting messages are held | `project` |
+| `run_now` | A session on the standing task (what the schedule would do: continue the plan), waited for like `send_message` | `project`, [`wait_seconds`] |
+| `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
+| `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
+
+**Schedules:**
+- `{ "type": "interval", "minutes": 60 }`: 15, 30, 60, 120, 180, 240, 360, 480 or 720 minutes;
+- `{ "type": "hours", "every": 3, "minute": 0 }`;
+- `{ "type": "daily", "time": "09:00" }`;
+- `{ "type": "weekdays", "days": [1, 3, 5], "time": "18:30" }`: 0 is Sunday;
+- `{ "type": "cron", "expr": "0 */2 * * *" }`.
+
+Times are in the project's time zone (Europe/Istanbul unless changed in the app).
+
+### What a reply looks like
+
+`send_message`, `wait_for_reply` and `run_now` answer with a `status`:
+
+| `status` | Meaning | What to do |
+|---|---|---|
+| `done` | The agent replied. `reply` holds its words; `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
+| `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
+| `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
+| `held` | The queued message was held after a stop, a failure or a restart of the app. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
+| `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
+| `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
+| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply`, `session`. | Continue. |
+| `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
+
+A finished reply, from a real session:
+
+```json
+{
+  "project": "MCP Test", "project_id": 3, "status": "done",
+  "reply": "Created `hello.html` with:\n\n<h1>Hello from the sub-agent</h1>\n\nVerified the file contains exactly the requested heading.",
+  "tool_calls": 7,
+  "session": { "id": 26, "status": "done", "conversation_id": 26, "duration_seconds": 69, "steps": 7,
+               "files_changed": { "added": ["hello.html"] } }
+}
+```
+
+And one that is not done yet:
+
+```json
+{ "project": "Shop", "project_id": 1, "status": "working", "tool_calls_so_far": 12, "latest_message": "The product list works; now the cart.",
+  "session": { "id": 31, "status": "running" }, "ticket": "t_3f9c0a1b2d", "next": "Call wait_for_reply with ticket \"t_3f9c0a1b2d\"." }
+```
+
+## 5. Working well with the agents
+
+### New work
+1. `status`: are the agents ready?
+2. `create_project` with a good **brief**. The agent reads it at the start of every session. Include:
+   - what to build and for whom;
+   - the tech stack and constraints;
+   - what "done" means;
+   - how to run and test it.
+3. `send_message` with the first concrete task.
+4. Check the result (below), then follow up in the same conversation with corrections and next steps.
+
+### Existing work
+`list_projects`, then `get_project` (its plan and queue), then `send_message`. Prefer continuing an existing project
+over creating near-duplicates.
+
+### Writing messages
+The agents cannot see your context, so make every message self-contained:
+- **Include everything they need:** requirements, file paths, examples, error messages copied exactly.
+- **One clear task per message:** say what "done" means, and ask them to run the build or tests.
+- **Ask for a short reply:** for example, "Reply with: the files you changed, how you tested, open questions." This
+  keeps your own context small.
+- **When they ask a question**, answer it with `send_message`.
+- **Never put passwords or keys in messages or briefs:** they are stored and shown in the app.
+
+### Waiting
+- `send_message` waits up to `wait_seconds` and returns as soon as the reply is there.
+  - The default is 200; at most 600 (Claude Code supports that, because it receives progress).
+  - Plain answers usually take 10 to 60 seconds; coding tasks take 1 to 15 minutes.
+- When you get a ticket, call `wait_for_reply` with it, for example with `"wait_seconds": 600`, until the status is
+  final.
+- **Never send a message again because a call failed or timed out:** it may have arrived. Check with `wait_for_reply`
+  and the `project`, or with `get_conversation`. Tickets are lost when the app restarts; the `project` form always
+  works.
+- To run things in parallel, give independent work to separate projects (each has its own folder) and wait for each
+  one.
+
+### Checking the work
+- **Files:** `files` with `list`, then `read` the files that matter.
+- **Details:** `get_conversation` with `last_sessions: 1` to `3`.
+- **The agent's own notes:** `memory` read of `/memories/progress.md` and `/memories/plan.md`.
+- **Let the agents make changes.** On the same computer you could edit the project folder yourself, but that can clash
+  with a working agent and costs your own tokens.
+- **Where the files are:** on the desktop app, in the folder that `get_project` shows on that computer. On the web
+  version, the user downloads them as a ZIP in the app.
+
+### Steering
+- **Change the plan or the brief** with `memory` write:
+  - plan steps look like `- [ ] step`;
+  - `[x]` is done, `[~]` in progress, `[!]` blocked.
+
+  Later sessions follow the plan.
+- **`new_chat: true`** gives the agent a fresh start from its memory, when a conversation has drifted or grown long.
+- **`stop`** interrupts the agent.
+- **`undo`** with `session_id` and `confirm: true` restores the folder to how it was before that session.
+- **Schedules:** `set_schedule` lets the agent continue the plan by itself, and `run_now` starts such a session at once.
+  When every plan step is done, the schedule pauses itself.
+
+## 6. Rules
+
+- **Only work on projects the user named or that you created.** The others belong to Berk's family and friends: do not
+  message, stop, undo or change them.
+- **Ask the user first** before:
+  - `undo`, which loses changes;
+  - `queue` `clear` or `remove` on messages you did not send;
+  - turning a schedule on: the agent then works, and spends, without anyone watching.
+- **Mind the cost.** Claude sessions cost real money:
+  - check `status` before large batches;
+  - do not start Claude sessions in a loop;
+  - tell the user when the monthly spending gets close to the cap.
+
+  Kimi has the subscription's usage limits.
+- **Never resend after a timeout** (section 5, Waiting).
+- **No secrets** in messages, briefs or memory.
+- **Use only these tools**, not the app's other web addresses.
+
+## 7. When something goes wrong
+
+| What you see | What to do |
+|---|---|
+| The `agent-runner` tools are missing, or the server shows as failed | Desktop app: ask the user to start it. Web version: the token was removed or the password changed; ask the user for a new token, then `claude mcp remove agent-runner --scope user`, the new `claude mcp add` command, and a new session. |
+| "Kimi Code CLI is not logged in" | Ask the user to log Kimi in: on the desktop app, Settings → Kimi Code CLI; on the web version, the server administrator runs `docker exec -it agent-runner kimi login`. |
+| "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude API key. |
+| "monthly budget cap reached" | Use a Kimi project, or ask the user to raise the cap in Settings. |
+| "There is no project …" or "Several projects match …" | Call `list_projects` and use the id. |
+| `limit_reached` | The session hit its step, time or budget limit. Send a message such as "Continue where you stopped." If it keeps happening, ask the user to raise the project's limits in its Setup tab. |
+| `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
+| `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
+| "Unknown ticket" | The app restarted: `wait_for_reply` with the `project`. |
+| "The agent of … is already working" (from `run_now`) | `wait_for_reply` with the `project`, or `stop` it first, if the user agrees. |
+
+## 8. Example session
+
+The user asks: *"Have Kimi make a tiny landing page for my bakery, then change the headline."*
+
+```text
+status            {}
+create_project    { "name": "Bakery landing page", "agent": "kimi",
+                    "brief": "A one-page landing page for a small bakery: name, opening hours, address, three best-selling breads. Plain HTML and CSS in index.html and style.css, no frameworks. Done when the page looks good on phones and desktops." }
+                  → { "created": true, "id": 7, ... }
+send_message      { "project": 7, "message": "Build the page now. Reply with the files you created and anything you assumed." }
+                  → { "status": "done", "reply": "Created index.html and style.css ...", "session": { "id": 41, "files_changed": { "added": ["index.html", "style.css"] } } }
+files             { "project": 7, "action": "read", "path": "index.html" }
+send_message      { "project": 7, "message": "Change the headline to 'Fresh bread every morning' and keep everything else. Reply in one sentence." }
+                  → { "status": "done", "reply": "Changed the headline in index.html.", "session": { "id": 42, "conversation_id": 41, ... } }
+```
+
+Then tell the user what was built, where the files are, and what it cost: Kimi is covered by the subscription, and
+Claude sessions show `cost_usd`.
