@@ -147,7 +147,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'create_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now', 'send_message',
-    'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+    'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
   ]);
   assert.match(client.getInstructions() ?? '', /paid by the app, not by your tokens/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
@@ -284,6 +284,34 @@ test('schedules can be set, and a session on the standing task started', async (
   assert.equal(run.status, 'done');
   assert.match(run.reply, /wrote hello\.txt/);
   assert.equal(run.session.status, 'done');
+});
+
+test('steps and minutes per session: set when a project is made, changed later; a session at its limit says how to go on', async () => {
+  // Named so that it sorts after "Shop" in the list of projects that a later test expects.
+  const made = await tool('create_project', { name: 'Steps and minutes', agent: 'kimi', brief: 'A project to check the limits per session.', steps: 3, minutes: 90 });
+  assert.deepEqual(made.limits_per_session, { steps: 3, minutes: 90 }, 'no budget for Kimi: it is a subscription');
+  const stopped = await tool('send_message', { project: made.id, message: 'Loop. [fake:loop]', wait_seconds: 60 });
+  assert.equal(stopped.status, 'limit_reached', JSON.stringify(stopped));
+  assert.match(stopped.session.error, /Step limit reached \(3 steps\)/);
+  assert.match(stopped.session.next, /Continue where you stopped\..*set_limits/);
+
+  const raised = await tool('set_limits', { project: made.id, steps: 200 });
+  assert.deepEqual(raised.limits_per_session, { steps: 200, minutes: 90 });
+  assert.equal(raised.note, undefined, 'nobody is working: the new limits apply to the next session anyway');
+  assert.deepEqual((await tool('get_project', { project: made.id })).limits_per_session, { steps: 200, minutes: 90 });
+  assert.deepEqual((await tool('set_limits', { project: made.id, steps: 'default', minutes: 'default' })).limits_per_session, { steps: 50, minutes: 60 }, "the app's settings");
+
+  const slow = await tool('send_message', { project: made.id, message: '[fake:slow] take your time', wait_seconds: 0 });
+  assert.equal(slow.status, 'working');
+  assert.match((await tool('set_limits', { project: made.id, minutes: 30 })).note, /keeps the limits it started with/);
+  await tool('stop', { project: made.id });
+  assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
+
+  for (const wrong of [{}, { steps: 0 }, { steps: 501 }, { steps: 2.5 }, { minutes: 1441 }, { budget_usd: 50 }]) {
+    const r = await callTool('set_limits', { project: made.id, ...wrong });
+    assert.ok(r.isError, `set_limits ${JSON.stringify(wrong)} must fail`);
+  }
+  assert.deepEqual((await tool('get_project', { project: made.id })).limits_per_session, { steps: 50, minutes: 30 }, 'the budget is not changed here');
 });
 
 test('mistakes get plain answers, and only programs on this computer reach the tools', async () => {

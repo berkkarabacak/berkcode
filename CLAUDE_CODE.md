@@ -76,13 +76,14 @@ Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/
   builds, tests, git, package installs.
   - On the desktop app they work on Windows (PowerShell). On the web version they work on Linux.
   - They cannot see your context; they only know their memory and what you send them.
-- **Session:** one run of the agent, identified by a number (`session.id`). Each session has limits, which the user can
-  change in the app:
+- **Session:** one run of the agent, identified by a number (`session.id`). Each session has limits; the app's
+  defaults are:
   - 50 steps;
   - 60 minutes;
   - a $5 budget (Claude only).
 
-  Claude also has a monthly cap of $100 by default. `status` shows this month's spending.
+  `set_limits` changes a project's steps and minutes (`get_project` shows them). The budget and the defaults are the
+  user's to change, in the app. Claude also has a monthly cap of $100 by default. `status` shows this month's spending.
 - **Conversation:** sessions that continue one another, so the agent remembers what was said. Your messages continue
   the project's current conversation; `new_chat: true` starts a fresh one, in which the agent knows the project only
   from its memory.
@@ -112,7 +113,7 @@ id.
 | `status` | Whether Claude and Kimi are ready and their models, this month's Claude spending and cap, who is working | none |
 | `list_projects` | All projects: id, name, agent, working or not, queue, schedule, last session | none |
 | `get_project` | One project: folder, limits, plan steps, queue, recent conversations | `project` |
-| `create_project` | A new project with its brief; the agent works only when you message it, unless `schedule_on` | `name`, `agent` (`claude`/`kimi`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`] |
+| `create_project` | A new project with its brief; the agent works only when you message it, unless `schedule_on` | `name`, `agent` (`claude`/`kimi`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `wait_for_reply` | Keeps waiting: with the `ticket` you got, or with the `project`, until its agent has nothing left to do | `ticket` or `project`, [`wait_seconds`] |
 | `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
@@ -122,6 +123,7 @@ id.
 | `stop` | Stops the agent now. Changes so far stay, and waiting messages are held | `project` |
 | `run_now` | A session on the standing task (what the schedule would do: continue the plan), waited for like `send_message` | `project`, [`wait_seconds`] |
 | `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
+| `set_limits` | Changes the steps and minutes per session (`"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (1 to 500), `minutes` (1 to 1440)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
 
 **Schedules:**
@@ -252,7 +254,7 @@ The agents cannot see your context, so make every message self-contained:
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude API key. |
 | "monthly budget cap reached" | Use a Kimi project, or ask the user to raise the cap in Settings. |
 | "There is no project …" or "Several projects match …" | Call `list_projects` and use the id. |
-| `limit_reached` | The session hit its step, time or budget limit. Send a message such as "Continue where you stopped." If it keeps happening, ask the user to raise the project's limits in its Setup tab. |
+| `limit_reached` | The session hit its step, time or budget limit (`session.error` says which). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. |
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | The app restarted: `wait_for_reply` with the `project`. |

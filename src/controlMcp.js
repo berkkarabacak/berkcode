@@ -49,7 +49,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
 - Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
-- Agents only work inside their project folder, with step and time limits per session (and a budget for Claude). status shows this month's Claude spending against its monthly cap.
+- Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. status shows this month's Claude spending against its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -80,6 +80,14 @@ const scheduleField = z
     z.object({ type: z.literal('cron'), expr: z.string().describe('A five-field cron expression') }),
   ])
   .describe("When the agent works on the project by itself (in the project's time zone, Europe/Istanbul unless changed in the app)");
+
+// The same ranges as the app's own defaults (src/settings.js).
+const stepsField = z.number().int().min(1).max(500);
+const minutesField = z.number().int().min(1).max(24 * 60);
+/** A project's limits per session as the tools show them; the budget only for Claude (Kimi is a subscription). */
+const limitsOf = (agent, limits) => drop({ steps: limits.maxTurns, minutes: limits.maxMinutes, budget_usd: agent === 'claude' ? limits.budgetUsd : undefined });
+const LIMIT_NEXT =
+  'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
 
 /** A project by its id, its name, or a unique part of its name. */
 function resolveProject(ref) {
@@ -125,6 +133,7 @@ function sessionFacts(run, helpers) {
     cost_usd: row.agent === 'kimi' ? undefined : row.cost_usd,
     files_changed: filesChanged(row.changed_files),
     error: row.status === 'success' ? undefined : row.error,
+    next: row.status === 'limit_reached' && /^(Step|Time) limit/.test(row.error ?? '') ? LIMIT_NEXT : undefined,
   });
 }
 
@@ -392,7 +401,7 @@ function buildServer(helpers) {
         active_session: s.active_run_id ?? undefined,
         schedule: scheduleText(s),
         paused_reason: p.paused_reason || undefined,
-        limits_per_session: drop({ steps: s.limits.maxTurns, minutes: s.limits.maxMinutes, budget_usd: p.agent === 'claude' ? s.limits.budgetUsd : undefined }),
+        limits_per_session: limitsOf(p.agent, s.limits),
         spent_this_month_usd: p.agent === 'claude' ? round2(s.month_cost) : undefined,
         plan: parsePlan(getEntry(p.id, '/memories/plan.md')?.content).map((x) => `[${x.status}] ${x.text}`),
         queue: s.queued.map(queueItem),
@@ -418,16 +427,21 @@ function buildServer(helpers) {
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
       model: z.string().optional().describe('A model id from status (default: the best available)'),
       effort: z.enum(['low', 'high', 'max']).optional().describe('Kimi only: thinking effort (default max)'),
+      steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500 (default: the app's setting, normally 50)"),
+      minutes: minutesField.optional().describe("Minutes per session, 1 to 1440 (default: the app's setting, normally 60)"),
     },
-    async ({ name, agent, brief, folder, schedule, schedule_on, model, effort }) => {
+    async ({ name, agent, brief, folder, schedule, schedule_on, model, effort, steps, minutes }) => {
       if (model) {
         const known = await knownModels(agent);
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
-      const created = await helpers.createProjectFromBody(
+      let created = await helpers.createProjectFromBody(
         { name, agent, brief, folder, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on) },
         { appFolder: true, changedBy: 'Claude Code' }
       );
+      if (steps !== undefined || minutes !== undefined) {
+        created = await helpers.updateProjectFromBody(getProject(created.id), drop({ turn_limit: steps, max_minutes: minutes }));
+      }
       console.log(`Claude Code created the project "${created.name}" (${created.agent}).`);
       return {
         created: true,
@@ -436,6 +450,7 @@ function buildServer(helpers) {
         agent: created.agent,
         folder: created.folder,
         schedule: scheduleText(created),
+        limits_per_session: limitsOf(created.agent, created.limits),
         next: `Give the agent its first task with send_message (project ${created.id}).`,
       };
     }
@@ -454,6 +469,31 @@ function buildServer(helpers) {
       const s = await helpers.updateProjectFromBody(p, body);
       console.log(`Claude Code changed the schedule of the project "${s.name}": ${scheduleText(s)}.`);
       return drop({ project: s.name, schedule: scheduleText(s), next_scheduled_session: s.enabled ? s.next_run : undefined });
+    }
+  );
+
+  tool(
+    'set_limits',
+    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The budget per Claude session is not changed here: that stays the owner's choice in the app.",
+    {
+      project: projectRef,
+      steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, or "default"'),
+      minutes: z.union([minutesField, z.literal('default')]).optional().describe('1 to 1440, or "default"'),
+    },
+    async ({ project, steps, minutes }) => {
+      const p = resolveProject(project);
+      const body = {};
+      if (steps !== undefined) body.turn_limit = steps === 'default' ? null : steps;
+      if (minutes !== undefined) body.max_minutes = minutes === 'default' ? null : minutes;
+      if (!Object.keys(body).length) throw new Error('Give "steps", "minutes", or both.');
+      const s = await helpers.updateProjectFromBody(p, body);
+      const limits = limitsOf(p.agent, s.limits);
+      console.log(`Claude Code changed the limits of the project "${s.name}": ${limits.steps} steps, ${limits.minutes} minutes per session.`);
+      return drop({
+        project: s.name,
+        limits_per_session: limits,
+        note: s.active_run_id ? 'The session that is working now keeps the limits it started with; the new ones apply from the next session.' : undefined,
+      });
     }
   );
 
