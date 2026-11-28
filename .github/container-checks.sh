@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# CI: checks how the web version's container runs (started by deploy/run.sh as "agent-runner"), then runs a whole chat
-# inside the same image with the test stand-in for Kimi (test/fixtures/fake-kimi.mjs).
+# CI: checks how the web version's container runs (started by deploy/run.sh as "agent-runner"), then runs whole chats
+# inside the same image with the test stand-ins for Kimi and Codex (test/fixtures/fake-kimi.mjs, fake-codex.mjs).
 set -uo pipefail
 failed=0
 check() {
@@ -22,6 +22,14 @@ check "no extra privileges" '[ALL]' "$(docker inspect -f '{{.HostConfig.CapDrop}
 check "published on the host's 127.0.0.1 only" 127.0.0.1 "$(docker inspect -f '{{(index (index .HostConfig.PortBindings "4280/tcp") 0).HostIp}}' agent-runner)"
 check "the app's code is read-only for it" no "$(yes_if docker exec agent-runner touch /app/probe)"
 check "Kimi Code CLI is installed" yes "$(yes_if docker exec agent-runner kimi --version)"
+check "Codex CLI (for ChatGPT) is installed" yes "$(yes_if docker exec agent-runner codex --version)"
+check "ChatGPT's login is kept in the volume" /data/app/codex "$(docker exec agent-runner printenv CODEX_HOME)"
+check "... in a folder that exists from the start, so the administrator can sign in" yes "$(yes_if docker exec agent-runner test -d /data/app/codex)"
+# The app's own way of finding Codex and asking whether it is signed in (an empty throwaway home: not signed in).
+codex_version="$(sed -n 's/^ARG CODEX_VERSION=//p' Dockerfile)"
+codex_seen="$(docker exec -e RUNNER_DATA_DIR=/tmp/codex-check -e RUNNER_CODEX_HOME=/tmp/codex-check/codex -w /app agent-runner \
+  node --input-type=module -e "const m = await import('./src/agents/codexInfo.js'); const s = await m.codexStatus(); console.log([s.installed, s.version, s.loggedIn].join(' ')); process.exit(0)" 2>/dev/null)"
+check "the app finds Codex CLI $codex_version and can ask it whether it is signed in" "true $codex_version false" "$codex_seen"
 arch="$(docker exec agent-runner node -p process.arch)"
 check "Claude's engine for Linux ($arch) is installed" yes "$(yes_if docker exec -w /app agent-runner node -e "require.resolve('@anthropic-ai/claude-agent-sdk-linux-$arch/package.json')")"
 check "the log is rotated (json-file, 3 x 10 MB)" json-file "$(docker inspect -f '{{.HostConfig.LogConfig.Type}}' agent-runner)"
@@ -37,7 +45,8 @@ mkdir -p "$data/fake"
 sudo chown -R 10001:10001 "$data"
 docker run -d --name agent-runner-e2e -p 127.0.0.1:4281:4280 -v "$data:/data" -v "$PWD/test/fixtures:/fake:ro" \
   -e RUNNER_PUBLIC_URL=https://agents.example.test -e RUNNER_KIMI_COMMAND='["node","/fake/fake-kimi.mjs"]' \
-  -e FAKE_KIMI_STATE=/data/fake -e RUNNER_KIMI_QUIET_MS=800 claude-agent-runner:latest >/dev/null
+  -e FAKE_KIMI_STATE=/data/fake -e RUNNER_KIMI_QUIET_MS=800 \
+  -e RUNNER_CODEX_COMMAND='["node","/fake/fake-codex.mjs"]' -e FAKE_CODEX_STATE=/data/fake claude-agent-runner:latest >/dev/null
 base=http://127.0.0.1:4281
 for _ in $(seq 1 30); do curl -fs "$base/api/ping" >/dev/null && break; sleep 1; done
 password_json="$(sudo python3 -c 'import json, sys; print(json.dumps({"password": open(sys.argv[1]).read().strip()}))' "$data/app/initial-password.txt")"
@@ -64,6 +73,19 @@ printf '<h1>Hello from the container</h1>' | sudo tee "$data/projects/E2E Site/i
 check "the website preview works" 200 "$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $cookie" "$base/preview/$id/")"
 check "the preview runs in a sandbox" yes "$(curl -s -D - -o /dev/null -H "Cookie: $cookie" "$base/preview/$id/" | grep -qi '^content-security-policy: sandbox' && echo yes || echo no)"
 check "the project downloads as a ZIP" application/zip "$(curl -s -o /dev/null -w '%{content_type}' -H "Cookie: $cookie" "$base/api/projects/$id/download")"
+
+echo "== A ChatGPT chat inside the image (stand-in for Codex)"
+check "ChatGPT (stand-in) is ready" true "$(api "$base/api/agents?refresh=1" | jq -r '.codex.loggedIn')"
+gpt="$(api -X POST --data '{"name":"E2E ChatGPT","agent":"codex","brief":"A small test website, built by ChatGPT.","schedule":{"type":"interval","minutes":60}}' "$base/api/projects" | jq -r .id)"
+check "a ChatGPT project was created" yes "$(case "$gpt" in '' | null) echo no ;; *) echo yes ;; esac)"
+gpt_run="$(api -X POST --data '{"message":"Please build the home page","new_conversation":true}' "$base/api/projects/$gpt/chat" | jq -r .runId)"
+for _ in $(seq 1 60); do
+  [ "$(api "$base/api/projects/$gpt" | jq -r '.active_run_id')" = null ] && break
+  sleep 1
+done
+check "the ChatGPT chat run finished successfully" success "$(api "$base/api/runs/$gpt_run" | jq -r .status)"
+check "ChatGPT wrote its file in the project folder" yes "$(yes_if sudo test -f "$data/projects/E2E ChatGPT/hello.txt")"
+check "ChatGPT wrote its progress note to memory (through the memory service)" yes "$(api "$base/api/projects/$gpt/memory" | jq -r '.[] | select(.path == "/memories/progress.md") | .content' | grep -q 'Fake session work' && echo yes || echo no)"
 
 echo "== Claude Code's tools (/api/mcp) inside the image"
 mcp_types=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')

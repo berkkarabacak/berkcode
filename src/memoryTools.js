@@ -2,8 +2,9 @@ import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { memoryStore } from './memory.js';
 
-// The same two tools are offered to every agent: in-process for Claude, over HTTP (src/mcpHttp.js) for Kimi.
-// Both agents name MCP tools mcp__<server>__<tool>, so the names below are identical for Claude and Kimi.
+// The same two tools are offered to every agent: in-process for Claude, over HTTP (src/mcpHttp.js) for Kimi and
+// ChatGPT. Claude and Kimi name MCP tools mcp__<server>__<tool>, so the names below are identical for them; Codex
+// (ChatGPT) reports the server and the tool separately (src/agents/codex.js).
 export const MEMORY_SERVER = 'agent_memory';
 export const MEMORY_TOOL = `mcp__${MEMORY_SERVER}__memory`;
 export const SEARCH_TOOL = `mcp__${MEMORY_SERVER}__memory_search`;

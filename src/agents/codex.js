@@ -1,0 +1,366 @@
+// Runs one ChatGPT session by driving OpenAI's Codex CLI ("codex exec --json"), signed in with the owner's ChatGPT
+// account, so the work is covered by the ChatGPT subscription. Each prompt is one "codex exec" process; follow-up
+// messages continue the same Codex thread with "codex exec resume <thread>". The project memory is attached as an MCP
+// server over HTTP (src/mcpHttp.js), and the app's standing rules go in as developer instructions.
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { codexCommand, codexEnv, codexStatus, codexBaseArgs, explainCodexError, invalidateCodexStatus } from './codexInfo.js';
+import { killTree } from './processes.js';
+import { grantMemoryAccess } from '../mcpHttp.js';
+import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
+import { describeToolUse, clip } from '../logFormat.js';
+import { redact } from '../redact.js';
+
+/** Extra rules for Codex, on top of the app's standing rules. */
+export const CODEX_RULES = [
+  `- The memory tools are the tools "memory" and "memory_search" of the MCP server "${MEMORY_SERVER}".`,
+  '- Run commands in the foreground and give long ones a timeout. Do not leave servers or watchers running when you finish.',
+].join('\n');
+
+/** Kills a run's Codex process and, on Linux, everything it started (it runs in a process group of its own). */
+const stop = (child) => killTree(child, { group: process.platform !== 'win32' });
+const toml = (s) => JSON.stringify(String(s));
+const KINDS = { add: 'new', delete: 'deleted', update: 'edited' };
+
+/** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
+export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null }) {
+  const c = (key, value) => ['-c', `${key}=${value}`];
+  return [
+    'exec', '--json', '--skip-git-repo-check', '--cd', folder,
+    // Like the other agents: no sandbox and no questions (nobody is there to answer them); the rules keep it in its folder.
+    '--sandbox', 'danger-full-access',
+    ...codexBaseArgs(),
+    ...c('approval_policy', '"never"'),
+    ...c('developer_instructions', toml(instructions)),
+    ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
+    ...c(`mcp_servers.${MEMORY_SERVER}.startup_timeout_sec`, '30'),
+    ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
+    ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
+    // The memory tools are offered to the model directly, not only through a tool search.
+    ...c('features.tool_search_always_defer_mcp_tools', 'false'),
+    // Each project has its own memory in the app: Codex's own memories would carry things from one project to another.
+    ...c('memories.generate_memories', 'false'),
+    ...c('memories.use_memories', 'false'),
+    ...c('history.persistence', '"none"'),
+    ...(model ? ['--model', model] : []),
+    ...(effort ? c('model_reasoning_effort', toml(effort)) : []),
+    ...(resumeId ? ['resume', resumeId] : []),
+    '-',
+  ];
+}
+
+function describeMcpCall(item) {
+  if (item.server === MEMORY_SERVER) return describeToolUse(item.tool === 'memory_search' ? SEARCH_TOOL : MEMORY_TOOL, item.arguments ?? {});
+  return { type: 'tool', content: clip(`${item.server}.${item.tool} ${JSON.stringify(item.arguments ?? {})}`, 600) };
+}
+
+function describeChanges(item, folder) {
+  const files = (item.changes ?? []).map((c) => {
+    const p = String(c.path ?? '');
+    const rel = path.isAbsolute(p) && !path.relative(folder, p).startsWith('..') ? path.relative(folder, p) : p;
+    return `${rel.replace(/\\/g, '/')} (${KINDS[c.kind] ?? c.kind})`;
+  });
+  return clip(`Changed ${files.length ? files.join(', ') : 'files'}${item.status === 'failed' ? ' (failed)' : ''}`, 800);
+}
+
+/** The most telling line of what Codex wrote to its error output (its own log lines start with a timestamp). */
+function stderrProblem(stderr) {
+  const lines = String(stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const plain = lines.filter((l) => !/^\d{4}-\d{2}-\d{2}T/.test(l));
+  return (plain.at(-1) ?? lines.at(-1) ?? '').replace(/^error:\s*/i, '') || null;
+}
+
+/**
+ * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
+ * { sessionId, resumed, resumeFailedReason, outcomes[], summary, turns, error, fatal, costTotal (null), model }.
+ */
+export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '' }) {
+  const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
+  const cmd = codexCommand();
+  if (!cmd) {
+    out.fatal = true;
+    out.error = (await codexStatus().catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings and press "Install Codex CLI", then start the run again.';
+    out.outcomes.push('error');
+    return out;
+  }
+
+  let status = await codexStatus().catch(() => null);
+  if (status?.installed && !status.loggedIn) status = await codexStatus({ refresh: true }).catch(() => null);
+  // Not signed in with ChatGPT (or signed in with an API key, which is billed per use): say so right away, instead of
+  // after Codex has retried for half a minute. When the check itself did not get an answer, the run still tries.
+  if (status?.installed && !status.loggedIn && !/did not respond/i.test(status.message ?? '')) {
+    out.fatal = true;
+    out.error = status.message;
+    out.outcomes.push('error');
+    return out;
+  }
+
+  // The model and reasoning level: what the project chose, if this ChatGPT plan offers it, else Codex's default.
+  const offered = status?.models ?? [];
+  let model = limits.model || null;
+  if (model && offered.length && !offered.some((m) => m.id === model)) {
+    log('warning', `ChatGPT does not offer the model "${model}" right now, so its default model is used.`);
+    model = null;
+  }
+  const info = offered.find((m) => m.id === model) ?? offered.find((m) => m.isDefault) ?? null;
+  let effort = limits.effort || null;
+  if (effort && info?.efforts?.length && !info.efforts.includes(effort)) {
+    log('warning', `The model ${info.name} has no "${effort}" reasoning level, so its default (${info.defaultEffort ?? 'its own'}) is used.`);
+    effort = null;
+  }
+  out.model = model ?? info?.id ?? null;
+
+  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const instructions = `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
+  const env = codexEnv();
+
+  let current = null;
+  let lastAssistant = '';
+  let planText = '';
+  let announced = false;
+  // The step limit counts the steps (commands, file changes, tool calls) of each piece of work: the first prompt and
+  // every message from the owner. The short progress-note turn is exempt.
+  let limitActive = true;
+  let stepsThisTurn = 0;
+  let forcedLimit = false;
+
+  const step = () => {
+    out.turns++;
+    stepsThisTurn++;
+    // No step limit (0 in Settings): maxTurns is null.
+    if (limitActive && limits.maxTurns && stepsThisTurn > limits.maxTurns && !forcedLimit && !ctx.stopReason) {
+      forcedLimit = true;
+      log('warning', `The step limit (${limits.maxTurns} steps) was reached, so the session is being stopped.`);
+      if (current) stop(current);
+    }
+  };
+
+  const seen = new Map();
+  const onItem = (phase, item) => {
+    if (!item?.id) return;
+    const state = seen.get(item.id) ?? {};
+    seen.set(item.id, state);
+    const done = phase === 'item.completed';
+    switch (item.type) {
+      case 'agent_message':
+        if (done && item.text?.trim()) {
+          lastAssistant = item.text.trim();
+          log('assistant', lastAssistant);
+        }
+        break;
+      case 'command_execution':
+        if (!state.logged) {
+          state.logged = true;
+          step();
+          log('tool', `$ ${clip(String(item.command ?? ''), 800)}`);
+        }
+        if (done && !state.done) {
+          state.done = true;
+          const output = String(item.aggregated_output ?? '').trim();
+          const failed = item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0);
+          const text = `${output}${failed && item.exit_code != null ? `\n(exit code ${item.exit_code})` : ''}`.trim();
+          if (text) log(failed ? 'tool_error' : 'tool_result', clip(text, 1500));
+        }
+        break;
+      case 'file_change':
+        if (!state.logged) {
+          state.logged = true;
+          step();
+          log('tool', describeChanges(item, folder));
+        }
+        break;
+      case 'mcp_tool_call':
+        if (!state.logged) {
+          state.logged = true;
+          step();
+          const entry = describeMcpCall(item);
+          log(entry.type, entry.content);
+        }
+        if (done && !state.done) {
+          state.done = true;
+          if (item.status === 'failed' || item.error) log('tool_error', clip(String(item.error?.message ?? 'The tool call failed.'), 1500));
+        }
+        break;
+      case 'web_search':
+        if (!state.logged) {
+          state.logged = true;
+          step();
+          log('tool', `Web search "${clip(String(item.query ?? ''), 300)}"`);
+        }
+        break;
+      case 'todo_list': {
+        const text = (item.items ?? []).map((t) => `${t.completed ? '[x]' : '[ ]'} ${t.text}`).join('\n');
+        if (text && text !== planText) {
+          planText = text;
+          log('tool', `To-do list:\n${text}`);
+        }
+        break;
+      }
+      case 'error':
+        // Switching from WebSockets to HTTPS is Codex's own business, not a problem for the owner.
+        if (!state.logged && !/^Falling back from WebSockets/i.test(String(item.message ?? ''))) {
+          state.logged = true;
+          log('warning', clip(redact(String(item.message ?? 'Codex reported a problem.')), 600));
+        }
+        break;
+      default:
+        break; // its reasoning, and kinds of items newer than this code
+    }
+  };
+
+  /** One prompt: a "codex exec" process. Resolves when it has ended, with what it reported. */
+  const runTurn = (text, threadId) =>
+    new Promise((resolve) => {
+      const turn = { threadId: null, started: false, completed: false, failed: null, lastError: null, stderr: '' };
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant.url, instructions, resumeId: threadId })], {
+        cwd: folder,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      });
+      current = child;
+      if (ctx.stopReason) stop(child);
+      const stderr = [];
+      child.stderr.on('data', (d) => {
+        stderr.push(String(d));
+        if (stderr.length > 40) stderr.shift();
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(text);
+      const lines = readline.createInterface({ input: child.stdout });
+      lines.on('line', (line) => {
+        let ev;
+        try {
+          ev = JSON.parse(line);
+        } catch {
+          return;
+        }
+        // Stopped by the app: what it still reports while it ends is not shown (nor counted).
+        if (turn.switched || forcedLimit) return;
+        switch (ev.type) {
+          case 'thread.started':
+            turn.threadId = ev.thread_id ?? null;
+            if (threadId && turn.threadId && turn.threadId !== threadId) {
+              // A new session instead of the one asked for: it would work from the short follow-up message alone,
+              // without the project's memory, so it is stopped at once and a proper fresh session is started.
+              turn.switched = true;
+              stop(child);
+              break;
+            }
+            if (!announced && turn.threadId) {
+              announced = true;
+              const name = offered.find((m) => m.id === out.model)?.name ?? out.model ?? 'default';
+              log('system', `ChatGPT ${threadId ? 'continues its previous session' : 'started a new session'} · model ${name} · reasoning ${effort ?? 'default'} · session ${turn.threadId}`);
+            }
+            break;
+          case 'turn.started':
+            turn.started = true;
+            break;
+          case 'item.started':
+          case 'item.updated':
+          case 'item.completed':
+            onItem(ev.type, ev.item);
+            break;
+          case 'turn.completed':
+            turn.completed = true;
+            break;
+          case 'turn.failed':
+            turn.failed = String(ev.error?.message ?? 'The turn failed.');
+            break;
+          case 'error':
+            // "Reconnecting... 2/5" notices are retries, not the end; the last error before the end is.
+            if (!/^Reconnecting\b/i.test(String(ev.message ?? ''))) turn.lastError = String(ev.message ?? '');
+            break;
+          default:
+            break;
+        }
+      });
+      // Done when the output has been read to the end and the process has ended; or at once when it could not start.
+      let pending = 2;
+      let settled = false;
+      const finish = (now = false) => {
+        if (settled || (!now && --pending > 0)) return;
+        settled = true;
+        if (current === child) current = null;
+        turn.stderr = stderr.join('');
+        resolve(turn);
+      };
+      lines.on('close', () => finish());
+      child.on('close', (code) => {
+        turn.code = code;
+        finish();
+      });
+      child.on('error', (err) => {
+        turn.lastError = err.message;
+        if (!child.pid) finish(true);
+      });
+    });
+
+  const problemOf = (turn) => turn.failed || turn.lastError || stderrProblem(turn.stderr) || `Codex CLI stopped (exit code ${turn.code ?? 'unknown'}).`;
+  const fail = (message) => {
+    const e = explainCodexError(message, out.model);
+    out.error = e.text;
+    out.fatal = e.fatal;
+    if (e.code === 'auth') invalidateCodexStatus();
+  };
+
+  ctx.conversation = { interrupt: () => current && stop(current) };
+  const onAbort = () => current && stop(current);
+  ctx.abort.signal.addEventListener('abort', onAbort);
+
+  try {
+    let threadId = resumeId || null;
+    // A fresh session (also when continuing the old one failed) needs the full first prompt with the memory snapshot.
+    let text = resumeId ? prompt : freshPrompt;
+    let first = true;
+    while (text && !ctx.stopReason) {
+      stepsThisTurn = 0;
+      const turn = await runTurn(text, threadId);
+      if (first && threadId && (turn.switched || !turn.started) && !ctx.stopReason) {
+        const reason = turn.switched ? `Codex opened a new session instead of ${threadId}` : problemOf(turn);
+        const kind = turn.switched ? 'error' : explainCodexError(reason, out.model).code;
+        if (kind === 'auth' || kind === 'usage_limit') {
+          out.outcomes.push('error');
+          fail(reason);
+          break;
+        }
+        // The old thread could not be continued (for example its files are gone): start a fresh one.
+        out.resumeFailedReason = reason;
+        log('warning', `The previous ChatGPT session could not be continued (${redact(reason)}). Starting a fresh session instead; memory carries the project state.`);
+        threadId = null;
+        text = freshPrompt;
+        announced = false;
+        first = false;
+        continue;
+      }
+      if (first) {
+        out.resumed = Boolean(threadId);
+        first = false;
+      }
+      threadId = turn.threadId ?? threadId;
+      out.sessionId = threadId;
+      const outcome = forcedLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' : turn.completed ? 'success' : 'error';
+      out.outcomes.push(outcome);
+      if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
+      log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · included in your ChatGPT subscription`);
+      if (outcome === 'error') {
+        fail(problemOf(turn));
+        break;
+      }
+      const next = outcome === 'success' ? onTurnEnd() : null;
+      text = next == null ? null : typeof next === 'string' ? next : next.text;
+      limitActive = Boolean(next && typeof next === 'object' && next.limited);
+    }
+  } catch (err) {
+    if (!out.outcomes.length) out.outcomes.push('error');
+    fail(err.message);
+  } finally {
+    grant.revoke();
+    ctx.abort.signal.removeEventListener('abort', onAbort);
+    ctx.conversation = null;
+    if (current) stop(current);
+  }
+  return out;
+}

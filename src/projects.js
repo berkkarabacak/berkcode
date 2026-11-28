@@ -32,8 +32,20 @@ export function resolveFolder(stored) {
 export const AGENTS = {
   claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
   kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
+  // OpenAI's Codex CLI, signed in with a ChatGPT account: shown to people as "ChatGPT".
+  codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
 };
 export const KIMI_EFFORTS = ['low', 'high', 'max'];
+/** Codex's reasoning levels; which of them a model offers is checked when a session starts. */
+export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+/** The thinking levels of the agents that have them, and the one a new project gets. */
+export const EFFORTS = {
+  kimi: { options: KIMI_EFFORTS, default: 'max' },
+  codex: { options: CODEX_EFFORTS, default: 'high' },
+};
+const ALL_EFFORTS = new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS]);
+/** Agents covered by a subscription: no dollar budget, and their model is resolved when a session starts. */
+export const isSubscription = (agent) => AGENTS[agent]?.billing === 'subscription';
 
 // Columns the owner may change after creation. "agent" is deliberately not here.
 const COLUMNS = [
@@ -80,7 +92,8 @@ function serialize(key, value) {
   // The limits: empty means the default from Settings, 0 means no limit.
   if (['turn_limit', 'max_minutes'].includes(key)) return value === '' || value == null ? null : Math.max(0, Math.round(Number(value)));
   if (key === 'budget_usd') return value === '' || value == null ? null : Number(value) <= 0 ? 0 : Math.max(0.01, Number(value));
-  if (key === 'effort') return KIMI_EFFORTS.includes(value) ? value : null;
+  // Which levels fit the project's agent is checked before saving (checkAgentOptions in server.js).
+  if (key === 'effort') return ALL_EFFORTS.has(value) ? value : null;
   return value == null || value === '' ? null : String(value);
 }
 
@@ -98,7 +111,7 @@ export function createProject(data) {
       data.task_prompt ?? '',
       agent,
       data.model || null,
-      agent === 'kimi' ? serialize('effort', data.effort ?? 'max') : null,
+      EFFORTS[agent] ? serialize('effort', data.effort || EFFORTS[agent].default) : null,
       JSON.stringify(data.schedule ?? { type: 'daily', time: '09:00' }),
       data.timezone || 'Europe/Istanbul',
       data.enabled ? 1 : 0,
@@ -146,15 +159,16 @@ function limitOf(own, setting) {
 
 /**
  * Effective per-run limits: project overrides, else global defaults; null means no limit.
- * Kimi runs have no dollar budget (subscription); their model is resolved at run time when not set.
+ * Subscription agents (Kimi, ChatGPT) have no dollar budget; their model is resolved at run time when not set.
  */
 export function effectiveLimits(project) {
-  const kimi = project.agent === 'kimi';
+  const subscription = isSubscription(project.agent);
+  const efforts = EFFORTS[project.agent];
   return {
-    model: kimi ? project.model || null : project.model || getSetting('default_model'),
-    effort: kimi ? project.effort || 'max' : null,
+    model: subscription ? project.model || null : project.model || getSetting('default_model'),
+    effort: efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
     maxTurns: limitOf(project.turn_limit, 'default_turn_limit'),
-    budgetUsd: kimi ? null : limitOf(project.budget_usd, 'default_budget_usd'),
+    budgetUsd: subscription ? null : limitOf(project.budget_usd, 'default_budget_usd'),
     maxMinutes: limitOf(project.max_minutes, 'default_max_minutes'),
   };
 }

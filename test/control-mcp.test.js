@@ -29,6 +29,8 @@ function startServer(name, extraEnv = {}) {
     RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-kimi.mjs')]),
     RUNNER_KIMI_QUIET_MS: '800',
     FAKE_KIMI_STATE: dir,
+    RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
+    FAKE_CODEX_STATE: dir,
     RUNNER_PUBLIC_URL: ORIGIN,
     RUNNER_SERVER: '',
     RUNNER_LAUNCHER: '',
@@ -156,6 +158,9 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.match(status.app, /^Claude Agent Runner /);
   assert.equal(status.kimi.ready, true);
   assert.ok(status.kimi.models.includes('kimi-code/k3.1-pro'));
+  assert.equal(status.codex.ready, true);
+  assert.equal(status.codex.default_model, 'gpt-5.6-sol');
+  assert.ok(status.codex.models.includes('gpt-5.5'));
   assert.equal(status.projects, 0);
   assert.deepEqual(await tool('list_projects'), []);
 });
@@ -319,6 +324,32 @@ test('steps and minutes per session: set when a project is made, changed later; 
     assert.ok(r.isError, `set_limits ${JSON.stringify(wrong)} must fail`);
   }
   assert.deepEqual((await tool('get_project', { project: made.id })).limits_per_session, { steps: 50, minutes: 30 }, 'the budget is not changed here');
+});
+
+test('ChatGPT (codex) projects: made with a model and reasoning level, and their replies come back the same way', async () => {
+  // Named so that it sorts after "Shop" in the list of projects that a later test expects.
+  const made = await tool('create_project', { name: 'Website by ChatGPT', agent: 'codex', brief: 'A one-page website for a bakery.', model: 'gpt-5.5', effort: 'xhigh' });
+  assert.equal(made.agent, 'codex');
+  assert.deepEqual(made.limits_per_session, { steps: 50, minutes: 60 }, 'no budget: ChatGPT is a subscription');
+  const details = await tool('get_project', { project: made.id });
+  assert.equal(details.model, 'gpt-5.5');
+  assert.equal(details.effort, 'xhigh');
+  const wrongModel = await callTool('create_project', { name: 'Y', agent: 'codex', brief: 'A model that ChatGPT does not offer.', model: 'kimi-code/k3' });
+  assert.ok(wrongModel.isError);
+  assert.match(wrongModel.text, /There is no codex model "kimi-code\/k3"\. Available: gpt-5\.6-sol, gpt-5\.5\./);
+  const wrongLevel = await callTool('create_project', { name: 'Z', agent: 'kimi', brief: 'A thinking level that Kimi does not have.', effort: 'xhigh' });
+  assert.ok(wrongLevel.isError);
+  assert.match(wrongLevel.text, /low, high, max/);
+
+  const hello = await tool('send_message', { project: made.id, message: '[fake:echo] hello ChatGPT' });
+  assert.equal(hello.status, 'done', JSON.stringify(hello));
+  assert.equal(hello.reply, 'Echo 1: hello ChatGPT');
+  assert.equal(hello.session.cost_usd, undefined, 'no dollar cost: the subscription covers it');
+  const built = await tool('send_message', { project: made.id, message: 'Please build the page' });
+  assert.equal(built.status, 'done', JSON.stringify(built));
+  assert.match(built.reply, /wrote hello\.txt/);
+  assert.deepEqual(built.session.files_changed.added, ['hello.txt']);
+  assert.equal(built.session.conversation_id, hello.session.conversation_id, 'the same conversation continues');
 });
 
 test('mistakes get plain answers, and only programs on this computer reach the tools', async () => {

@@ -1,20 +1,21 @@
 import readline from 'node:readline';
 
 /**
- * Minimal JSON-RPC 2.0 connection over a child process's stdin/stdout, one JSON message per line
- * (the transport used by the Agent Client Protocol).
+ * Minimal JSON-RPC 2.0 connection over a child process's stdin/stdout, one JSON message per line (the transport of
+ * the Agent Client Protocol, and of Codex's app server). `name`: the program, for error messages.
  */
 export class JsonRpcConnection {
-  constructor(child, { onRequest = async () => null, onNotification = () => {} } = {}) {
+  constructor(child, { onRequest = async () => null, onNotification = () => {}, name = 'Kimi Code CLI' } = {}) {
     this.child = child;
     this.onRequest = onRequest;
     this.onNotification = onNotification;
+    this.name = name;
     this.nextId = 1;
     this.pending = new Map();
     this.closed = false;
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stdout }).on('line', (line) => this.#onLine(line));
-    child.on('exit', (code, signal) => this.#fail(new Error(`Kimi Code CLI stopped (exit code ${code ?? signal}).`)));
+    child.on('exit', (code, signal) => this.#fail(new Error(`${this.name} stopped (exit code ${code ?? signal}).`)));
     child.on('error', (err) => this.#fail(err));
   }
 
@@ -46,7 +47,7 @@ export class JsonRpcConnection {
         try {
           this.onNotification(msg.method, msg.params);
         } catch (err) {
-          console.error('Error while handling a Kimi update:', err.message);
+          console.error(`Error while handling an update from ${this.name}:`, err.message);
         }
       }
       return;
@@ -66,7 +67,7 @@ export class JsonRpcConnection {
   }
 
   request(method, params, timeoutMs = 0) {
-    if (this.closed) return Promise.reject(new Error('Kimi Code CLI is not running.'));
+    if (this.closed) return Promise.reject(new Error(`${this.name} is not running.`));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       let timer = null;
@@ -76,7 +77,7 @@ export class JsonRpcConnection {
       });
       if (timeoutMs) {
         timer = setTimeout(() => {
-          if (this.pending.delete(id)) reject(Object.assign(new Error(`Kimi Code CLI did not answer "${method}" in time.`), { code: 'timeout' }));
+          if (this.pending.delete(id)) reject(Object.assign(new Error(`${this.name} did not answer "${method}" in time.`), { code: 'timeout' }));
         }, timeoutMs);
       }
       this.#send({ id, method, params });

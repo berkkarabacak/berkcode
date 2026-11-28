@@ -24,6 +24,8 @@ function startServer(name, extraEnv) {
     RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
     RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-kimi.mjs')]),
     FAKE_KIMI_STATE: dir,
+    RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
+    FAKE_CODEX_STATE: dir,
     RUNNER_PUBLIC_URL: ORIGIN,
     RUNNER_SERVER: '',
     RUNNER_LAUNCHER: '',
@@ -202,6 +204,9 @@ test('features for one computer are switched off in the web version', async () =
   const kimi = await call(web, 'POST', '/api/agents/kimi/setup', { cookie, body: { action: 'login' } });
   assert.equal(kimi.status, 400);
   assert.match(kimi.json.error, /docker exec -it agent-runner kimi login/);
+  const codex = await call(web, 'POST', '/api/agents/codex/setup', { cookie, body: { action: 'login' } });
+  assert.equal(codex.status, 400);
+  assert.match(codex.json.error, /docker exec -it agent-runner codex login --device-auth/);
 });
 
 test('changing the password signs everybody else out; signing out ends the session', async () => {

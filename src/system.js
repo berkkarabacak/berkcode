@@ -88,7 +88,7 @@ export function moveFolder(from, to) {
   return to;
 }
 
-/** Opens a visible PowerShell window running `script` (used for Kimi set-up steps that need the user). */
+/** Opens a visible PowerShell window running `script` (used for Kimi and ChatGPT set-up steps that need the user). */
 export function openPowerShellWindow(title, script) {
   if (!isWindows) throw new Error('This is only available on Windows.');
   const encoded = Buffer.from(`$Host.UI.RawUI.WindowTitle = '${title.replace(/'/g, "''")}'\n${script}`, 'utf16le').toString('base64');

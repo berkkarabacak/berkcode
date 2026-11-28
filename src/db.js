@@ -185,9 +185,10 @@ function addColumnIfMissing(table, column, definition) {
 }
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');
-// Which agent works on a project ('claude' or 'kimi'); chosen when the project is created and never changed.
+// Which agent works on a project ('claude', 'kimi' or 'codex', shown as ChatGPT); chosen when the project is created
+// and never changed.
 addColumnIfMissing('projects', 'agent', "TEXT NOT NULL DEFAULT 'claude'");
-// Thinking effort for agents that support it (Kimi: low / high / max).
+// Thinking effort for agents that support it (Kimi: low / high / max; ChatGPT: low to ultra, see projects.js).
 addColumnIfMissing('projects', 'effort', 'TEXT');
 addColumnIfMissing('runs', 'agent', 'TEXT');
 addColumnIfMissing('runs', 'model', 'TEXT');

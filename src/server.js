@@ -13,8 +13,9 @@ import { bus, emit } from './events.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
-import { listProjects, getProject, createProject, updateProject, deleteProject, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, KIMI_EFFORTS } from './projects.js';
+import { listProjects, getProject, createProject, updateProject, deleteProject, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
+import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import {
@@ -225,6 +226,7 @@ app.get('/api/state', wrap(() => {
     project_count: projects.length,
     claude_projects: projects.filter((p) => p.agent === 'claude').length,
     kimi_projects: projects.filter((p) => p.agent === 'kimi').length,
+    codex_projects: projects.filter((p) => p.agent === 'codex').length,
   };
 }));
 
@@ -285,13 +287,27 @@ app.post('/api/agents/kimi/setup', wrap((req) => {
   invalidateKimiStatus();
 }));
 
-/** Readiness of both agents, for the "Add project" page and Settings. Checking Kimi uses no subscription quota. */
+/**
+ * Opens a visible PowerShell window to install Codex CLI (with npm) or to sign it in with ChatGPT (in the browser).
+ * The login is kept in the app's own Codex home, apart from any Codex the owner uses himself.
+ */
+app.post('/api/agents/codex/setup', wrap((req) => {
+  const action = req.body?.action;
+  if (action !== 'install' && action !== 'login') throw httpError(400, 'Unknown action');
+  if (SERVER_MODE) throw httpError(400, `On the server, ChatGPT is signed in once by its administrator, with: ${CODEX_SERVER_LOGIN}`);
+  const cmd = process.env.RUNNER_CODEX_COMMAND ? null : codexCommand();
+  openPowerShellWindow(action === 'install' ? 'Install Codex CLI' : 'Log in with ChatGPT', codexSetupScript(action, cmd));
+  invalidateCodexStatus();
+}));
+
+/** Readiness of the agents, for the "Add project" page and Settings. Checking Kimi and ChatGPT uses no subscription quota. */
 app.get('/api/agents', wrap(async (req) => {
   const refresh = req.query.refresh === '1';
-  const [claudeModels, kimi] = await Promise.all([listModels(), kimiStatus({ refresh })]);
+  const [claudeModels, kimi, codex] = await Promise.all([listModels(), kimiStatus({ refresh }), codexStatus({ refresh })]);
   return {
     claude: { ready: Boolean(getSetting('api_key')), models: claudeModels.models, default_model: getSetting('default_model') },
     kimi,
+    codex,
   };
 }));
 
@@ -373,12 +389,16 @@ function checkSchedule(body) {
 }
 
 function checkAgentOptions(agent, body) {
-  if (agent === 'kimi') {
-    if (body.effort != null && body.effort !== '' && !KIMI_EFFORTS.includes(body.effort)) throw httpError(400, 'Thinking effort must be low, high or max.');
-    if (body.budget_usd) delete body.budget_usd;
+  const efforts = EFFORTS[agent]?.options;
+  if (efforts) {
+    if (body.effort != null && body.effort !== '' && !efforts.includes(body.effort)) {
+      throw httpError(400, `The thinking level must be one of: ${efforts.join(', ')}.`);
+    }
   } else if (body.effort) {
     delete body.effort;
   }
+  // Subscription agents have no dollar budget per run.
+  if (isSubscription(agent) && body.budget_usd) delete body.budget_usd;
 }
 
 /** A new folder in the app's projects folder for a project named `name`: empty, and not another project's folder. */
@@ -396,7 +416,7 @@ function newProjectFolder(name) {
 async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner' } = {}) {
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
-  if (!AGENTS[body.agent]) throw httpError(400, 'Choose which agent should work on this project (Claude or Kimi).');
+  if (!AGENTS[body.agent]) throw httpError(400, 'Choose which agent should work on this project (Claude, Kimi or ChatGPT).');
   checkAgentOptions(body.agent, body);
   checkSchedule(body);
   // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
@@ -467,6 +487,13 @@ async function ensureAgentReady(p) {
     if (!kimi.loggedIn) {
       const fresh = await kimiStatus({ refresh: true });
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
+    }
+  }
+  if (p.agent === 'codex') {
+    const codex = await codexStatus();
+    if (!codex.installed || !codex.loggedIn) {
+      const fresh = await codexStatus({ refresh: true });
+      if (!fresh.installed || !fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
 }
@@ -758,7 +785,7 @@ app.get('/api/events', (req, res) => {
   res.on('error', stop);
 });
 
-// ---------- Memory tools for agents that run as separate programs (Kimi) ----------
+// ---------- Memory tools for agents that run as separate programs (Kimi, ChatGPT) ----------
 
 mountMemoryMcp(app);
 
@@ -904,7 +931,10 @@ if (SERVER_MODE) {
     process.exit(1);
   }
   // The agents' home (Kimi's login, npm and git settings) can live in the data volume, which may be empty at first.
+  // ChatGPT's login lives in the app's own Codex home (src/agents/codexInfo.js). Codex does not start without that
+  // folder, and the administrator may sign in before anybody has opened the app.
   fs.mkdirSync(os.homedir(), { recursive: true });
+  fs.mkdirSync(codexHome(), { recursive: true });
   const passwordFile = ensurePassword();
   if (passwordFile) console.log(`A sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it in Settings after signing in.`);
   console.log(`Web version: ${PUBLIC_URL} (everybody signs in with the shared password).`);

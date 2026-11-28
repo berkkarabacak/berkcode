@@ -18,8 +18,8 @@ Then hand over to Berk (section 6) and report to him (section 11).
 
 ## 1. What it is
 - **Claude Agent Runner**: AI coding agents that build software projects for Berk, his family and his friends, by chat
-  in the browser and on schedules. Two agents: **Claude** (Anthropic API, Berk's key, billed per use) and **Kimi Code
-  CLI** (Berk's Kimi subscription).
+  in the browser and on schedules. Three agents: **Claude** (Anthropic API, Berk's key, billed per use), **Kimi Code
+  CLI** (Berk's Kimi subscription) and **ChatGPT** (OpenAI's Codex CLI, Berk's ChatGPT subscription).
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
   same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
   app.
@@ -40,9 +40,10 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **Secrets.** Never print, paste into a chat or ticket, or commit:
   - the sign-in password (`<data folder>/app/initial-password.txt`), except when you hand it to Berk privately
     (section 6);
-  - the Claude API key, Kimi's login (in `<data folder>/home/`) and Claude Code access tokens.
+  - the Claude API key, Kimi's login (in `<data folder>/home/`), ChatGPT's login (in `<data folder>/app/codex/`) and
+    Claude Code access tokens.
 
-  Do not enter a Claude key or log in to Kimi with your own accounts: Berk does that (section 6).
+  Do not enter a Claude key or log in to Kimi or ChatGPT with your own accounts: Berk does that (section 6).
 - **Load.** Start the first build while the server is quiet (a few minutes, up to 2 CPUs). Keep the container's
   limits on a shared server.
 - **Ask Berk** whenever something here does not match the server.
@@ -55,17 +56,17 @@ Then hand over to Berk (section 6) and report to him (section 11).
 | Docker | **Docker Engine** 20.10 or newer, as the system service that runs as root (not rootless Docker). If it is missing: Debian/Ubuntu `apt-get install -y docker.io`; other systems Docker CE from <https://docs.docker.com/engine/install/> (Podman's `podman-docker` is not tested). Then `systemctl enable --now docker`. |
 | Tools | `git` and `curl`: `apt-get install -y git curl` or `dnf install -y git curl`. |
 | Memory | **2 GB or more** (the app may use up to 1.5 GB). On a 1 GB server: `MEMORY=800m` (section 10), and swap. |
-| Disk | About **5 GB free** for the image, plus room for the projects, which live in the data folder. |
+| Disk | About **6 GB free** for the image, plus room for the projects, which live in the data folder. |
 | Address | A domain or subdomain, for example `agents.example.com`, chosen by Berk, with a DNS **A record** pointing to this server (and an AAAA record only if the server is reachable over IPv6). Whoever manages the domain creates it. |
 | Ports | **80 and 443** open to the internet, for HTTPS and its certificate: `ufw allow 80,443/tcp`, or `firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload`, and the cloud provider's firewall. |
-| Internet | Outgoing HTTPS: for the build to Docker Hub, GitHub, `registry.npmjs.org` and `code.kimi.com`; while running to `api.anthropic.com` and Kimi's servers. |
+| Internet | Outgoing HTTPS: for the build to Docker Hub, GitHub, `registry.npmjs.org` and `code.kimi.com`; while running to `api.anthropic.com`, Kimi's servers, and OpenAI's (`chatgpt.com`, `auth.openai.com`, `api.openai.com`). |
 
 ## 4. Install (as root)
 1. **Check the server.**
    - `docker run --rm hello-world` works; `git --version` and `curl --version` answer.
    - `getent hosts agents.example.com` (Berk's address) shows this server's public IP. If it does not, the DNS record
      is missing or not visible yet: wait, or ask Berk.
-   - `free -m` shows at least 2 GB; `df -h /var/lib` shows at least 5 GB free.
+   - `free -m` shows at least 2 GB; `df -h /var/lib` shows at least 6 GB free.
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
@@ -120,6 +121,14 @@ web servers stream without changes.
     leave out `-it`.
   - Send both to Berk. He confirms the code with his Kimi account (his phone is fine), and the command ends by itself.
   - Then, in the app: Settings → Kimi Code CLI → Check again.
+- **ChatGPT** (when Berk wants it):
+  - First Berk allows sign-in with a code, once: in ChatGPT, Settings → Security → turn on *device code sign-in for
+    Codex*.
+  - Run `docker exec -it agent-runner codex login --device-auth`. It prints a web address and a one-time code (valid for
+    15 minutes). If your shell has no terminal, leave out `-it`.
+  - Send both to Berk. He opens the address, signs in with his ChatGPT account and enters the code; the command ends
+    by itself.
+  - Then, in the app: Settings → ChatGPT (Codex CLI) → Check again.
 - **Claude Code** (Berk, when he wants it): Settings → Use from Claude Code → Make an access token.
 - **Sharing:** Berk gives his family and friends the address and the password.
 
@@ -154,6 +163,7 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 | New random password, signs everybody out | `docker exec agent-runner node src/cli.js new-password`. It is saved in the same file, never printed. |
 | Choose a password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
 | Kimi logged out | `docker exec -it agent-runner kimi login` (then as in section 6) |
+| ChatGPT signed out | `docker exec -it agent-runner codex login --device-auth` (then as in section 6) |
 | Stop / start | `docker stop agent-runner` / `docker start agent-runner` |
 | Remove completely | `docker rm -f agent-runner agent-runner-https`; `docker volume rm agent-runner-caddy-data agent-runner-caddy-config`; the site in the web server (5b, 5c) and a reload; `/etc/agent-runner`; the data folder, which holds all projects and their history: ask Berk first. |
 
@@ -172,6 +182,8 @@ cd /opt/agent-runner && git pull && deploy/run.sh
   - **Pages don't update live while an agent works:** the web server buffers the answers (section 5).
   - **"Too many wrong passwords":** it passes after 15 minutes; a restart clears it at once.
   - **Kimi runs fail with "not logged in":** log Kimi in again (section 6).
+  - **ChatGPT runs fail with "not signed in":** sign ChatGPT in again (section 6). **"usage limit"**: Berk's ChatGPT
+    plan is used up for now; nothing to do on the server.
   - **A run fails with "API key was rejected" or a billing problem:** that is Berk's Anthropic account.
   - **Berk's Claude Code shows `agent-runner` as failed:** the token was removed or the password was changed; Berk
     makes a new one in the app.
@@ -311,7 +323,7 @@ the saved one.
 | `DOMAIN` | (needed at the first install) | The address people open, without `https://`. |
 | `PUBLIC_URL` | `https://<DOMAIN>` | Instead of `DOMAIN`, the full address. `http://` only inside a private network (a VPN), never on the internet. |
 | `PORT` | `4280` | Where the web server in front reaches the app, on `127.0.0.1`. |
-| `DATA` | `/var/lib/agent-runner` | The data folder: database and its backups, the projects, Kimi's login. |
+| `DATA` | `/var/lib/agent-runner` | The data folder: database and its backups, the projects, the logins of Kimi and ChatGPT. |
 | `CPUS`, `MEMORY` | `1`, `1536m` | The container's limits. On a server of its own, raise them, for example `CPUS=2 MEMORY=3g`. |
 | `TZ_NAME` | `Europe/Istanbul` | The time zone of the log. Schedules use each project's own time zone. |
 | `NETWORK` | none | Also join this Docker network (section 5c). |
@@ -329,6 +341,7 @@ When you are done, send Berk:
 2. **The version** (`curl -s https://agents.example.com/api/ping`) and the last line of both smoke tests
    (`All checks passed.`).
 3. **How HTTPS is done** (5a, 5b or 5c), and that the certificate renews by itself.
-4. **Privately:** the password. Also the Kimi login address and code, or that the Kimi login is still to do.
+4. **Privately:** the password. Also the Kimi login address and code, or that the Kimi login is still to do; the same
+   for ChatGPT, if Berk wants it.
 5. **Backups:** whether the data folder is in the server's backups.
 6. **The update command** from section 7.

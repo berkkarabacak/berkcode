@@ -6,6 +6,7 @@ import { listProjects, budgetPaused } from './projects.js';
 import { activeRunId } from './runner.js';
 import { nextRunFor } from './scheduler.js';
 import { kimiStatus, peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
+import { codexStatus, peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
 
 export const APP_NAME = 'Claude Agent Runner';
 /** Windows does not accept a longer text for a notification area icon. */
@@ -26,22 +27,29 @@ export function formatWhen(iso, now = new Date()) {
   return `${dayFormat.format(date)} ${time}`;
 }
 
-let lastKimiCheck = 0;
-/** Kimi's readiness without making anyone wait: the last known state, refreshed in the background now and then. */
-function kimiReadiness() {
-  if (kimiStatusAge() > 30 * 60_000 && Date.now() - lastKimiCheck > 2 * 60_000) {
-    lastKimiCheck = Date.now();
-    kimiStatus({ refresh: true }).catch(() => {});
-  }
-  return peekKimiStatus();
+/**
+ * A subscription agent's readiness without making anyone wait: the last known state, refreshed in the background
+ * now and then.
+ */
+function readinessOf(check, peek, age) {
+  let lastCheck = 0;
+  return () => {
+    if (age() > 30 * 60_000 && Date.now() - lastCheck > 2 * 60_000) {
+      lastCheck = Date.now();
+      check({ refresh: true }).catch(() => {});
+    }
+    return peek();
+  };
 }
+const kimiReadiness = readinessOf(kimiStatus, peekKimiStatus, kimiStatusAge);
+const codexReadiness = readinessOf(codexStatus, peekCodexStatus, codexStatusAge);
 
 /**
  * The app's state: "attention" (the owner needs to do something), "working" (a session is running) or "idle",
  * with a tooltip and menu lines ({ kind: attention | working | info, text }).
- * `kimi` replaces the Kimi readiness check (tests).
+ * `kimi` and `codex` replace the readiness checks of Kimi and ChatGPT (tests).
  */
-export function trayStatus({ kimi, now = new Date() } = {}) {
+export function trayStatus({ kimi, codex, now = new Date() } = {}) {
   const projects = listProjects();
   const attention = [];
   const working = [];
@@ -54,6 +62,11 @@ export function trayStatus({ kimi, now = new Date() } = {}) {
     const k = kimi === undefined ? kimiReadiness() : kimi;
     if (k && !k.installed) attention.push('Kimi Code CLI is not installed');
     else if (k && !k.loggedIn) attention.push(/did not respond/.test(k.message ?? '') ? 'Kimi Code CLI is not responding' : 'Kimi Code CLI is not logged in');
+  }
+  if (projects.some((p) => p.agent === 'codex')) {
+    const c = codex === undefined ? codexReadiness() : codex;
+    if (c && !c.installed) attention.push('Codex CLI (ChatGPT) is not installed');
+    else if (c && !c.loggedIn) attention.push(/did not respond/.test(c.message ?? '') ? 'Codex CLI (ChatGPT) is not responding' : 'ChatGPT is not signed in');
   }
 
   for (const p of projects) {

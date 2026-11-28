@@ -53,6 +53,8 @@ function startHereText(withKey) {
       : 'For Claude projects: in the app, open Settings and paste a Claude API key.',
     'For Kimi projects: in the app, open Settings, press "Install Kimi Code CLI", then "Log in to Kimi",',
     'and sign in with the Kimi account of the person who gave you the app.',
+    'For ChatGPT projects: in the app, open Settings, press "Install Codex CLI", then "Log in with ChatGPT",',
+    'and sign in with the ChatGPT account of the person who gave you the app.',
     '',
   ].join('\r\n');
 }

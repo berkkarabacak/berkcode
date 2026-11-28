@@ -80,6 +80,7 @@ pre { white-space: pre-wrap; word-break: break-word; }
 .side-agent { font-size: 11px; font-weight: 600; color: var(--faint); }
 .side-agent.claude { color: var(--accent-dark); }
 .side-agent.kimi { color: #4062b0; }
+.side-agent.codex { color: #0e7d63; }
 .side-chats { padding: 2px 0 6px; }
 .side-chat { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px 5px 30px; border-radius: 8px; color: var(--text); text-decoration: none; font-size: 14px; }
 .side-chat:hover { background: var(--side-hover); }
@@ -179,6 +180,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-badge { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; vertical-align: middle; }
 .agent-badge.claude { background: var(--accent-soft); color: var(--accent-dark); }
 .agent-badge.kimi { background: #e5eafa; color: #34529c; }
+.agent-badge.codex { background: #dff3ec; color: #0b6b54; }
 .status { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: #edebe5; color: #5c5a55; text-transform: uppercase; letter-spacing: .03em; }
 .status.success { background: #dcefe2; color: var(--green); }
 .status.failed { background: #f8dcd9; color: var(--red); }
@@ -256,6 +258,7 @@ tr.clickable:hover td { background: #faf7f1; }
 .avatar { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; margin-top: 2px; }
 .avatar.claude { background: var(--accent); color: #fff; }
 .avatar.kimi { background: #3d5bb5; color: #fff; }
+.avatar.codex { background: #10a37f; color: #fff; }
 .prose { font-family: var(--serif); font-size: 16.5px; line-height: 1.65; color: #2a2926; overflow-wrap: anywhere; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }

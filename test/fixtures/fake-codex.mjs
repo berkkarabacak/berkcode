@@ -1,0 +1,265 @@
+// A stand-in for OpenAI's Codex CLI used by the tests. It answers "--version", "login status" and the readiness check
+// over "app-server" (initialize, account/read, model/list), and runs "exec --json" like the real one: the prompt on
+// stdin, JSONL events on stdout, "exec ... resume <thread> -" to continue a thread. It reads and writes the project
+// memory through the MCP address it is given (-c mcp_servers.agent_memory.url=...) and edits files in its folder.
+// Every start is recorded in $FAKE_CODEX_STATE/codex-starts.jsonl (command, settings, prompt, environment).
+// Environment: FAKE_CODEX_AUTH=0 (not signed in) or apikey (signed in with an OpenAI API key); FAKE_CODEX_EXEC_AUTH=0
+// (the check says ready, but the run gets "401 Unauthorized"); FAKE_CODEX_SWITCH=1 (resuming opens a new thread);
+// FAKE_CODEX_APPSERVER=broken (the app server stops at once).
+// Markers in the prompt: [fake:answer], [fake:echo] <text> (reply "Echo <n>: <text>", n counting per thread),
+// [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:loop], [fake:fail], [fake:usage-limit], [fake:no-progress].
+// Output ends by itself (no process.exit), so nothing written to a pipe is lost.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import readline from 'node:readline';
+
+const STATE = process.env.FAKE_CODEX_STATE;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const emit = (ev) => process.stdout.write(`${JSON.stringify(ev)}\n`);
+const AUTH = process.env.FAKE_CODEX_AUTH ?? '1';
+
+// ---- Command line: -c key=value settings may come before or after the command.
+const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m']);
+const config = {};
+const flags = {};
+const positionals = [];
+const argv = process.argv.slice(2);
+const parseValue = (v) => {
+  if (/^"[\s\S]*"$/.test(v)) {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  }
+  if (v === 'true' || v === 'false') return v === 'true';
+  return /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+};
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '-c' || a === '--config') {
+    const kv = argv[++i];
+    const eq = kv.indexOf('=');
+    config[kv.slice(0, eq)] = parseValue(kv.slice(eq + 1));
+  } else if (VALUE_FLAGS.has(a)) {
+    flags[a] = argv[++i];
+  } else if (a.startsWith('--') || a === '-V') {
+    flags[a] = true;
+  } else {
+    positionals.push(a);
+  }
+}
+
+function record(entry) {
+  fs.appendFileSync(
+    path.join(STATE, 'codex-starts.jsonl'),
+    `${JSON.stringify({ ...entry, config, codexHome: process.env.CODEX_HOME ?? null, apiKeyInEnv: Boolean(process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) })}\n`
+  );
+}
+
+const MODELS = [
+  { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+  { id: 'gpt-5.5', name: 'GPT-5.5', isDefault: false, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+  { id: 'gpt-secret', name: 'Hidden', isDefault: false, hidden: true, efforts: ['low'], defaultEffort: 'low' },
+].map((m) => ({
+  id: m.id,
+  model: m.id,
+  displayName: m.name,
+  isDefault: m.isDefault,
+  hidden: Boolean(m.hidden),
+  supportedReasoningEfforts: m.efforts.map((e) => ({ reasoningEffort: e, description: e })),
+  defaultReasoningEffort: m.defaultEffort,
+}));
+
+function appServer() {
+  record({ command: 'app-server' });
+  if (process.env.FAKE_CODEX_APPSERVER === 'broken') {
+    process.exitCode = 3;
+    process.stdin.destroy();
+    return;
+  }
+  const account =
+    AUTH === '0' ? null : AUTH === 'apikey' ? { type: 'apiKey' } : { type: 'chatgpt', email: 'owner@example.com', planType: 'plus' };
+  readline.createInterface({ input: process.stdin }).on('line', (line) => {
+    const msg = JSON.parse(line);
+    if (msg.id === undefined || msg.id === null) return; // notifications such as "initialized"
+    const results = {
+      initialize: { userAgent: 'fake-codex/0.172.0', codexHome: process.env.CODEX_HOME, platformFamily: 'test', platformOs: 'test' },
+      'account/read': { account, requiresOpenaiAuth: true },
+      'model/list': { data: MODELS, nextCursor: null },
+    };
+    if (results[msg.method]) emit({ id: msg.id, result: results[msg.method] });
+    else emit({ id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } });
+  });
+}
+
+// ---- exec
+
+const threadsFile = path.join(STATE, 'codex-threads.json');
+const loadThreads = () => (fs.existsSync(threadsFile) ? JSON.parse(fs.readFileSync(threadsFile, 'utf8')) : {});
+const saveThreads = (threads) => fs.writeFileSync(threadsFile, JSON.stringify(threads, null, 2));
+
+let itemNo = 0;
+const nextId = () => `item_${itemNo++}`;
+const memoryUrl = () => config['mcp_servers.agent_memory.url'];
+
+async function mcp(method, params, id) {
+  const res = await fetch(memoryUrl(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
+  });
+  return id ? res.json() : null;
+}
+
+async function memoryCall(input) {
+  await mcp('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fake-codex', version: '1' } }, 1);
+  await mcp('notifications/initialized', {});
+  const r = await mcp('tools/call', { name: 'memory', arguments: input }, 2);
+  return r.result?.content?.[0]?.text ?? JSON.stringify(r.error);
+}
+
+async function memoryTool(input) {
+  const item = { id: nextId(), type: 'mcp_tool_call', server: 'agent_memory', tool: 'memory', arguments: input, status: 'in_progress' };
+  emit({ type: 'item.started', item });
+  const text = await memoryCall(input);
+  emit({ type: 'item.completed', item: { ...item, status: 'completed', result: { content: [{ type: 'text', text }], structured_content: null } } });
+  return text;
+}
+
+function command(line, output, exitCode = 0) {
+  const id = nextId();
+  emit({ type: 'item.started', item: { id, type: 'command_execution', command: line, aggregated_output: '', status: 'in_progress' } });
+  emit({ type: 'item.completed', item: { id, type: 'command_execution', command: line, aggregated_output: output, exit_code: exitCode, status: exitCode ? 'failed' : 'completed' } });
+}
+
+const message = (text) => emit({ type: 'item.completed', item: { id: nextId(), type: 'agent_message', text } });
+const completed = () => emit({ type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 80, reasoning_output_tokens: 20 } });
+
+function failTurn(text) {
+  emit({ type: 'error', message: text });
+  emit({ type: 'turn.failed', error: { message: text } });
+  process.exitCode = 1;
+}
+
+async function writeProgress(cwd, title) {
+  const view = await memoryCall({ command: 'view', path: '/memories/progress.md' });
+  const lines = (view.match(/^\s*\d+\t/gm) ?? []).length;
+  await memoryTool({
+    command: 'insert',
+    path: '/memories/progress.md',
+    insert_line: lines,
+    insert_text: `\n## 2026-01-01 10:00 — ${title}\n- Done: wrote hello.txt in ${path.basename(cwd)}\n- Next step: polish\n`,
+  });
+}
+
+async function readStdin() {
+  process.stdin.setEncoding('utf8');
+  let text = '';
+  for await (const chunk of process.stdin) text += chunk;
+  return text;
+}
+
+async function exec() {
+  const rest = positionals.slice(1);
+  const resumeId = rest[0] === 'resume' ? rest[1] : null;
+  const prompt = await readStdin();
+  const cwd = flags['--cd'] ?? flags['-C'] ?? process.cwd();
+  record({ command: 'exec', resume: resumeId, model: flags['--model'] ?? flags['-m'] ?? null, sandbox: flags['--sandbox'] ?? null, json: Boolean(flags['--json']), cwd, prompt });
+
+  const threads = loadThreads();
+  if (resumeId && !threads[resumeId]) {
+    process.stderr.write(`2026-01-01T10:00:00.000000Z ERROR codex_exec: resume failed\nError: thread/resume: thread/resume failed: no rollout found for thread id ${resumeId} (code -32600)\n`);
+    process.exitCode = 1;
+    return;
+  }
+  let threadId = resumeId;
+  const switched = Boolean(resumeId) && process.env.FAKE_CODEX_SWITCH === '1';
+  if (!resumeId || switched) {
+    threadId = crypto.randomUUID();
+    threads[threadId] = { cwd, echoes: 0 };
+    saveThreads(threads);
+  }
+  emit({ type: 'thread.started', thread_id: threadId });
+  emit({ type: 'turn.started' });
+  // Like a model thinking before its first step; the app stops a switched session before that.
+  if (switched) await sleep(3000);
+
+  if (AUTH === '0' || process.env.FAKE_CODEX_EXEC_AUTH === '0') {
+    const problem = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses';
+    process.stderr.write('2026-01-01T10:00:00.000000Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 401 Unauthorized\n');
+    emit({ type: 'error', message: `Reconnecting... 1/5 (${problem})` });
+    emit({ type: 'error', message: `Reconnecting... 2/5 (${problem})` });
+    failTurn(problem);
+    return;
+  }
+
+  const wait = prompt.match(/\[fake:wait(?:=(\d+))?\]/);
+  if (wait) await sleep(Number(wait[1] ?? 1500));
+
+  if (/without appending a new entry/.test(prompt)) {
+    await writeProgress(cwd, 'Progress written after reminder');
+    message('Progress entry written.');
+    return completed();
+  }
+  if (/\[fake:answer\]/.test(prompt)) {
+    message('Here is my answer: the site has three pages.');
+    return completed();
+  }
+  const echo = prompt.match(/\[fake:echo\]\s*([^\n]*)/);
+  if (echo) {
+    const latest = loadThreads();
+    latest[threadId].echoes = (latest[threadId].echoes ?? 0) + 1;
+    saveThreads(latest);
+    message(`Echo ${latest[threadId].echoes}: ${echo[1].trim()}`);
+    return completed();
+  }
+
+  emit({ type: 'item.completed', item: { id: nextId(), type: 'reasoning', text: 'Thinking about the plan.' } });
+  message('Checking memory first.');
+  await memoryTool({ command: 'view', path: '/memories' });
+  if (/\[fake:fail\]/.test(prompt)) return failTurn('The conversation is too long for the model.');
+  if (/\[fake:usage-limit\]/.test(prompt)) {
+    return failTurn("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 3:05 PM.");
+  }
+  if (/\[fake:slow\]/.test(prompt)) {
+    for (let i = 0; i < 300; i++) await sleep(100);
+    message('Slow work done.');
+    return completed();
+  }
+  if (/\[fake:loop\]/.test(prompt)) {
+    for (let i = 0; i < 100; i++) {
+      command('cat index.html', '<html></html>');
+      await sleep(20);
+    }
+    return completed();
+  }
+  // Codex's own transport notices: not problems for the owner.
+  emit({ type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' });
+  emit({ type: 'item.completed', item: { id: nextId(), type: 'error', message: 'Falling back from WebSockets to HTTPS transport. stream disconnected' } });
+  command('echo hi', 'hi\n');
+  command('npm test', 'Error: no test specified\n', 1);
+  fs.writeFileSync(path.join(cwd, 'hello.txt'), `hello from thread ${threadId}\n`);
+  emit({ type: 'item.completed', item: { id: nextId(), type: 'file_change', changes: [{ path: path.join(cwd, 'hello.txt'), kind: 'add' }], status: 'completed' } });
+  emit({ type: 'item.completed', item: { id: nextId(), type: 'todo_list', items: [{ text: 'Write hello.txt', completed: true }, { text: 'Record progress', completed: false }] } });
+  if (!/\[fake:no-progress\]/.test(prompt)) await writeProgress(cwd, 'Fake session work');
+  message('Done: wrote hello.txt and recorded progress.');
+  completed();
+}
+
+const command0 = positionals[0];
+if (flags['--version'] || flags['-V']) {
+  process.stdout.write('codex-cli 0.172.0\n');
+} else if (command0 === 'app-server') {
+  appServer();
+} else if (command0 === 'login' && positionals[1] === 'status') {
+  record({ command: 'login status' });
+  process.stderr.write(AUTH === '0' ? 'Not logged in\n' : AUTH === 'apikey' ? 'Logged in using an API key - sk-proj-***\n' : 'Logged in using ChatGPT\n');
+  process.exitCode = AUTH === '0' ? 1 : 0;
+} else if (command0 === 'exec') {
+  await exec();
+} else {
+  process.stderr.write(`fake codex: unknown command ${argv.join(' ')}\n`);
+  process.exitCode = 2;
+}

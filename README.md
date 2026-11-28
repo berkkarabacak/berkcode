@@ -1,6 +1,6 @@
 # Claude Agent Runner
 
-Claude Agent Runner lets an AI agent (Claude or Kimi) build a software project for you **step by step**: when you chat with it, much like in Claude Code, and **on a schedule** while you are away.
+Claude Agent Runner lets an AI agent (Claude, Kimi or ChatGPT) build a software project for you **step by step**: when you chat with it, much like in Claude Code, and **on a schedule** while you are away.
 You use it entirely from your web browser. You never need to type commands.
 
 Every session remembers what the earlier sessions did and carries on from there. You can read what happened in each session, and undo any session with one click.
@@ -10,26 +10,29 @@ Every session remembers what the earlier sessions did and carries on from there.
 ## What you need
 
 - A Windows 10 or Windows 11 computer with an internet connection.
-- At least one of the two agents:
+- At least one of the three agents:
   - **Claude**: a Claude API key from the Claude Console (<https://console.anthropic.com/settings/keys>). Claude's work is billed to that account, per use.
   - **Kimi**: a Kimi Code subscription (<https://www.kimi.com/code>). No per-use cost and no API key. Kimi Code CLI must be installed and logged in on the computer; the app can do both for you (Settings → **Kimi Code CLI**).
+  - **ChatGPT**: a ChatGPT plan that includes Codex, such as Plus or Pro (<https://chatgpt.com/codex>). No per-use cost and no API key. OpenAI's Codex CLI must be installed and signed in with your ChatGPT account on the computer; the app can do both for you (Settings → **ChatGPT (Codex CLI)**).
 
 Nothing else. The app downloads everything else it needs by itself the first time it starts (about 400 MB).
 
-## Claude or Kimi?
+## Claude, Kimi or ChatGPT?
 
-You choose the agent **once, when you create a project**. It cannot be changed later; to use the other agent, create a new project.
+You choose the agent **once, when you create a project**. It cannot be changed later; to use another agent, create a new project.
 
-| | Claude | Kimi |
-| --- | --- | --- |
-| How it is paid | Your Anthropic API key, per use | Your Kimi Code subscription, no per-use cost |
-| Model | Claude Sonnet 5.5 by default (changeable) | Best available Kimi model (K3.1 Pro) with Max thinking by default (changeable) |
-| Limits per session | Steps, time and money | Steps and time |
-| Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ (identical) |
+| | Claude | Kimi | ChatGPT |
+| --- | --- | --- | --- |
+| How it is paid | Your Anthropic API key, per use | Your Kimi Code subscription, no per-use cost | Your ChatGPT subscription (Codex), no per-use cost |
+| Model | Claude Sonnet 5.5 by default (changeable) | Best available Kimi model (K3.1 Pro) with Max thinking by default (changeable) | Codex's default model with High reasoning by default (changeable) |
+| Limits per session | Steps, time and money | Steps and time | Steps and time |
+| Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ (identical) | ✓ (identical) |
 
-Both agents use the same memory system: every session reads what earlier sessions recorded (brief, plan, progress, decisions, notes) and writes down what it did.
+All three agents use the same memory system: every session reads what earlier sessions recorded (brief, plan, progress, decisions, notes) and writes down what it did.
 
 If you use Kimi: Settings → **Kimi Code CLI** shows whether Kimi is installed and logged in, and which model new projects will use, with **Install Kimi Code CLI** / **Log in to Kimi** buttons when something is missing. If K3.1 Pro is missing from the list, press **Log in to Kimi again** to refresh it.
+
+If you use ChatGPT: Settings → **ChatGPT (Codex CLI)** shows whether Codex CLI is installed and signed in with your ChatGPT account, and which models your plan offers, with **Install Codex CLI** / **Log in with ChatGPT** buttons when something is missing. The app signs Codex in separately from any Codex you use yourself: your own Codex settings, history and the apps connected to your ChatGPT account (such as Gmail or Google Drive) are not used by the app's agents. Your plan's Codex usage limits apply.
 
 ## Start the app
 
@@ -58,9 +61,10 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 
 1. For Claude: **Settings** → paste your API key → press **Test key**. When it says "The key works and has been saved", you are done.
    For Kimi: **Settings** → **Kimi Code CLI** shows whether Kimi is ready. If it is not, press **Install Kimi Code CLI** or **Log in to Kimi**: a window opens and guides you (the login confirms a code on a Kimi web page).
+   For ChatGPT: **Settings** → **ChatGPT (Codex CLI)** shows whether ChatGPT is ready. If it is not, press **Install Codex CLI** or **Log in with ChatGPT**: a window opens, and your browser asks you to sign in with your ChatGPT account.
 2. **New project** (top left):
    1. Give it a name, for example *My website*.
-   2. Choose **who should do the work**: Claude or Kimi.
+   2. Choose **who should do the work**: Claude, Kimi or ChatGPT.
    3. A folder is suggested for you inside the app's **`projects`** folder, so the project moves along if you ever copy the app to another computer. You can press **Browse…** to choose another one.
    4. Describe in your own words what should be built.
    5. Choose when it should work on it: **Repeat every** 15 or 30 minutes or 1–12 hours, **every day** at a set time, or **on selected weekdays**. You can change this later under **Scheduled tasks**.
@@ -86,7 +90,7 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 
 - Before every session the app saves a **restore point** of the project folder (the last 5 are kept).
 - Each session has limits: **50 steps**, **$5** (Claude only), and **60 minutes** by default (change them in Settings or per project).
-- A **monthly budget cap** (default $100) pauses all Claude schedules when it is reached. Kimi projects keep running, because they use your subscription.
+- A **monthly budget cap** (default $100) pauses all Claude schedules when it is reached. Kimi and ChatGPT projects keep running, because they use your subscriptions.
 - After **3 failed sessions in a row** a project's schedule pauses and the reason is shown.
 - When a session ends with a problem, the next one starts a fresh agent session (the memory carries everything over), so one broken session cannot keep failing.
 - The agent only works inside the project folder. Your API key stays in the app folder and never appears in logs or project files.
@@ -102,6 +106,8 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 | A session failed with a **billing** message | Add credit in the Claude Console (Billing). |
 | A Kimi session failed with **"not logged in"** or **"not installed"** | Settings → **Kimi Code CLI** → **Log in to Kimi** (or **Install Kimi Code CLI**), follow the window, then press **Check again**. |
 | A Kimi session failed with **"usage limit"** | Your Kimi subscription's usage window is used up; the next scheduled run tries again. |
+| A ChatGPT session failed with **"not signed in"** or **"not installed"** | Settings → **ChatGPT (Codex CLI)** → **Log in with ChatGPT** (or **Install Codex CLI**), sign in in the browser, then press **Check again**. |
+| A ChatGPT session failed with **"usage limit"** | Your ChatGPT plan's Codex limit is used up for now; the next scheduled run tries again. |
 | A project says its **folder was not found** | The folder was moved or not copied along. Open the project → **Setup** → **Browse…** to where it is now → **Save**. |
 | The agent made a mess | In the chat, under that session: **Undo: restore the folder to before this** (older sessions: **Runs** tab → click the session). |
 | `start.bat` shows an error | Check the internet connection and start it again. If it keeps failing, send the file `data\logs\setup.log` to whoever gave you the app. |
@@ -115,6 +121,7 @@ Everything is inside the app folder (the folder with `start.bat`):
 - `data\app.db`: settings, the API key, projects, run history and all of the agents' memory (copied to `data\db-backups` once a day, last 7 kept).
 - `data\backups`: restore points of your project folders.
 - `data\logs`: log files for troubleshooting.
+- `data\codex`: the app's own ChatGPT sign-in (Codex) and the agents' ChatGPT sessions. Like the API key, it is private: never share this folder.
 
 The app's own downloads (Node.js, and Git if your computer has none) are in the `runtime` folder. To remove the app completely, shut it down (Settings → Shut down app), then delete its folder and the desktop icon.
 
@@ -128,6 +135,7 @@ The app folder is portable: it contains the app, its settings and API key, the m
 2. Copy the whole app folder to the other computer (USB stick, network, anywhere you like). Settings → *Moving the app to another computer* shows the folder and has an **Open app folder** button.
 3. On the other computer, double-click **`start.bat`** in the copied folder. It starts right away, because everything it needs was copied along, and adds the desktop icon there. (Only if that computer has no Git and the app never needed its own copy before, Git is downloaded once.)
 4. If you use **Kimi**: Kimi Code CLI is installed per computer, not inside the app folder. Settings → **Kimi Code CLI** → **Install Kimi Code CLI** and log in with your Kimi account. The app shows a reminder until this is done.
+   If you use **ChatGPT**: Codex CLI is installed per computer too: Settings → **ChatGPT (Codex CLI)** → **Install Codex CLI**. The ChatGPT sign-in is copied along with the app folder; if Settings still says it is not signed in, press **Log in with ChatGPT**.
 5. If *Start the app automatically when I log in to Windows* was on, it is set up on the new computer by itself.
 
 Good to know:
@@ -140,12 +148,13 @@ Good to know:
 
 ## Sharing the app with family and friends
 
-Everyone can use your Claude API key and your Kimi subscription:
+Everyone can use your Claude API key and your Kimi and ChatGPT subscriptions:
 
 1. **Settings** → **Share the app with family and friends** → **Create the ZIP file**. It saves `Claude Agent Runner.zip` on your Desktop: the app, your Claude API key, and a monthly Claude limit for their computer ($20 unless you change it). Your projects, their history and your settings are not in it.
 2. Give them the ZIP **privately**, on a USB stick or in a private message. Never upload it anywhere public, and never add your key to the GitHub repository: the repository is public, and a key published online is blocked within minutes, which stops the app on every computer that uses it.
 3. On their computer: unblock and extract the ZIP, then double-click `start.bat` (the `START HERE.txt` inside explains it). Claude works right away.
 4. For **Kimi**: on their computer, Settings → **Kimi Code CLI** → **Install Kimi Code CLI**, then **Log in to Kimi**, and sign in with your Kimi account. Everyone shares your subscription's usage limits.
+   For **ChatGPT**: on their computer, Settings → **ChatGPT (Codex CLI)** → **Install Codex CLI**, and sign in with your ChatGPT account in the browser. Everyone shares your plan's Codex usage limits. (The ZIP never contains your Kimi or ChatGPT sign-in.)
 5. Each computer only counts its own Claude spending against its own limit. To cap the total, set a monthly spend limit in the Claude Console (console.anthropic.com → Settings → Limits).
 
 To share without your key, untick **Include my Claude API key**: they then paste their own key in Settings. The app without any key can also be downloaded from GitHub (Code → Download ZIP).
@@ -160,8 +169,8 @@ included. Everything is in one file, [deploy/HANDOVER.md](deploy/HANDOVER.md), w
 ## Using it from Claude Code
 
 Claude Code can use the agents in this app as its helpers: give them coding work, chat with them back and forth, and
-check what they did. Their work is paid by the app (Claude through its API key, Kimi through your Kimi subscription), so
-Claude Code itself only spends tokens on short instructions and replies.
+check what they did. Their work is paid by the app (Claude through its API key, Kimi and ChatGPT through your
+subscriptions), so Claude Code itself only spends tokens on short instructions and replies.
 
 1. Settings → **Use from Claude Code** shows a command. Run it once in a terminal:
    - for the app on this computer: `claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/api/mcp`
@@ -191,13 +200,14 @@ Good to know:
 - `scripts/start.ps1` (called by `start.bat`) installs a private Node.js 24 LTS into `runtime/node` (checksum-verified), a portable Git into `runtime/git` when the computer has no Git, runs `npm ci`, and starts the launcher hidden.
 - Storage is Node's built-in `node:sqlite` with FTS5, so nothing needs compiling.
 - Memory lives in SQLite. The Agent SDK cannot plug its native memory tool into custom storage, so the agent gets an MCP tool `memory` (view / create / str_replace / insert / delete / rename, the same semantics as Anthropic's memory tool) plus `memory_search` (`src/memory.js`, `src/memoryTools.js`). Claude Code's own auto-memory is turned off, and the agent's config and transcripts live in `data/agent`.
-- `src/runner.js` holds the run lifecycle shared by both agents; `src/agents/claude.js` and `src/agents/kimi.js` only run the conversation.
+- `src/runner.js` holds the run lifecycle shared by all agents; `src/agents/claude.js`, `src/agents/kimi.js` and `src/agents/codex.js` only run the conversation.
 - Chat: a message from the owner is a run with trigger `chat` and `runs.user_message`. Every run belongs to a conversation (`runs.conversation_id`, the id of the run that started it, `src/conversations.js`); a fresh agent session starts a new conversation, so scheduled runs continue the current one. The first message of a conversation gets the memory snapshot (`buildChatPrompt`), later ones a short prompt (`chatTurnPrompt`), and chat sessions use `CHAT_SYSTEM_APPEND` instead of the unattended rules (`src/prompt.js`).
-- Message queue: messages sent while the agent is busy are stored in the `chat_queue` table. The runner hands the first waiting one over at the agent's next pause (the `onTurnEnd` hook of both adapters, one message per turn; Kimi's step limit counts per turn), or starts the next run with it once the run is over. A message for a new chat waits until the current run is over. After Stop, a failed run, or when the app closes, waiting messages get a `held_reason` and are only sent again with `POST /api/projects/:id/queue[/:qid]/send`; nothing is sent by itself after a restart.
+- Message queue: messages sent while the agent is busy are stored in the `chat_queue` table. The runner hands the first waiting one over at the agent's next pause (the `onTurnEnd` hook of the adapters, one message per turn; the step limits of Kimi and ChatGPT count per turn), or starts the next run with it once the run is over. A message for a new chat waits until the current run is over. After Stop, a failed run, or when the app closes, waiting messages get a `held_reason` and are only sent again with `POST /api/projects/:id/queue[/:qid]/send`; nothing is sent by itself after a restart.
 - The browser UI is plain ES modules without a build step: `public/app.js` (sidebar, router, pages), `public/js/chat.js` (conversation view, message box, queue), `public/js/util.js` (helpers and icons). Live updates come over Server-Sent Events through one connection shared by all open pages (`public/js/events-worker.js`, a SharedWorker), because browsers allow only about six connections per host and every click on the tray or desktop icon opens another tab; each page falls back to its own connection where shared workers are unavailable. After a lost connection the page reloads its data, because events may have been missed meanwhile. Agent text is rendered with `marked`; raw HTML is escaped and only http(s)/mailto links stay clickable (they open in a new tab). Unsent text in the message box is kept in `localStorage`.
 - Sessions: a chat keeps its agent session up to three times longer than "Fresh session every N runs" (scheduled runs use N), so the agent does not forget a chat; a session is kept when it did work or replied (a plain Kimi answer takes no steps, because Kimi counts only tool calls); after a failed run that reached the agent, the next run starts fresh (`fresh_pending = 2`).
 - **Claude** runs in-process through the Agent SDK with streaming input, so Stop and the time limit interrupt the agent gracefully and still report cost. On a resumed session the SDK reports cost cumulatively, and the runner subtracts what was spent before.
 - **Kimi** runs as `kimi acp` (Agent Client Protocol over stdio, `src/agents/kimi.js`). The memory tools are attached per session as an HTTP MCP server served by the app itself at `/mcp/<one-time token>` (`src/mcpHttp.js`), so nothing is written to Kimi's config or the project folder and the tool names match Claude's (`mcp__agent_memory__memory`). Sessions continue with `session/load`, Stop uses `session/cancel`, and runs use Never Ask mode. Kimi's own per-turn step limit ends a turn silently (it reports a normal end), so it is switched off (`KIMI_LOOP_MAX_STEPS_PER_TURN=0`) and the app counts tool calls itself and cancels at the limit. Kimi may end a turn and start another one by itself (for example after a background task), so a session only counts as finished after 10 quiet seconds with no tool running. `test/fixtures/fake-kimi.mjs` stands in for Kimi in the tests.
+- **ChatGPT** is OpenAI's Codex CLI signed in with a ChatGPT account (`src/agents/codex.js`, `src/agents/codexInfo.js`). Each prompt is one `codex exec --json` process (the prompt on stdin, JSONL events on stdout); the next prompt of a session continues the thread with `codex exec resume <thread>`. The app starts Codex's native program directly (found in the global npm package `@openai/codex`; `RUNNER_CODEX_COMMAND` overrides it in the tests), so Stop and the step limit end it together with the commands it started (`taskkill /T` on Windows, its own process group on Linux). Codex gets a home of its own (`CODEX_HOME` = `data/codex`, or `RUNNER_CODEX_HOME`), never the owner's `~/.codex`, and never `OPENAI_API_KEY`; an API-key login counts as not signed in, because it would bill per use. The standing rules go in as `developer_instructions` and the memory tools as the HTTP MCP server `agent_memory` (as for Kimi). Every start gets these settings with `-c`: no sandbox and no approvals (like the other agents), the login kept in a file in its home, Codex's own memories, history and update check off, and the apps connected to the ChatGPT account, plugins, computer use and browser use off (the account is shared with family and friends). Codex ignores settings it does not know, so older and newer versions accept them. The readiness check asks `codex app-server` (`account/read`, `model/list`), which uses no quota, and falls back to `codex login status`. A thread that cannot be continued gives way to a fresh session with the full prompt. `test/fixtures/fake-codex.mjs` stands in for Codex in the tests.
 - Portability: project folders inside the app folder are stored relative to it (`src/projects.js`); folder paths are compared in canonical form (8.3 short names and links resolved, `src/paths.js`); `data/runtime.json` records the app folder, so a copied file never makes one copy mistake another for itself; each project remembers the folder its agent session ran in (`session_folder`) and starts a fresh session when that changes; the desktop icon and the Startup entry are only created or taken over when they are missing or point at a folder that no longer exists. Because people copy the folder while the app runs in the background, the write-ahead log is folded into `app.db` after every idle heartbeat and every run (`checkpoint()` in `src/db.js`), and at startup a damaged database is set aside and replaced by the newest daily backup, with a banner explaining it.
 - The icon next to the clock is `scripts/tray.ps1` (Windows PowerShell 5.1 + Windows Forms, so no native modules or compiled binaries). The server starts it (`src/tray.js`) only when it was started by the launcher; it polls `GET /api/tray` every 2 seconds (state, tooltip and menu lines from `src/status.js`) and closes itself when the server process is gone or the icon is switched off in Settings. It is launched through a short-lived `Start-Process`, because Node kills its direct children together with itself (which would leave a dead icon until the mouse passes over it) and Windows PowerShell started as a detached process without a console exits at once. If the icon stops checking in, the server starts it again (at most 4 times an hour). `-SelfTest` builds the icon and menu without showing them.
 - Web version (server mode, `RUNNER_SERVER=1` with `RUNNER_PUBLIC_URL`, `src/serverMode.js`): one shared password (`src/auth.js`: scrypt hash in the settings, random session tokens of which only the SHA-256 is stored in `sessions`, a 30-day sliding cookie, wrong-password limits per address and overall); every page and API call needs a session; the host and Origin checks also accept the public address; `trust proxy` for the nginx in front; computer-only endpoints answer 400; project folders are always chosen by the app; `/preview/:id/` serves a project's files under `CSP: sandbox`; `/api/projects/:id/download` zips them; `/mcp/` only answers loopback. Admin commands: `src/cli.js` (`set-password`, `new-password`). Packaging: `Dockerfile`; `deploy/run.sh` builds and (re)starts the container with limits, and saves its settings in `/etc/agent-runner/run.env` (read back as data by `deploy/config.sh`, never run), so an update needs no settings; it adapts to the server (SELinux labels, limits the kernel cannot enforce, rootless Docker refused, a Docker network for a web server in Docker); `deploy/https.sh` puts Caddy in front for automatic HTTPS when the server has no web server; `deploy/HANDOVER.md` covers deployment and operations, with nginx, Apache and Caddy configurations. Tests: `test/auth.test.js`, `test/server-mode.test.js` (starts the real server in both modes).
@@ -205,4 +215,4 @@ Good to know:
 - Sharing (`src/shareCopy.js`): the ZIP holds the app's own files (never `data`, `projects`, `runtime`, `node_modules`, `.git` or key files), a `START HERE.txt`, and on request `claudeapi.key` (imported at the copy's first start like any key file) and `copy-settings.json` (only `monthly_cap_usd`, applied once; `copy_settings_hash` remembers it).
 - Default memory templates are in `src/templates.js`. The standing instructions are in `src/prompt.js`.
 - Development: `npm install`, then `node src/launcher.js` (or `node src/server.js --port=4290`). Tests: `npm test`.
-- CI (`.github/workflows/ci.yml`, on GitHub's machines): the tests on Linux, and the web version deployed as the handover describes it, on an x86-64 and an ARM64 machine: `deploy/run.sh`, `deploy/smoke-test.sh` directly and through `deploy/https.sh` (with a test certificate), `.github/container-checks.sh` (limits, read-only code, Kimi and Claude installed, a whole chat run inside the image with the test stand-in for Kimi, Claude Code's tools), and an update that must keep the settings and the data.
+- CI (`.github/workflows/ci.yml`, on GitHub's machines): the tests on Linux, and the web version deployed as the handover describes it, on an x86-64 and an ARM64 machine: `deploy/run.sh`, `deploy/smoke-test.sh` directly and through `deploy/https.sh` (with a test certificate), `.github/container-checks.sh` (limits, read-only code, Kimi, Codex and Claude installed, whole chat runs inside the image with the test stand-ins for Kimi and Codex, Claude Code's tools), and an update that must keep the settings and the data.

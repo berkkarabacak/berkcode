@@ -3,7 +3,7 @@
 // page) on the right. The chat lives in js/chat.js, shared helpers in js/util.js.
 import {
   $, $$, esc, md, state, api, toast, attempt, fmtTime, fmtCost, fmtDuration, timeAgo, shortAgo,
-  agentBadge, agentLabel, runCost, statusChip, modal, confirmModal, icon,
+  agentBadge, agentLabel, runCost, statusChip, modal, confirmModal, icon, isSubscription,
 } from './js/util.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 
@@ -86,11 +86,11 @@ async function refreshState() {
   state.serverMode = Boolean(s.server_mode);
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
-  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects };
+  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0 };
   renderBanner();
-  // Kimi projects need Kimi Code CLI on this computer (for example after copying the app to a new PC).
-  if (s.kimi_projects > 0 && Date.now() - (state.kimiCheckedAt ?? 0) > 120_000) {
-    state.kimiCheckedAt = Date.now();
+  // Kimi and ChatGPT projects need their CLI set up on this computer (for example after copying the app to a new PC).
+  if ((s.kimi_projects > 0 || s.codex_projects > 0) && Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
+    state.agentsCheckedAt = Date.now();
     loadAgents(false).then(renderBanner);
   }
 }
@@ -98,11 +98,11 @@ async function refreshState() {
 function renderBanner() {
   const b = $('#banner');
   const parts = [];
-  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0 };
+  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
       ? `<div class="banner"><span>No Claude API key is set yet, so your Claude projects cannot run. Add the key in Settings.</span><a class="btn small" href="#/settings">Open Settings</a></div>`
-      : `<div class="banner"><span>To use Claude, add your Claude API key in Settings. (Projects that use Kimi do not need it.)</span><a class="btn small" href="#/settings">Open Settings</a></div>`);
+      : `<div class="banner"><span>To use Claude, add your Claude API key in Settings. (Projects that use Kimi or ChatGPT do not need it.)</span><a class="btn small" href="#/settings">Open Settings</a></div>`);
   }
   let recovered = null;
   try {
@@ -123,8 +123,14 @@ function renderBanner() {
       ? `<div class="banner"><span>Kimi is not ${kimi.installed ? 'logged in' : 'installed'} on the server, so the Kimi projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings">Settings</a></div>`
       : `<div class="banner"><span>${kimi.installed ? 'Kimi Code CLI is not logged in on this computer' : 'Kimi Code CLI is not installed on this computer'}, so your Kimi projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings">Set up Kimi</a></div>`);
   }
+  const codex = agentsCache?.codex;
+  if (counts.codex > 0 && codex && !(codex.installed && codex.loggedIn)) {
+    parts.push(state.serverMode
+      ? `<div class="banner"><span>ChatGPT is not ${codex.installed ? 'signed in' : 'installed'} on the server, so the ChatGPT projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings">Settings</a></div>`
+      : `<div class="banner"><span>${codex.installed ? 'Codex CLI is not signed in with ChatGPT on this computer' : 'Codex CLI (for ChatGPT) is not installed on this computer'}, so your ChatGPT projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings">Set up ChatGPT</a></div>`);
+  }
   if (state.budgetPaused) {
-    parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap. Kimi projects keep running (they use your subscription).</span>
+    parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap. Kimi and ChatGPT projects keep running (they use your subscriptions).</span>
       <a class="btn small" href="#/settings">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
   }
   b.innerHTML = parts.join('');
@@ -518,7 +524,7 @@ async function checkFolderField(input, msg) {
   return r.ok;
 }
 
-// ---- Agents (Claude or Kimi) ----
+// ---- Agents (Claude, Kimi or ChatGPT) ----
 
 let agentsCache = null;
 async function loadAgents(refresh = false) {
@@ -527,6 +533,26 @@ async function loadAgents(refresh = false) {
 }
 
 const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;
+const planName = (plan) => (plan ? String(plan).charAt(0).toUpperCase() + String(plan).slice(1) : '');
+
+/** ChatGPT's reasoning levels; each model offers some of them. */
+const CODEX_EFFORT_LABELS = { low: 'Low (fastest)', medium: 'Medium', high: 'High (recommended)', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra (slowest)' };
+
+/** The reasoning levels the chosen ChatGPT model offers (all of them while the model list is unknown). */
+function codexEffortOptions(codex, modelId, current) {
+  const model = codex?.models?.find((m) => m.id === (modelId || codex?.preferredModel));
+  const offered = (model?.efforts ?? []).filter((e) => CODEX_EFFORT_LABELS[e]);
+  const levels = offered.length ? offered : Object.keys(CODEX_EFFORT_LABELS);
+  const selected = levels.includes(current) ? current : levels.includes('high') ? 'high' : model?.defaultEffort ?? levels[0];
+  return levels.map((e) => `<option value="${e}" ${e === selected ? 'selected' : ''}>${CODEX_EFFORT_LABELS[e]}</option>`).join('');
+}
+
+/** Keeps the reasoning levels in line with the chosen ChatGPT model. */
+function wireCodexEffort(root, info) {
+  const model = $('[data-codex-model]', root);
+  const effort = $('[data-codex-effort]', root);
+  if (model && effort) model.addEventListener('change', () => (effort.innerHTML = codexEffortOptions(info?.codex, model.value, effort.value)));
+}
 
 function agentStatusHtml(agent, info) {
   if (!info) return '<span class="muted">Checking…</span>';
@@ -534,6 +560,16 @@ function agentStatusHtml(agent, info) {
     return info.claude.ready
       ? '<span class="field-msg ok">✓ API key is set</span>'
       : '<span class="field-msg bad">No API key yet — add it in Settings before the first run.</span>';
+  }
+  if (agent === 'codex') {
+    const c = info.codex;
+    if (!c) return '<span class="muted">Checking…</span>';
+    if (state.serverMode && !(c.installed && c.loggedIn)) {
+      return `<span class="field-msg bad">ChatGPT is not ${c.installed ? 'signed in' : 'installed'} on the server yet. The server's administrator sets it up.</span>`;
+    }
+    if (!c.installed) return '<span class="field-msg bad">Codex CLI (for ChatGPT) is not installed on this computer. <a href="#/settings">Set it up in Settings</a>.</span>';
+    if (!c.loggedIn) return '<span class="field-msg bad">Codex CLI is not signed in with ChatGPT on this computer. <a href="#/settings">Sign in from Settings</a>.</span>';
+    return `<span class="field-msg ok">✓ Ready (Codex ${esc(c.version ?? '?')}${c.plan ? `, ChatGPT ${esc(planName(c.plan))}` : ''}) · default model: ${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')}</span>`;
   }
   const k = info.kimi;
   if (state.serverMode && !(k.installed && k.loggedIn)) {
@@ -544,11 +580,24 @@ function agentStatusHtml(agent, info) {
   return `<span class="field-msg ok">✓ Ready (version ${esc(k.version ?? '?')}) · best model: ${esc(kimiModelName(k, k.preferredModel) ?? 'default')}</span>`;
 }
 
-/** Model (and, for Kimi, thinking effort) fields for the chosen agent. */
+/** Model (and, for Kimi and ChatGPT, thinking effort) fields for the chosen agent. */
 function agentOptionsHtml(agent, info, project = {}) {
   if (agent === 'claude') {
     const models = info?.claude?.models ?? state.models?.models ?? [];
     return `<label>Claude model</label><select name="model">${modelOptions(models, project.model || '', true)}</select>`;
+  }
+  if (agent === 'codex') {
+    const codex = info?.codex;
+    const models = codex?.models ?? [];
+    const best = codex?.preferredModel ? kimiModelName(codex, codex.preferredModel) : null;
+    const current = project.model || '';
+    const options = [`<option value="">Codex default${best ? ` (${esc(best)})` : ''}</option>`]
+      .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
+      .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
+    return `<div class="row" style="gap:28px;align-items:flex-start">
+        <div><label>ChatGPT model</label><select name="model" data-codex-model>${options.join('')}</select></div>
+        <div><label>Reasoning</label><select name="effort" data-codex-effort>${codexEffortOptions(codex, current, project.effort || 'high')}</select></div>
+      </div>`;
   }
   const kimi = info?.kimi;
   const models = kimi?.models ?? [];
@@ -584,6 +633,9 @@ async function renderNewProject() {
         <label class="agent-card"><input type="radio" name="agent" value="kimi"/>
           <div><b>Kimi Code CLI</b> <span class="muted small">· uses your Kimi subscription · no per-use cost</span>
           <div class="small" data-agent-status="kimi"><span class="muted">Checking Kimi…</span></div></div></label>
+        <label class="agent-card"><input type="radio" name="agent" value="codex"/>
+          <div><b>ChatGPT</b> <span class="muted small">· OpenAI's Codex, on your ChatGPT subscription · no per-use cost</span>
+          <div class="small" data-agent-status="codex"><span class="muted">Checking ChatGPT…</span></div></div></label>
       </div>
       <div id="agent-options"></div>
 
@@ -620,12 +672,13 @@ async function renderNewProject() {
     const agent = $('[name=agent]:checked', form)?.value;
     $$('.agent-card', form).forEach((card) => card.classList.toggle('selected', $('input', card).checked));
     $('#agent-options').innerHTML = agent ? agentOptionsHtml(agent, agentsInfo) : '';
+    wireCodexEffort($('#agent-options'), agentsInfo);
   };
   $$('[name=agent]', form).forEach((r) => r.addEventListener('change', showAgentOptions));
   loadAgents(true).then((info) => {
     if (stale()) return;
     agentsInfo = info;
-    for (const agent of ['claude', 'kimi']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
+    for (const agent of ['claude', 'kimi', 'codex']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
     showAgentOptions();
   });
 
@@ -661,7 +714,7 @@ async function renderNewProject() {
     e.preventDefault();
     if (!form.name.value.trim()) return toast('Give the project a name', 'error');
     const agent = $('[name=agent]:checked', form)?.value;
-    if (!agent) return toast('Choose who should do the work: Claude or Kimi', 'error');
+    if (!agent) return toast('Choose who should do the work: Claude, Kimi or ChatGPT', 'error');
     if (form.brief.value.trim().length < 15) return toast('Describe what should be built (a few sentences are enough)', 'error');
     if (form.folder && !(await checkFolderField(form.folder, msg))) return toast('Please fix the folder first', 'error');
     const { schedule, timezone } = readSchedule($('#schedule-box'));
@@ -697,7 +750,8 @@ async function renderSetupTab(el) {
   const p = state.project;
   const [, agentsInfo] = await Promise.all([loadModels(), loadAgents()]);
   const s = state.settings;
-  const kimi = p.agent === 'kimi';
+  // Kimi and ChatGPT run on subscriptions: no dollar budget, and their model is chosen when a session starts.
+  const subscription = isSubscription(p.agent);
   el.innerHTML = `
     <form id="setup-form" class="panel">
       <label>Project name</label>
@@ -707,7 +761,7 @@ async function renderSetupTab(el) {
       <div class="hint-box">${agentBadge(p.agent)} <b>${esc(p.agent_long)}</b><br/>
         <span class="muted small">The agent is chosen when a project is created and cannot be changed. To use another agent, create a new project.</span></div>
       ${agentOptionsHtml(p.agent, agentsInfo, p)}
-      ${!kimi && state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
+      ${p.agent === 'claude' && state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
 
       ${state.serverMode ? `<label>Project folder on the server</label>
       <div class="mono small">${esc(p.folder)}</div>
@@ -736,11 +790,11 @@ async function renderSetupTab(el) {
       <h2>Limits per run</h2>
       <div class="row" style="gap:28px">
         <div><label>Step limit</label><input type="number" name="turn_limit" min="0" value="${esc(p.turn_limit ?? '')}" placeholder="${esc(limitText(s.default_turn_limit))}"/></div>
-        ${kimi ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="0.1" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(s.default_budget_usd))}"/></div>`}
+        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="0.1" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(s.default_budget_usd))}"/></div>`}
         <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="0" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(limitText(s.default_max_minutes))}"/></div>
         <div><label>Fresh session every N runs</label><input type="number" name="fresh_every" min="1" value="${esc(p.fresh_every)}"/></div>
       </div>
-      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${kimi ? ' Kimi runs use your subscription, so there is no dollar budget per run.' : ''}${kimi ? ' Changing the model or thinking level starts a fresh Kimi session on the next run.' : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
+      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription ? ` ${agentLabel(p.agent)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(p.agent)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
 
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
     </form>
@@ -750,6 +804,7 @@ async function renderSetupTab(el) {
       <button class="danger" id="delete-project">Delete project</button>
     </div>`;
   const form = $('#setup-form');
+  wireCodexEffort(form, agentsInfo);
   form.addEventListener('input', () => (state.editing = true));
   form.folder?.addEventListener('change', () => checkFolderField(form.folder, $('#folder-msg')));
   $('#browse-folder')?.addEventListener('click', (e) =>
@@ -850,7 +905,7 @@ function taskHtml(p) {
       <div class="task-main">
         <div class="task-title"><a href="#/project/${p.id}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? statusChip('running') : ''}</div>
         <div class="task-when">${icon('clock', 14)} ${esc(p.schedule_text)}${when}</div>
-        <div class="task-last">${p.last_run ? `Last session ${esc(timeAgo(p.last_run.started_at))}: ${statusChip(p.last_run.status)} ${runCost(p.agent, p.last_run.cost_usd)}` : 'No sessions yet'}${p.agent === 'kimi' ? '' : ` · this month ${fmtCost(p.month_cost)}`}</div>
+        <div class="task-last">${p.last_run ? `Last session ${esc(timeAgo(p.last_run.started_at))}: ${statusChip(p.last_run.status)} ${runCost(p.agent, p.last_run.cost_usd)}` : 'No sessions yet'}${isSubscription(p.agent) ? '' : ` · this month ${fmtCost(p.month_cost)}`}</div>
         ${p.paused_reason && !p.enabled ? `<div class="task-note">${esc(p.paused_reason)}</div>` : ''}
         ${p.folder_exists ? '' : '<div class="task-note bad">The project folder was not found on this computer.</div>'}
       </div>
@@ -1337,7 +1392,7 @@ async function renderSettings() {
           <div><label>Time limit per run (minutes)</label><input type="number" name="default_max_minutes" min="0" value="${esc(s.default_max_minutes)}"/></div>
         </div>
         <p class="muted small">0 means no limit. A Claude run without a budget still stops at the monthly cap.</p>
-        <label>Monthly budget cap for Claude (USD) <span class="hint">when reached, Claude schedules pause until next month; Kimi uses your subscription and is not affected</span></label>
+        <label>Monthly budget cap for Claude (USD) <span class="hint">when reached, Claude schedules pause until next month; Kimi and ChatGPT use your subscriptions and are not affected</span></label>
         <input type="number" name="monthly_cap_usd" min="1" step="1" value="${esc(s.monthly_cap_usd)}"/>
         <p class="muted small">Spent this month: ${fmtCost(state.monthCost)}</p>
       </div>
@@ -1358,6 +1413,12 @@ async function renderSettings() {
       <p class="muted small">Projects that use Kimi run on your Kimi subscription, through the Kimi Code CLI installed on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key. Checking does not use any of your quota.</p>
       <dl class="kv" id="kimi-info"><dt>Checking…</dt><dd></dd></dl>
       <div class="row" id="kimi-actions" style="margin-top:12px"></div>
+    </div>
+    <div class="panel" style="margin-top:24px">
+      <div class="spread"><h2 style="margin-top:0">ChatGPT (Codex CLI)</h2><button id="codex-check">Check again</button></div>
+      <p class="muted small">Projects that use ChatGPT run on your ChatGPT subscription, through OpenAI's Codex CLI on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key; your plan's Codex usage limits apply. The app signs Codex in separately from any Codex you use yourself, so your own Codex settings and history stay apart. Checking does not use any of your quota.</p>
+      <dl class="kv" id="codex-info"><dt>Checking…</dt><dd></dd></dl>
+      <div class="row" id="codex-actions" style="margin-top:12px"></div>
     </div>
     <div class="panel server-only" style="margin-top:24px">
       <h2 style="margin-top:0">Share the app</h2>
@@ -1398,7 +1459,7 @@ async function renderSettings() {
         <li>Press <b>Shut down app</b> below, so everything is saved.</li>
         <li>Copy the whole app folder to the other computer, for example with a USB stick:<br/><span class="mono small" id="app-folder">…</span> <button class="small" id="open-app">Open app folder</button></li>
         <li>On the other computer, double-click <b>start.bat</b> in the copied folder. A desktop icon is created there.</li>
-        <li>If you use Kimi, open Settings there and set up Kimi Code CLI (install and log in).</li>
+        <li>If you use Kimi or ChatGPT, open Settings there and set them up (install, and log in if it asks you to).</li>
       </ol>
       <div id="outside-projects"></div>
     </div>
@@ -1408,7 +1469,7 @@ async function renderSettings() {
       <label class="inline-choice"><input type="checkbox" id="share-key" ${s.has_api_key ? 'checked' : 'disabled'}/> Include my Claude API key: they use your Anthropic account, and their Claude use is billed to you${s.has_api_key ? '' : ' (no key is saved yet)'}</label>
       <label>Monthly Claude limit on their computer (USD) <span class="hint">they can change it there; leave it empty for the usual $100</span></label>
       <input type="number" id="share-cap" min="1" step="1" value="20"/>
-      <div class="hint-box" style="margin-top:14px">Send the file only privately, for example on a USB stick or in a private message. Never upload it anywhere public: a Claude API key found online is blocked within minutes, and then the app stops working on every computer that uses it.<br/>For Kimi, they press <b>Log in to Kimi</b> in Settings on their computer and sign in with your Kimi account. Everyone then shares your subscription's usage limits.</div>
+      <div class="hint-box" style="margin-top:14px">Send the file only privately, for example on a USB stick or in a private message. Never upload it anywhere public: a Claude API key found online is blocked within minutes, and then the app stops working on every computer that uses it.<br/>For Kimi, they press <b>Log in to Kimi</b> in Settings on their computer and sign in with your Kimi account; for ChatGPT, <b>Log in with ChatGPT</b> with your ChatGPT account. Everyone then shares your subscriptions' usage limits.</div>
       <div class="row" style="margin-top:14px"><button class="primary" id="share-make">Create the ZIP file</button></div>
       <div class="field-msg" id="share-result"></div>
     </div>
@@ -1512,6 +1573,51 @@ async function renderSettings() {
   };
   showKimi(false);
   $('#kimi-check').addEventListener('click', () => showKimi(true));
+  const showCodex = async (refresh) => {
+    const box = $('#codex-info');
+    if (!box) return;
+    box.innerHTML = '<dt>Checking…</dt><dd></dd>';
+    const info = await loadAgents(refresh);
+    const c = info?.codex;
+    if (!c || !$('#codex-info')) return;
+    box.innerHTML = c.installed
+      ? `<dt>Installed</dt><dd>✓ version ${esc(c.version ?? '?')} <span class="muted small mono">${esc(c.path ?? '')}</span></dd>
+         <dt>Signed in</dt><dd>${c.loggedIn ? `✓ with ChatGPT${c.plan ? ` (${esc(planName(c.plan))})` : ''}` : `<span class="field-msg bad">${esc(c.message ?? 'Not signed in yet.')}</span>`}</dd>
+         ${c.loggedIn ? `<dt>Models</dt><dd>${c.models.map((m) => esc(m.name)).join(', ') || 'Codex default'}</dd>
+         <dt>Used for new ChatGPT projects</dt><dd>${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')} with High reasoning</dd>` : ''}`
+      : `<dt>Installed</dt><dd><span class="field-msg bad">Not installed on ${state.serverMode ? 'the server' : 'this computer'}.</span></dd>`;
+    const actions = $('#codex-actions');
+    if (!actions) return;
+    if (state.serverMode) {
+      // The web version cannot open windows on the server: its administrator signs ChatGPT in once, with a code.
+      actions.innerHTML = c.installed && c.loggedIn
+        ? ''
+        : '<span class="muted small">On the server, ChatGPT is signed in by its administrator, with: <span class="mono">docker exec -it agent-runner codex login --device-auth</span></span>';
+      renderBanner();
+      return;
+    }
+    actions.innerHTML = !c.installed
+      ? `<button class="primary" data-codex-setup="install">Install Codex CLI</button><span class="muted small">Opens a window that installs OpenAI's Codex CLI, then asks you to sign in with your ChatGPT account.</span>`
+      : !c.loggedIn
+        ? `<button class="primary" data-codex-setup="login">Log in with ChatGPT</button><span class="muted small">Opens a window, and your browser, where you sign in with your ChatGPT account.</span>`
+        : `<button data-codex-setup="login">Log in again</button><span class="muted small">For example to use another ChatGPT account.</span>`;
+    $$('[data-codex-setup]', actions).forEach((b) =>
+      b.addEventListener('click', () =>
+        attempt(() => api('POST', '/api/agents/codex/setup', { action: b.dataset.codexSetup })).then((r) => {
+          if (r === undefined) return;
+          modal(
+            `<h2>${b.dataset.codexSetup === 'install' ? 'Installing Codex CLI' : 'Signing in with ChatGPT'}</h2>
+             <p>A PowerShell window opened (look for it in the taskbar if you do not see it). ${b.dataset.codexSetup === 'install' ? 'It installs Codex CLI, then opens' : 'It opens'} your browser: sign in with your ChatGPT account there and allow access.</p>
+             <p>When the window says <b>Finished</b>, close it and press <b>Check again</b>.</p>
+             <div class="row" style="justify-content:flex-end"><button class="primary" data-close>OK</button></div>`
+          );
+        })
+      )
+    );
+    renderBanner();
+  };
+  showCodex(false);
+  $('#codex-check').addEventListener('click', () => showCodex(true));
   if (state.serverMode) wireAccessTokens();
   else wireCopyButtons($('#claude-code'));
   $('#open-app').addEventListener('click', () => attempt(() => api('POST', '/api/open', { what: 'app' })));

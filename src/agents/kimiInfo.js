@@ -7,6 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_DIR } from '../paths.js';
 import { JsonRpcConnection } from './jsonrpc.js';
+import { killTree } from './processes.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -80,14 +81,7 @@ export function isAuthError(err) {
   return err?.code === -32000 || /auth(entication)? required|not logged in|no credential/i.test(String(err?.message ?? ''));
 }
 
-export function killTree(child) {
-  if (!child?.pid || child.exitCode !== null) return;
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
-  } else {
-    child.kill('SIGKILL');
-  }
-}
+export { killTree };
 
 async function probe(cmd) {
   const dir = path.join(DATA_DIR, 'kimi-check');

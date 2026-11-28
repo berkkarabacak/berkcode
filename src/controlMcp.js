@@ -1,6 +1,6 @@
 // Claude Code (or any other MCP client) can use this app as its team of sub-agents: an MCP server at /api/mcp with
 // tools to manage projects and to chat with their agents, back and forth. The agents' work is paid by this app (its
-// Claude API key, or its Kimi subscription), not by the agent that calls the tools.
+// Claude API key, or its Kimi and ChatGPT subscriptions), not by the agent that calls the tools.
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
 // while its answer streams (keep-alives, and progress notifications for clients that ask for them), so the client does
@@ -15,7 +15,7 @@ import { db } from './db.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
 import { getSetting } from './settings.js';
-import { listProjects, getProject, monthCost, budgetPaused } from './projects.js';
+import { listProjects, getProject, monthCost, budgetPaused, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue, queueDelivery, MAX_MESSAGE_LENGTH,
 } from './runner.js';
@@ -24,6 +24,7 @@ import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePat
 import { listFiles } from './restorePoints.js';
 import { listModels } from './anthropicApi.js';
 import { kimiStatus } from './agents/kimiInfo.js';
+import { codexStatus } from './agents/codexInfo.js';
 import { MCP_PATH } from './auth.js';
 import { SERVER_MODE } from './serverMode.js';
 
@@ -39,7 +40,7 @@ const PROGRESS_MS = 10_000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: Claude (paid per use through the app's own Anthropic API key) or Kimi Code CLI (the app owner's Kimi subscription). Hand coding work to them instead of doing it yourself: their work is paid by the app, not by your tokens.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: Claude (paid per use through the app's own Anthropic API key), Kimi Code CLI (the app owner's Kimi subscription) or ChatGPT (OpenAI's Codex CLI on the app owner's ChatGPT subscription; agent "codex"). Hand coding work to them instead of doing it yourself: their work is paid by the app, not by your tokens.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
@@ -87,7 +88,7 @@ const minutesField = z.number().int().min(0).max(24 * 60);
 const NO_LIMIT = 'no limit';
 /** A project's limits per session as the tools show them; the budget only for Claude (Kimi is a subscription). */
 const limitsOf = (agent, limits) =>
-  drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: agent === 'claude' ? limits.budgetUsd ?? NO_LIMIT : undefined });
+  drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: isSubscription(agent) ? undefined : limits.budgetUsd ?? NO_LIMIT });
 const LIMIT_NEXT =
   'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
 
@@ -132,7 +133,7 @@ function sessionFacts(run, helpers) {
     conversation_id: run.conversation_id,
     duration_seconds: row.duration_ms == null ? undefined : Math.round(row.duration_ms / 1000),
     steps: row.turns,
-    cost_usd: row.agent === 'kimi' ? undefined : row.cost_usd,
+    cost_usd: isSubscription(row.agent) ? undefined : row.cost_usd,
     files_changed: filesChanged(row.changed_files),
     error: row.status === 'success' ? undefined : row.error,
     next: row.status === 'limit_reached' && /^(Step|Time) limit/.test(row.error ?? '') ? LIMIT_NEXT : undefined,
@@ -327,9 +328,15 @@ async function knownModels(agent) {
     const r = await listModels().catch(() => null);
     return r?.source === 'api' ? r.models.map((m) => m.id) : null;
   }
-  const k = await kimiStatus().catch(() => null);
-  return k?.loggedIn && k.models?.length ? k.models.map((m) => m.id) : null;
+  const s = await (agent === 'codex' ? codexStatus() : kimiStatus()).catch(() => null);
+  return s?.loggedIn && s.models?.length ? s.models.map((m) => m.id) : null;
 }
+
+/** A subscription agent's readiness, as status shows it. */
+const readiness = (s) =>
+  s
+    ? drop({ ready: Boolean(s.installed && s.loggedIn), default_model: s.preferredModel, models: s.models?.map((m) => m.id), problem: s.installed && s.loggedIn ? undefined : s.message })
+    : { ready: false };
 
 function buildServer(helpers) {
   const server = new McpServer({ name: 'agent-runner', version: appVersion() }, { instructions: INSTRUCTIONS });
@@ -339,10 +346,10 @@ function buildServer(helpers) {
 
   tool(
     'status',
-    "The app at a glance: whether Claude and Kimi are ready and which models they offer, this month's Claude spending and cap, and which projects are working now.",
+    "The app at a glance: whether Claude, Kimi and ChatGPT (codex) are ready and which models they offer, this month's Claude spending and cap, and which projects are working now.",
     {},
     async () => {
-      const [kimi, claudeModels] = await Promise.all([kimiStatus().catch(() => null), listModels().catch(() => null)]);
+      const [kimi, codex, claudeModels] = await Promise.all([kimiStatus().catch(() => null), codexStatus().catch(() => null), listModels().catch(() => null)]);
       const projects = listProjects();
       return {
         app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
@@ -354,9 +361,8 @@ function buildServer(helpers) {
           monthly_cap_usd: getSetting('monthly_cap_usd'),
           paused_by_cap: budgetPaused() || undefined,
         }),
-        kimi: kimi
-          ? drop({ ready: Boolean(kimi.installed && kimi.loggedIn), default_model: kimi.preferredModel, models: kimi.models?.map((m) => m.id), problem: kimi.installed && kimi.loggedIn ? undefined : kimi.message })
-          : { ready: false },
+        kimi: readiness(kimi),
+        codex: readiness(codex),
         projects: projects.length,
         working_now: projects.filter((p) => activeRunId(p.id)).map((p) => ({ id: p.id, name: p.name })),
       };
@@ -366,7 +372,7 @@ function buildServer(helpers) {
 
   tool(
     'list_projects',
-    'All projects: id, name, agent (claude or kimi), whether its agent is working, queued messages, schedule and the last session.',
+    'All projects: id, name, agent (claude, kimi or codex, which is ChatGPT), whether its agent is working, queued messages, schedule and the last session.',
     {},
     async () =>
       listProjects().map((p) => {
@@ -398,13 +404,14 @@ function buildServer(helpers) {
         name: p.name,
         agent: p.agent,
         model: p.model || undefined,
+        effort: p.effort || undefined,
         folder: p.folder,
         working: Boolean(s.active_run_id),
         active_session: s.active_run_id ?? undefined,
         schedule: scheduleText(s),
         paused_reason: p.paused_reason || undefined,
         limits_per_session: limitsOf(p.agent, s.limits),
-        spent_this_month_usd: p.agent === 'claude' ? round2(s.month_cost) : undefined,
+        spent_this_month_usd: isSubscription(p.agent) ? undefined : round2(s.month_cost),
         plan: parsePlan(getEntry(p.id, '/memories/plan.md')?.content).map((x) => `[${x.status}] ${x.text}`),
         queue: s.queued.map(queueItem),
         current_conversation_id: p.conversation_id ?? undefined,
@@ -419,7 +426,9 @@ function buildServer(helpers) {
     'Creates a project for an agent to work on. Describe what should be built in the brief: the agent reads it at the start of every session. The agent only works when you send it a message, unless schedule_on is true.',
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
-      agent: z.enum(['claude', 'kimi']).describe("claude: Anthropic API, paid per use by the app. kimi: Kimi Code CLI, covered by the app owner's subscription"),
+      agent: z
+        .enum(['claude', 'kimi', 'codex'])
+        .describe("claude: Anthropic API, paid per use by the app. kimi: Kimi Code CLI, covered by the app owner's Kimi subscription. codex: ChatGPT (OpenAI's Codex CLI), covered by the app owner's ChatGPT subscription"),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       folder: z
         .string()
@@ -428,7 +437,10 @@ function buildServer(helpers) {
       schedule: scheduleField.optional(),
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
       model: z.string().optional().describe('A model id from status (default: the best available)'),
-      effort: z.enum(['low', 'high', 'max']).optional().describe('Kimi only: thinking effort (default max)'),
+      effort: z
+        .enum([...new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS])])
+        .optional()
+        .describe(`Thinking effort. kimi: ${KIMI_EFFORTS.join(', ')} (default max). codex: ${CODEX_EFFORTS.join(', ')}, as the model offers (default high). Not for claude`),
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },

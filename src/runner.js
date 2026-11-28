@@ -7,16 +7,17 @@ import { emit } from './events.js';
 import { samePath } from './paths.js';
 import { getSetting, setSetting } from './settings.js';
 import { redact } from './redact.js';
-import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, currentMonthKey, AGENTS } from './projects.js';
+import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, currentMonthKey, AGENTS, isSubscription } from './projects.js';
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
 import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
 import { createRestorePoint, fingerprintFolder, diffFingerprints } from './restorePoints.js';
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
+import { runCodexConversation } from './agents/codex.js';
 
 const HARD_STOP_MS = 20_000;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
-const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation };
+const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */
@@ -213,7 +214,8 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
   if (project.session_folder && !samePath(project.session_folder, project.folder)) return 'the project folder has moved';
   const maxRuns = chat ? project.fresh_every * CHAT_SESSION_FACTOR : project.fresh_every;
   if (project.runs_on_session >= maxRuns) return `${project.runs_on_session} runs on the previous session`;
-  if (project.agent === 'kimi') {
+  // Subscription agents (Kimi, ChatGPT) pick the model and thinking level when a session starts.
+  if (isSubscription(project.agent)) {
     const last = db
       .prepare('SELECT model, effort FROM runs WHERE project_id = ? AND session_id = ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1')
       .get(project.id, project.session_id);
@@ -385,8 +387,8 @@ async function executeRun(project, runId, ctx) {
       ? `Continuing the previous ${agent.label} session (run ${fresh.runs_on_session + 1} on this session).`
       : `Starting a fresh ${agent.label} session (${freshReason}). The agent relies on its memory.`);
 
-    // Claude gets the standing rules through its system prompt; Kimi has no such channel, so they lead the
-    // first prompt of a session (and every scheduled prompt, as before).
+    // Claude gets the standing rules through its system prompt and ChatGPT as developer instructions; Kimi has no such
+    // channel, so they lead the first prompt of a session (and every scheduled prompt, as before).
     const systemAppend = chat ? CHAT_SYSTEM_APPEND : SYSTEM_APPEND;
     const kimiRules = `${systemAppend.trim()}\n${KIMI_RULES}\n\n`;
     const freshBody = chat ? buildChatPrompt(fresh, ctx.message) : buildPrompt(fresh);

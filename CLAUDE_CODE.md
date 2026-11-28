@@ -1,14 +1,14 @@
 ---
 name: agent-runner
-description: How to use Claude Agent Runner's coding agents (Claude or Kimi) as your sub-agents through the agent-runner MCP tools - setting up the connection, delegating coding work, back-and-forth messages, waiting for replies, checking and undoing their work. Use when the user wants work done through agent-runner, its projects, Kimi, or the app's agents.
+description: How to use Claude Agent Runner's coding agents (Claude, Kimi or ChatGPT) as your sub-agents through the agent-runner MCP tools - setting up the connection, delegating coding work, back-and-forth messages, waiting for replies, checking and undoing their work. Use when the user wants work done through agent-runner, its projects, Kimi, ChatGPT or Codex, or the app's agents.
 ---
 
 # Claude Agent Runner: a guide for Claude Code
 
 You are Claude Code. This guide shows how to use **Claude Agent Runner**, an app that runs AI coding agents on
 projects, as your team of sub-agents. You can give them coding work, chat with them back and forth, and check what
-they did. Their work is paid by the app, through its own Anthropic API key or its Kimi subscription, not by your
-tokens. So hand implementation work to them, and keep your own messages and reads short.
+they did. Their work is paid by the app, through its own Anthropic API key or its Kimi and ChatGPT subscriptions, not
+by your tokens. So hand implementation work to them, and keep your own messages and reads short.
 
 The app belongs to Berk Karabacak. His family and friends use it too.
 
@@ -71,7 +71,8 @@ Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/
   - `/memories/progress.md`: a note per session;
   - `/memories/decisions.md`, and notes in `/memories/notes/`.
 
-  A project's agent is chosen when it is created and never changes: `claude` or `kimi`.
+  A project's agent is chosen when it is created and never changes: `claude`, `kimi` or `codex` (ChatGPT: OpenAI's
+  Codex CLI).
 - **The agents** are full coding agents. Inside their project folder they read and write files and run commands:
   builds, tests, git, package installs.
   - On the desktop app they work on Windows (PowerShell). On the web version they work on Linux.
@@ -96,13 +97,19 @@ Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/
 
 ## 3. Choosing the agent for a new project
 
-| | Kimi | Claude |
-|---|---|---|
-| Paid by | Berk's Kimi subscription: no extra cost, but usage limits per time window | Berk's Anthropic account, per use, counted against the monthly cap |
-| Good for | most work, iterations, larger volumes | work that needs the strongest model, or when the user asks for Claude |
+| | Kimi | ChatGPT (`codex`) | Claude |
+|---|---|---|---|
+| Paid by | Berk's Kimi subscription: no extra cost, but usage limits per time window | Berk's ChatGPT subscription: no extra cost, but usage limits per time window | Berk's Anthropic account, per use, counted against the monthly cap |
+| Good for | most work, iterations, larger volumes | the same; also when Kimi is not ready or its limits are used up, or when the user asks for ChatGPT | work that needs the strongest model, or when the user asks for Claude |
 
-Use what the user asks for. If they did not say, choose Kimi for routine work and Claude where quality matters most,
-and tell the user which one you chose. `status` shows whether each agent is ready.
+Use what the user asks for. If they did not say, choose Kimi for routine work (ChatGPT when Kimi is not ready) and
+Claude where quality matters most, and tell the user which one you chose. `status` shows whether each agent is ready
+and which models it offers.
+
+Models and thinking: leave `model` out for the agent's default. `effort` is the thinking level: for `kimi` `low`,
+`high` or `max` (default `max`); for `codex` `low`, `medium`, `high`, `xhigh`, `max` or `ultra`, as far as the model
+offers them (default `high`; a level the model does not have falls back to the model's own default). Higher levels
+are slower and use more of the subscription's limits.
 
 ## 4. The tools
 
@@ -111,10 +118,10 @@ id.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
-| `status` | Whether Claude and Kimi are ready and their models, this month's Claude spending and cap, who is working | none |
+| `status` | Whether Claude, Kimi and ChatGPT (`codex`) are ready and their models, this month's Claude spending and cap, who is working | none |
 | `list_projects` | All projects: id, name, agent, working or not, queue, schedule, last session | none |
 | `get_project` | One project: folder, limits, plan steps, queue, recent conversations | `project` |
-| `create_project` | A new project with its brief; the agent works only when you message it, unless `schedule_on` | `name`, `agent` (`claude`/`kimi`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
+| `create_project` | A new project with its brief; the agent works only when you message it, unless `schedule_on` | `name`, `agent` (`claude`/`kimi`/`codex`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `wait_for_reply` | Keeps waiting: with the `ticket` you got, or with the `project`, until its agent has nothing left to do | `ticket` or `project`, [`wait_seconds`] |
 | `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
@@ -241,7 +248,7 @@ The agents cannot see your context, so make every message self-contained:
   - do not start Claude sessions in a loop;
   - tell the user when the monthly spending gets close to the cap.
 
-  Kimi has the subscription's usage limits.
+  Kimi and ChatGPT have their subscriptions' usage limits.
 - **Never resend after a timeout** (section 5, Waiting).
 - **No secrets** in messages, briefs or memory.
 - **Use only these tools**, not the app's other web addresses.
@@ -252,8 +259,10 @@ The agents cannot see your context, so make every message self-contained:
 |---|---|
 | The `agent-runner` tools are missing, or the server shows as failed | Desktop app: ask the user to start it. Web version: the token was removed or the password changed; ask the user for a new token, then `claude mcp remove agent-runner --scope user`, the new `claude mcp add` command, and a new session. |
 | "Kimi Code CLI is not logged in" | Ask the user to log Kimi in: on the desktop app, Settings → Kimi Code CLI; on the web version, the server administrator runs `docker exec -it agent-runner kimi login`. |
+| "not signed in with ChatGPT" or "Codex CLI … is not installed" | Ask the user to set ChatGPT up: on the desktop app, Settings → ChatGPT (Codex CLI) → Install Codex CLI / Log in with ChatGPT; on the web version, the server administrator runs `docker exec -it agent-runner codex login --device-auth`. |
+| "usage limit is reached" (Kimi or ChatGPT) | The subscription's limit for this time window is used up. Tell the user; wait, or, if the user agrees, use a project with another agent. |
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude API key. |
-| "monthly budget cap reached" | Use a Kimi project, or ask the user to raise the cap in Settings. |
+| "monthly budget cap reached" | Use a Kimi or ChatGPT project, or ask the user to raise the cap in Settings. |
 | "There is no project …" or "Several projects match …" | Call `list_projects` and use the id. |
 | `limit_reached` | The session hit its step, time or budget limit (`session.error` says which). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. |
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
@@ -277,5 +286,5 @@ send_message      { "project": 7, "message": "Change the headline to 'Fresh brea
                   → { "status": "done", "reply": "Changed the headline in index.html.", "session": { "id": 42, "conversation_id": 41, ... } }
 ```
 
-Then tell the user what was built, where the files are, and what it cost: Kimi is covered by the subscription, and
+Then tell the user what was built, where the files are, and what it cost: Kimi and ChatGPT are covered by the subscriptions, and
 Claude sessions show `cost_usd`.

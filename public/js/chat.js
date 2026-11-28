@@ -1,7 +1,7 @@
 // The conversation view: the runs of one conversation shown as a chat, live while the agent works, with the
 // message box. app.js shows it for #/project/:id/chat/:conversation and #/project/:id/chat/new.
 import {
-  $, $$, esc, md, api, toast, attempt, confirmModal, fmtTime, fmtDuration, fmtCost, agentLabel, agentAvatar, agentBadge, icon, state,
+  $, $$, esc, md, api, toast, attempt, confirmModal, fmtTime, fmtDuration, fmtCost, agentLabel, agentAvatar, agentBadge, icon, state, isSubscription,
 } from './util.js';
 
 /** Log entries that are the agent's working steps; they are folded into a "steps" box. */
@@ -277,7 +277,7 @@ function renderTurnEnd(turn) {
   const facts = [
     r.duration_ms != null ? fmtDuration(r.duration_ms) : null,
     r.turns ? `${r.turns} step${r.turns === 1 ? '' : 's'}` : null,
-    agent === 'kimi' ? null : r.cost_usd != null ? fmtCost(r.cost_usd) : null,
+    isSubscription(agent) ? null : r.cost_usd != null ? fmtCost(r.cost_usd) : null,
   ].filter(Boolean);
   const changed = r.changed_count ?? 0;
   const canRestore = r.restore_available && !view.project.active_run_id;
