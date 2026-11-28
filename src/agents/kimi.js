@@ -163,7 +163,10 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     if (method !== 'session/update' || replaying) return;
     const u = params?.update;
     if (!u) return;
-    if (ACTIVITY_UPDATES.has(u.sessionUpdate)) lastActivity = Date.now();
+    if (ACTIVITY_UPDATES.has(u.sessionUpdate)) {
+      lastActivity = Date.now();
+      ctx.touch?.();
+    }
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
         if (u.content?.type === 'text') textBuffer += u.content.text;

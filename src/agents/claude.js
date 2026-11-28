@@ -132,6 +132,8 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
     if (ctx.stopReason) ctx.conversation.interrupt();
     try {
       for await (const msg of q) {
+        // Any message from the agent is a sign of work (the check for a stuck agent, src/stuck.js).
+        ctx.touch?.();
         if (msg.session_id) r.sessionId = msg.session_id;
         if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
           r.assistantCount++;
