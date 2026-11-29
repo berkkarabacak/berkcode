@@ -54,11 +54,23 @@ export async function desktopDir() {
 const cleanName = (name) =>
   String(name || 'My project').replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '') || 'My project';
 
-/** A folder path in `base` named after `name` that does not exist yet or is empty ("My site", "My site 2", …). */
+/** True when `p` is anything but a missing path or an empty folder: files left there, or a file of that name. */
+function taken(p) {
+  try {
+    return fs.readdirSync(p).length > 0;
+  } catch (err) {
+    return err.code !== 'ENOENT';
+  }
+}
+
+/**
+ * A folder path in `base` named after `name` that does not exist yet or is empty ("My site", "My site 2", …). So a new
+ * project never starts in the files a deleted project left behind.
+ */
 export function uniqueFolder(base, name) {
   const clean = cleanName(name);
   let candidate = path.join(base, clean);
-  for (let i = 2; fs.existsSync(candidate) && fs.readdirSync(candidate).length > 0; i++) candidate = path.join(base, `${clean} ${i}`);
+  for (let i = 2; taken(candidate); i++) candidate = path.join(base, `${clean} ${i}`);
   return candidate;
 }
 

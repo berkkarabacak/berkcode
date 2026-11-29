@@ -13,7 +13,7 @@ import { bus, emit } from './events.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
-import { listProjects, getProject, createProject, updateProject, deleteProject, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription } from './projects.js';
+import { listProjects, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -28,7 +28,7 @@ import {
 } from './runner.js';
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
-import { isGitRepo, restoreFolder, restorePointAvailable, listFiles } from './restorePoints.js';
+import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
 import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
 import { setStartWithWindows, syncStartWithWindows, startWithWindowsHere } from './autostart.js';
 import { trayStatus } from './status.js';
@@ -427,6 +427,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
     ...body,
     name: String(body.name).trim(),
     folder: folder.folder,
+    folder_by_app: ownFolder,
     task_prompt: String(body.task_prompt ?? '').trim() || DEFAULT_TASK_PROMPT,
   });
   ensureStandardEntries(project.id);
@@ -470,13 +471,51 @@ async function updateProjectFromBody(current, input) {
 
 app.put('/api/projects/:id', wrap((req) => updateProjectFromBody(requireProject(req.params.id), req.body ?? {})));
 
-app.delete('/api/projects/:id', wrap((req) => {
-  const p = requireProject(req.params.id);
-  if (activeRunId(p.id)) throw httpError(409, 'Stop the active run first.');
+const refusal = (reason, message) => Object.assign(httpError(409, message), { refusal: reason });
+
+/**
+ * Deletes a project (its Setup tab, or Claude Code): its schedule, sessions, memory and queue. Not while its agent
+ * works or messages wait for it (`err.refusal` says which). `deleteFiles`: its folder goes too, but only a folder the
+ * app made itself (deletableFolder); any other folder stays where it is. Returns { deleted, id, name, files, note }.
+ */
+async function deleteProjectFromApp(p, { deleteFiles = false } = {}) {
+  if (activeRunId(p.id)) throw refusal('working', 'Stop the active run first.');
+  if (queuedMessages(p.id).length) throw refusal('queued', 'Messages wait in the queue of this project. Remove them in the chat first.');
+  const target = deleteFiles ? deletableFolder(p, listProjects().filter((x) => x.id !== p.id)) : {};
+  // The folder is first renamed out of the way: a folder in use fails here, before anything is deleted, and its
+  // name is free at once for a new project.
+  const trash = target.folder ? path.join(path.dirname(target.folder), `.deleted-${p.id}-${Date.now()}`) : null;
+  if (trash) {
+    try {
+      fs.renameSync(target.folder, trash);
+    } catch (err) {
+      throw refusal('in_use', `The project folder is in use, so nothing was deleted (${err.code ?? err.message}). Close any window or program that has it open, then try again.`);
+    }
+  }
+  try {
+    deleteProject(p.id);
+  } catch (err) {
+    if (trash) fs.renameSync(trash, target.folder);
+    throw err;
+  }
   removeSchedule(p.id);
-  deleteProject(p.id);
   emit('projects-changed', {});
-}));
+  const result = { deleted: true, id: p.id, name: p.name, files: `kept at ${p.folder}`, note: target.keep };
+  if (target.gone) Object.assign(result, { files: 'deleted', note: 'The folder was not there any more.' });
+  if (trash) {
+    try {
+      await fs.promises.rm(trash, { recursive: true, force: true, maxRetries: 3 });
+      Object.assign(result, { files: 'deleted', note: undefined });
+    } catch (err) {
+      Object.assign(result, { files: `kept at ${trash}`, note: `Deleting the files stopped partway (${err.code ?? err.message}): what is left is in that folder.` });
+    }
+  }
+  // The restore points are copies of the folder: they go with it.
+  if (result.files === 'deleted') removeRestorePoints(p.id);
+  return result;
+}
+
+app.delete('/api/projects/:id', wrap((req) => deleteProjectFromApp(requireProject(req.params.id))));
 
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
@@ -791,7 +830,7 @@ mountMemoryMcp(app);
 
 // ---------- Claude Code: this app as its team of sub-agents (MCP at /api/mcp, see src/controlMcp.js) ----------
 
-mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, restoreRunFolder });
+mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, deleteProjectFromApp, restoreRunFolder });
 
 // ---------- Website preview: the project's own files, as the web version's "Open website" ----------
 

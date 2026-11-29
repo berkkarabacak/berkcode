@@ -148,9 +148,11 @@ let firstConversation;
 test('Claude Code sees the tools and the instructions, and the state of the app', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'create_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now', 'send_message',
-    'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+    'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now',
+    'send_message', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
   ]);
+  assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
+  assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
   assert.match(client.getInstructions() ?? '', /paid by the app, not by your tokens/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
@@ -397,6 +399,122 @@ test("a reply is only the agent's final message, and get_conversation keeps ever
   assert.equal(after.last_reply, answer);
 });
 
+// The app's own pages on this computer, for the REST calls of its Setup tab.
+const LOCAL = { host: '127.0.0.1', headers: { Origin: 'http://127.0.0.1' } };
+
+// The projects of these tests are named so that they sort after "Shop", and all of them are deleted again.
+test('delete_project: only with the exact name, never while the agent works or messages wait; it deletes the folder the app made', async () => {
+  const made = await tool('create_project', { name: 'Throwaway app', agent: 'kimi', brief: 'A project that is deleted again at once.' });
+  const wrongName = await callTool('delete_project', { project: made.id, confirm_name: 'throwaway app', delete_files: true });
+  assert.ok(wrongName.isError);
+  assert.match(wrongName.text, /Nothing was deleted: project \d+ is called "Throwaway app", not "throwaway app"\. .*exact name/);
+  assert.equal((await tool('get_project', { project: made.id })).name, 'Throwaway app');
+
+  const slow = await tool('send_message', { project: made.id, message: '[fake:slow] take your time', wait_seconds: 0 });
+  assert.equal(slow.status, 'working');
+  const working = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway app', delete_files: true });
+  assert.deepEqual([working.deleted, working.reason], [false, 'Its agent is working.']);
+  assert.match(working.next, /wait_for_reply .*stop/);
+  assert.equal((await tool('send_message', { project: made.id, message: '[fake:echo] after the stop', wait_seconds: 0 })).status, 'queued');
+  await tool('stop', { project: made.id });
+  assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
+  const queued = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway app', delete_files: true });
+  assert.deepEqual([queued.deleted, queued.reason], [false, 'Messages wait in its queue.']);
+  assert.match(queued.next, /queue .*"list"/);
+  const setupTab = await call(desktop, 'DELETE', `/api/projects/${made.id}`, LOCAL);
+  assert.equal(setupTab.status, 409, 'the Setup tab follows the same rules');
+  assert.match(setupTab.json.error, /queue/);
+  await tool('queue', { project: made.id, action: 'clear' });
+
+  // The agent's files, and a link inside the folder to a folder elsewhere: the link goes, not what it points to.
+  fs.writeFileSync(path.join(made.folder, 'index.html'), '<h1>Bye</h1>');
+  const elsewhere = path.join(desktop.dir, 'elsewhere');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 'keep.txt'), 'not part of the project');
+  fs.symlinkSync(elsewhere, path.join(made.folder, 'linked'), 'junction');
+  const restorePoints = path.join(desktop.dir, 'data', 'backups', `project-${made.id}`);
+  assert.ok(fs.existsSync(restorePoints), 'its session made a restore point');
+
+  const deleted = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway app', delete_files: true });
+  assert.deepEqual(deleted, { deleted: true, id: made.id, name: 'Throwaway app', files: 'deleted' });
+  assert.ok(!fs.existsSync(made.folder));
+  assert.ok(fs.existsSync(path.join(elsewhere, 'keep.txt')), 'a link is never followed');
+  assert.ok(!fs.existsSync(restorePoints), 'the restore points, copies of the folder, went with it');
+  assert.deepEqual(fs.readdirSync(path.join(desktop.dir, 'projects')).filter((f) => f.startsWith('.deleted-')), [], 'nothing is left behind');
+  assert.equal((await tool('wait_for_reply', { ticket: slow.ticket })).status, 'gone', "a ticket of a deleted project says so");
+  const lookup = await callTool('get_project', { project: made.id });
+  assert.ok(lookup.isError);
+  assert.match(lookup.text, /There is no project/);
+});
+
+test('delete_project never deletes a folder that was chosen for the project, nor what a link leads to', async () => {
+  // Folders given when the project was made: outside the app's projects folder (with files in it), and inside it.
+  const own = path.join(desktop.dir, 'my own work', 'Site');
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, 'index.html'), '<h1>Mine</h1>');
+  const chosen = await tool('create_project', { name: 'Throwaway chosen', agent: 'kimi', brief: 'A project in a folder that was chosen for it.', folder: own });
+  assert.match(chosen.note, /already held 1 item: the agent works with what is there/, 'it does not start in existing files unnoticed');
+  const inside = await tool('create_project', {
+    name: 'Throwaway inside', agent: 'kimi', brief: 'A chosen folder inside the projects folder.', folder: path.join(desktop.dir, 'projects', 'Chosen inside'),
+  });
+  assert.equal(inside.note, undefined, 'a new folder: nothing to say');
+  // A folder the app made, changed afterwards in the Setup tab to another folder in the projects folder.
+  const changed = await tool('create_project', { name: 'Throwaway changed', agent: 'kimi', brief: 'Its folder is changed in Setup afterwards.' });
+  const changedTo = path.join(desktop.dir, 'projects', 'Changed in Setup');
+  assert.equal((await call(desktop, 'PUT', `/api/projects/${changed.id}`, { ...LOCAL, body: { folder: changedTo } })).status, 200);
+
+  for (const [p, folder] of [[chosen, own], [inside, inside.folder], [changed, changedTo]]) {
+    const r = await tool('delete_project', { project: p.id, confirm_name: p.name, delete_files: true });
+    assert.equal(r.deleted, true);
+    assert.equal(r.files, `kept at ${folder}`);
+    assert.match(r.note, /never deleted/);
+    assert.ok(fs.existsSync(folder), `${folder} is still there`);
+  }
+  assert.ok(fs.existsSync(path.join(own, 'index.html')));
+
+  // A folder the app chose that turns out to be a link to a folder elsewhere.
+  const target = path.join(desktop.dir, 'link target');
+  fs.mkdirSync(target, { recursive: true });
+  fs.symlinkSync(target, path.join(desktop.dir, 'projects', 'Throwaway linked'), 'junction');
+  const linked = await tool('create_project', { name: 'Throwaway linked', agent: 'kimi', brief: 'Its folder is a link to a folder elsewhere.' });
+  assert.equal(linked.folder, path.join(desktop.dir, 'projects', 'Throwaway linked'));
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'elsewhere');
+  const r = await tool('delete_project', { project: linked.id, confirm_name: 'Throwaway linked', delete_files: true });
+  assert.equal(r.files, `kept at ${linked.folder}`);
+  assert.match(r.note, /link to another place/);
+  assert.ok(fs.existsSync(path.join(target, 'keep.txt')));
+  assert.ok(!(await tool('list_projects')).some((p) => p.name.startsWith('Throwaway')));
+});
+
+test('delete_project with its files: a folder in use is left whole, and nothing is deleted', { skip: process.platform !== 'win32' && 'only Windows keeps a folder in use from being moved' }, async () => {
+  const made = await tool('create_project', { name: 'Throwaway busy', agent: 'kimi', brief: 'A program has a file of its folder open.' });
+  const file = path.join(made.folder, 'index.html');
+  fs.writeFileSync(file, '<h1>Busy</h1>');
+  // A program that keeps the file open, as most Windows programs do (without letting others delete it).
+  const script = `$f = [System.IO.File]::Open('${file.replace(/'/g, "''")}', 'Open', 'Read', 'Read'); Write-Output ready; Start-Sleep 60`;
+  const busy = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await new Promise((resolve) => busy.stdout.once('data', resolve));
+    const r = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway busy', delete_files: true });
+    assert.deepEqual([r.deleted, r.reason], [false, 'Its folder is in use by a window or program, so nothing was deleted.']);
+    assert.match(r.next, /delete_files false/);
+    assert.ok(fs.existsSync(file));
+    assert.equal((await tool('get_project', { project: made.id })).name, 'Throwaway busy', 'the project is still there');
+  } finally {
+    const exited = new Promise((resolve) => busy.once('exit', resolve));
+    busy.kill();
+    await exited;
+  }
+  // Windows lets go of the file a moment after the program has ended.
+  let again;
+  for (let i = 0; i < 20 && !again?.deleted; i++) {
+    if (i) await new Promise((resolve) => setTimeout(resolve, 250));
+    again = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway busy', delete_files: true });
+  }
+  assert.equal(again.files, 'deleted', JSON.stringify(again));
+  assert.ok(!fs.existsSync(made.folder));
+});
+
 test('mistakes get plain answers, and only programs on this computer reach the tools', async () => {
   const missing = await callTool('send_message', { project: 'no such project', message: 'hi' });
   assert.ok(missing.isError);
@@ -461,6 +579,47 @@ test('the web version: only an access token opens /api/mcp, and it opens nothing
   assert.equal((await call(web, 'DELETE', `/api/access-tokens/${made.json.id}`, { cookie })).status, 200);
   assert.equal((await rpc(auth)).status, 401, 'a removed token stops working');
   assert.equal((await call(web, 'GET', '/.well-known/oauth-protected-resource')).status, 404, 'no OAuth here: a plain "not found"');
+});
+
+test('the web version: a deleted project leaves its files unless asked, and a new project of the same name gets a fresh folder', async () => {
+  const cookie = await signIn('198.51.100.22');
+  const token = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Deleting' } })).json.token;
+  const remote = new Client({ name: 'test-web', version: '1.0.0' });
+  const url = new URL(`http://127.0.0.1:${web.port}/api/mcp`);
+  await remote.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+  const use = async (name, args) => {
+    const r = await remote.callTool({ name, arguments: args });
+    assert.ok(!r.isError, `${name} failed: ${r.content?.[0]?.text}`);
+    return JSON.parse(r.content[0].text);
+  };
+  const projectsDir = path.join(web.dir, 'projects');
+  try {
+    const first = await use('create_project', { name: 'Leftovers', agent: 'kimi', brief: 'A project whose files are kept when it is deleted.' });
+    assert.equal(first.folder, path.join(projectsDir, 'Leftovers'));
+    fs.writeFileSync(path.join(first.folder, 'index.html'), '<h1>Old</h1>');
+    const kept = await use('delete_project', { project: 'Leftovers', confirm_name: 'Leftovers' });
+    assert.deepEqual(kept, { deleted: true, id: first.id, name: 'Leftovers', files: `kept at ${first.folder}` });
+    assert.ok(fs.existsSync(path.join(first.folder, 'index.html')), 'without delete_files the files stay');
+
+    const second = await use('create_project', { name: 'Leftovers', agent: 'kimi', brief: 'A new project with the name of the deleted one.' });
+    assert.equal(second.folder, path.join(projectsDir, 'Leftovers 2'), "it does not start in the deleted project's files");
+    assert.deepEqual(fs.readdirSync(second.folder), []);
+    assert.equal(second.note, undefined);
+    fs.writeFileSync(path.join(projectsDir, 'Notes'), 'a file, not a folder');
+    const notes = await use('create_project', { name: 'Notes', agent: 'kimi', brief: 'A name that a file in the projects folder already has.' });
+    assert.equal(notes.folder, path.join(projectsDir, 'Notes 2'));
+
+    fs.writeFileSync(path.join(second.folder, 'index.html'), '<h1>New</h1>');
+    const gone = await use('delete_project', { project: second.id, confirm_name: 'Leftovers', delete_files: true });
+    assert.equal(gone.files, 'deleted', 'in the web version the app made every folder itself');
+    assert.ok(!fs.existsSync(second.folder));
+    assert.ok(fs.existsSync(path.join(first.folder, 'index.html')), "the old project's files are not touched");
+    assert.equal((await use('delete_project', { project: notes.id, confirm_name: 'Notes', delete_files: true })).files, 'deleted');
+    assert.ok(fs.existsSync(path.join(projectsDir, 'Notes')), 'nor is the file');
+    assert.deepEqual(await use('list_projects', {}), []);
+  } finally {
+    await remote.close().catch(() => {});
+  }
 });
 
 test('the web version: wrong tokens are held back without locking out the password; a new password removes all tokens', async () => {

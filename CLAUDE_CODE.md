@@ -137,6 +137,7 @@ id.
 | `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
 | `set_limits` | Changes the steps and minutes per session (0: no limit; `"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (0 to 500), `minutes` (0 to 1440)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
+| `delete_project` | Deletes a project: its schedule, sessions, memory and queue. The folder stays unless `delete_files`; even then only a folder the app made itself is deleted (the web version, or `create_project` without `folder`), never one chosen for the project. Answers `files`: `"deleted"` or `"kept at <folder>"`. While its agent works or messages wait in its queue, nothing is deleted: `deleted: false`, with `reason` and `next` | `project`, `confirm_name` (its exact name), [`delete_files` (default false)] |
 
 **Schedules:**
 - `{ "type": "interval", "minutes": 60 }`: 15, 30, 60, 120, 180, 240, 360, 480 or 720 minutes;
@@ -242,11 +243,13 @@ The agents cannot see your context, so make every message self-contained:
 ## 6. Rules
 
 - **Only work on projects the user named or that you created.** The others belong to Berk's family and friends: do not
-  message, stop, undo or change them.
+  message, stop, undo, change or delete them.
 - **Ask the user first** before:
   - `undo`, which loses changes;
   - `queue` `clear` or `remove` on messages you did not send;
-  - turning a schedule on: the agent then works, and spends, without anyone watching.
+  - turning a schedule on: the agent then works, and spends, without anyone watching;
+  - `delete_project`, unless the user asked for it: the conversations and memory cannot be brought back, nor the files
+    with `delete_files`.
 - **Mind the cost.** Claude sessions cost real money:
   - check `status` before large batches;
   - do not start Claude sessions in a loop;
