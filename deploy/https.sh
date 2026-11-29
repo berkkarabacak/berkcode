@@ -73,6 +73,9 @@ install -d -m 755 "$(dirname "$CADDYFILE")"
     echo "	http_port $CHECK_PORT"
     echo "	https_port $HTTPS_PORT"
   fi
+  # Browsers send no name when they open an IP address, and a server behind NAT does not see its public address: then
+  # the certificate is chosen by this name.
+  if [ -n "$IP" ]; then echo "	default_sni $HOST"; fi
   echo "}"
   echo
   echo "https://$SITE {"
