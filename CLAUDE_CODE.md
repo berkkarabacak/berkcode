@@ -153,13 +153,13 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 
 | `status` | Meaning | What to do |
 |---|---|---|
-| `done` | The agent replied. `reply` holds its words; `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
+| `done` | The agent replied. `reply` holds its final message: what it said after its last step (a progress note after it does not count). When it said more while it worked, `earlier_messages` counts those messages and `get_conversation` shows them. `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
 | `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
 | `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
 | `held` | The queued message was held after a stop, a failure or a restart of the app. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
 | `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
-| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply`, `session`. | Continue. |
+| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. | Continue. |
 | `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
 
 A finished reply, from a real session:
@@ -220,7 +220,7 @@ The agents cannot see your context, so make every message self-contained:
 
 ### Checking the work
 - **Files:** `files` with `list`, then `read` the files that matter.
-- **Details:** `get_conversation` with `last_sessions: 1` to `3`.
+- **Details:** `get_conversation` with `last_sessions: 1` to `3`: everything the agent said, also while it worked.
 - **The agent's own notes:** `memory` read of `/memories/progress.md` and `/memories/plan.md`.
 - **Let the agents make changes.** On the same computer you could edit the project folder yourself, but that can clash
   with a working agent and costs your own tokens.

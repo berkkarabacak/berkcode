@@ -3,8 +3,9 @@
 // Behaviour switches come from markers in the prompt: [fake:no-progress], [fake:slow], [fake:loop] (the same step 100
 // times), [fake:many] (100 different steps), [fake:hang] (a command that never ends, until cancelled), [fake:hang-hard]
 // (ignores the cancel too), [fake:answer], [fake:continues], [fake:fail] (an error after the first step), [fake:wait]
-// (1.5 s before working) or [fake:wait=<ms>], and [fake:echo] <text> (only a reply "Echo <n>: <text>", n counting the
-// echoes of this process).
+// (1.5 s before working) or [fake:wait=<ms>], [fake:echo] <text> (only a reply "Echo <n>: <text>", n counting the
+// echoes of this process), and [fake:chatty] (like the real Kimi: a few words before each step, then the answer, then
+// the progress note).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -90,6 +91,19 @@ async function prompt(params) {
   if (echo) {
     // Replies that tell messages apart, even messages with the same text.
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Echo ${++echoes}: ${echo[1].trim()}` } });
+    return { stopReason: 'end_turn' };
+  }
+  if (/\[fake:chatty\]/.test(text)) {
+    const say = (words) => update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: words } });
+    say("I'll build a small number game, then test it.");
+    await tool(sid, 'Write game.html', 'edit', { path: 'game.html' }, async () => {
+      fs.writeFileSync(path.join(session.cwd, 'game.html'), '<h1>Sum Orbit</h1>\n');
+      return 'File written.';
+    });
+    say("The game is built. I'm checking the page.");
+    await tool(sid, 'Shell', 'execute', { command: 'node --check game.js' }, async () => 'ok');
+    say('## Sum Orbit\n\nPick the moons that add up to the target.\n\n**Files made**\n- game.html');
+    await writeProgress(session, sid, session.cwd, 'Sum Orbit built');
     return { stopReason: 'end_turn' };
   }
   update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking memory first. ' } });

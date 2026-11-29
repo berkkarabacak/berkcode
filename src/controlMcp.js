@@ -22,6 +22,7 @@ import {
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parsePlan } from './memory.js';
 import { listFiles } from './restorePoints.js';
+import { finalMessage } from './replies.js';
 import { repeatLimit } from './stuck.js';
 import { listModels } from './anthropicApi.js';
 import { kimiStatus } from './agents/kimiInfo.js';
@@ -49,7 +50,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - send_message gives a project's agent a task, an answer or a follow-up, and waits for its reply. If the agent is not done within the wait, you get a ticket: call wait_for_reply with it until the status is no longer "working" or "queued".
 - A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
 - Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
-- Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
+- Check the work: files (list and read the project's files), get_conversation (everything the agent said; a reply holds only its final message), and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
@@ -164,13 +165,23 @@ function turnAfter(logs, seq) {
   return { turn: after, answered: false, more: false };
 }
 
+/** The reply is only the agent's final message (src/replies.js); `earlier` counts what it said before it. */
 function describeTurn(turn) {
+  const { text, earlier } = finalMessage(turn);
   return {
-    reply: turn.filter((l) => l.type === 'assistant').map((l) => l.content).join('\n\n').trim(),
+    reply: text,
+    earlier,
     toolCalls: turn.filter((l) => l.type === 'tool' || l.type === 'memory').length,
     notes: turn.filter((l) => l.type === 'warning' || l.type === 'error').map((l) => clip(l.content, 1000)),
   };
 }
+
+/** A session on the standing task has no message: its first turn starts at the beginning of its log. */
+const firstTurn = (logs) => turnAfter(logs, 0).turn;
+
+/** Tells the client that `field` holds only the agent's final message, when the agent said more before it. */
+const earlierMessages = (field, earlier) =>
+  earlier ? { earlier_messages: earlier, note: `${field} is only the agent's final message. get_conversation shows the whole turn, with what it said while it worked.` } : {};
 
 // ---------- Waiting ----------
 
@@ -205,12 +216,13 @@ function checkTicket(t, helpers) {
     const run = at?.seq != null ? getRun.get(at.runId) : null;
     if (run) {
       const { turn, answered, more } = turnAfter(runLogs.all(run.id), at.seq);
-      const { reply, toolCalls, notes } = describeTurn(turn);
+      const { reply, earlier, toolCalls, notes } = describeTurn(turn);
       if (answered || run.status !== 'running') {
         const data = drop({
           ...base,
           status: answered ? 'done' : outcome(run.status),
           reply: reply || (answered ? '(the agent gave no text reply)' : undefined),
+          ...earlierMessages('reply', earlier),
           tool_calls: toolCalls || undefined,
           notes,
           session: sessionFacts(run, helpers),
@@ -244,9 +256,13 @@ function checkTicket(t, helpers) {
   if (t.kind === 'run') {
     const run = getRun.get(t.runId);
     if (!run) return final({ status: 'unknown', note: 'The session was not found.' });
-    const replies = runLogs.all(run.id).filter((l) => l.type === 'assistant');
-    if (run.status === 'running') return waiting({ status: 'working', latest_message: clip(replies.at(-1)?.content, 2000), session: { id: run.id, status: 'running' } });
-    return final({ status: outcome(run.status), reply: run.summary || replies.at(-1)?.content || '(no text reply)', session: sessionFacts(run, helpers) });
+    const logs = runLogs.all(run.id);
+    if (run.status === 'running') {
+      return waiting({ status: 'working', latest_message: clip(logs.filter((l) => l.type === 'assistant').at(-1)?.content, 2000), session: { id: run.id, status: 'running' } });
+    }
+    // An agent's summary is only its very last text (Kimi's maybe just the last piece of it): the log comes first.
+    const { reply, earlier } = describeTurn(firstTurn(logs));
+    return final({ status: outcome(run.status), reply: reply || run.summary || '(no text reply)', ...earlierMessages('reply', earlier), session: sessionFacts(run, helpers) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
@@ -262,11 +278,12 @@ function checkTicket(t, helpers) {
   if (!last) return final({ status: 'idle', note: 'The agent has not worked on this project yet.' });
   const logs = runLogs.all(last.id);
   const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
-  const reply = lastMessage ? describeTurn(turnAfter(logs, lastMessage.seq).turn).reply : '';
+  const { reply, earlier } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
   return final({
     status: 'idle',
     last_message: clip(lastMessage?.content, 2000),
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
+    ...earlierMessages('last_reply', earlier),
     session: sessionFacts(last, helpers),
     held_messages: queue.filter((m) => m.held_reason).length || undefined,
   });
@@ -565,7 +582,7 @@ function buildServer(helpers) {
 
   tool(
     'get_conversation',
-    "The messages of a project's conversation (by default the current one), session by session: what was asked, what the agent answered, and each session's outcome, cost and changed files.",
+    "The messages of a project's conversation (by default the current one), session by session: what was asked, everything the agent said (also while it worked), and each session's outcome, cost and changed files.",
     {
       project: projectRef,
       conversation_id: z.number().int().optional(),
