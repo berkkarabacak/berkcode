@@ -3,8 +3,9 @@
 // Claude API key, or its Kimi and ChatGPT subscriptions), not by the agent that calls the tools.
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
-// while its answer streams (keep-alives, and progress notifications for clients that ask for them), so the client does
-// not give up on it. When the agent is not done in time, the call returns a ticket that wait_for_reply takes up again.
+// while its answer streams, so the client does not give up on it: a keep-alive comment every 15 seconds (an SSE line
+// ": keepalive" that SSE readers skip), and progress notifications for clients that ask for them. When the agent is not
+// done in time, the call returns a ticket that wait_for_reply takes up again.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +23,7 @@ import {
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parsePlan } from './memory.js';
 import { listFiles } from './restorePoints.js';
+import { finalMessage } from './replies.js';
 import { repeatLimit } from './stuck.js';
 import { listModels } from './anthropicApi.js';
 import { kimiStatus } from './agents/kimiInfo.js';
@@ -31,10 +33,15 @@ import { SERVER_MODE } from './serverMode.js';
 
 // Claude Code gives up on a call after 5 minutes without a progress notification (keep-alives do not count), and
 // Claude's desktop and web apps after 240 seconds. Progress is only possible when the client asks for it, so longer
-// waits are only for those clients.
+// waits are only for those clients. RUNNER_MCP_SILENT_MAX_WAIT (seconds) is for tests.
 export const DEFAULT_WAIT = 200;
 export const MAX_WAIT = 600;
-const SILENT_MAX_WAIT = 280;
+const SILENT_MAX_WAIT = Number(process.env.RUNNER_MCP_SILENT_MAX_WAIT) || 280;
+/**
+ * How often an open answer gets a keep-alive comment, so that nothing in between (a proxy, a router, fetch's 300
+ * seconds without a byte) takes a quiet wait for a dead one. RUNNER_MCP_KEEPALIVE_MS is for tests.
+ */
+const KEEP_ALIVE_MS = Number(process.env.RUNNER_MCP_KEEPALIVE_MS) || 15_000;
 /** After its reply an agent may still be busy for a moment (its progress note): wait this long for the session's end. */
 const SETTLE_MS = 30_000;
 const PROGRESS_MS = 10_000;
@@ -48,9 +55,10 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Start with list_projects. Use create_project for new work, with the goal described in its brief.
 - send_message gives a project's agent a task, an answer or a follow-up, and waits for its reply. If the agent is not done within the wait, you get a ticket: call wait_for_reply with it until the status is no longer "working" or "queued".
 - A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
-- Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
-- Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
+- Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived, and the agent keeps working. Check with wait_for_reply (with the ticket or the project) or get_conversation first.
+- Check the work: files (list and read the project's files), get_conversation (everything the agent said; a reply holds only its final message), and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
+- delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
@@ -72,7 +80,9 @@ const waitField = z
   .min(0)
   .max(MAX_WAIT)
   .optional()
-  .describe(`How long to wait for the reply, in seconds (default ${DEFAULT_WAIT}, at most ${MAX_WAIT}). The call returns as soon as the reply is there.`);
+  .describe(
+    `How long to wait for the reply, in seconds (default ${DEFAULT_WAIT}, at most ${MAX_WAIT}; at most ${SILENT_MAX_WAIT} for a client that asks for no progress notifications). The call returns as soon as the reply is there, or with a ticket for wait_for_reply when the time is up: the agent keeps working.`
+  );
 const scheduleField = z
   .union([
     z.object({ type: z.literal('interval'), minutes: z.number().int().describe('15, 30, 60, 120, 180, 240, 360, 480 or 720') }),
@@ -101,21 +111,53 @@ function nextAfter(row) {
   return /^(Step|Time) limit/.test(row.error ?? '') ? LIMIT_NEXT : undefined;
 }
 
-/** A project by its id, its name, or a unique part of its name. */
+/** Why delete_project did not delete a project (err.refusal from deleteProjectFromApp in server.js), and what to do. */
+const DELETE_REFUSALS = {
+  working: {
+    reason: 'Its agent is working.',
+    next: (p) => `Wait for it with wait_for_reply (project ${p.id}), or stop it with stop; then delete the project.`,
+  },
+  queued: {
+    reason: 'Messages wait in its queue.',
+    next: (p) =>
+      `See them with queue (project ${p.id}, action "list"). Send held ones with "send_held" and wait for the replies, or take them out with "remove" or "clear" (ask the user first for messages you did not send); then delete the project.`,
+  },
+  in_use: {
+    reason: 'Its folder is in use by a window or program, so nothing was deleted.',
+    next: () => 'Try again once nothing has the folder open, or delete the project with delete_files false: its files then stay.',
+  },
+};
+
+/**
+ * A project by its id, its name, or a unique part of its name. A number is never a part of a name: a project that was
+ * deleted, or got a new number in a restore, must not lead to another project whose name holds those digits.
+ */
 function resolveProject(ref) {
   const all = listProjects();
   const wanted = String(ref ?? '').trim();
   const names = (list) => list.map((x) => `${x.id} "${x.name}"`).join(', ');
-  let p = /^\d+$/.test(wanted) ? all.find((x) => x.id === Number(wanted)) : null;
+  const number = /^\d+$/.test(wanted);
+  let p = number ? all.find((x) => x.id === Number(wanted)) : null;
   if (!p && wanted) {
     const name = wanted.toLowerCase();
     let matches = all.filter((x) => x.name.toLowerCase() === name);
+    if (number && !matches.length) {
+      throw new Error(`There is no project ${wanted}: it was deleted, or it got a new number when a backup was restored. Projects: ${names(all) || 'none yet'}.`);
+    }
     if (!matches.length) matches = all.filter((x) => x.name.toLowerCase().includes(name));
     if (matches.length > 1) throw new Error(`Several projects match "${wanted}": ${names(matches)}. Use the id.`);
     [p] = matches;
   }
   if (!p) throw new Error(`There is no project "${wanted}". Projects: ${names(all) || 'none yet'}.`);
   return getProject(p.id);
+}
+
+function itemsIn(folder) {
+  try {
+    return fs.readdirSync(folder).length;
+  } catch {
+    return 0;
+  }
 }
 
 function filesChanged(changed) {
@@ -164,13 +206,23 @@ function turnAfter(logs, seq) {
   return { turn: after, answered: false, more: false };
 }
 
+/** The reply is only the agent's final message (src/replies.js); `earlier` counts what it said before it. */
 function describeTurn(turn) {
+  const { text, earlier } = finalMessage(turn);
   return {
-    reply: turn.filter((l) => l.type === 'assistant').map((l) => l.content).join('\n\n').trim(),
+    reply: text,
+    earlier,
     toolCalls: turn.filter((l) => l.type === 'tool' || l.type === 'memory').length,
     notes: turn.filter((l) => l.type === 'warning' || l.type === 'error').map((l) => clip(l.content, 1000)),
   };
 }
+
+/** A session on the standing task has no message: its first turn starts at the beginning of its log. */
+const firstTurn = (logs) => turnAfter(logs, 0).turn;
+
+/** Tells the client that `field` holds only the agent's final message, when the agent said more before it. */
+const earlierMessages = (field, earlier) =>
+  earlier ? { earlier_messages: earlier, note: `${field} is only the agent's final message. get_conversation shows the whole turn, with what it said while it worked.` } : {};
 
 // ---------- Waiting ----------
 
@@ -205,12 +257,13 @@ function checkTicket(t, helpers) {
     const run = at?.seq != null ? getRun.get(at.runId) : null;
     if (run) {
       const { turn, answered, more } = turnAfter(runLogs.all(run.id), at.seq);
-      const { reply, toolCalls, notes } = describeTurn(turn);
+      const { reply, earlier, toolCalls, notes } = describeTurn(turn);
       if (answered || run.status !== 'running') {
         const data = drop({
           ...base,
           status: answered ? 'done' : outcome(run.status),
           reply: reply || (answered ? '(the agent gave no text reply)' : undefined),
+          ...earlierMessages('reply', earlier),
           tool_calls: toolCalls || undefined,
           notes,
           session: sessionFacts(run, helpers),
@@ -244,9 +297,13 @@ function checkTicket(t, helpers) {
   if (t.kind === 'run') {
     const run = getRun.get(t.runId);
     if (!run) return final({ status: 'unknown', note: 'The session was not found.' });
-    const replies = runLogs.all(run.id).filter((l) => l.type === 'assistant');
-    if (run.status === 'running') return waiting({ status: 'working', latest_message: clip(replies.at(-1)?.content, 2000), session: { id: run.id, status: 'running' } });
-    return final({ status: outcome(run.status), reply: run.summary || replies.at(-1)?.content || '(no text reply)', session: sessionFacts(run, helpers) });
+    const logs = runLogs.all(run.id);
+    if (run.status === 'running') {
+      return waiting({ status: 'working', latest_message: clip(logs.filter((l) => l.type === 'assistant').at(-1)?.content, 2000), session: { id: run.id, status: 'running' } });
+    }
+    // An agent's summary is only its very last text (Kimi's maybe just the last piece of it): the log comes first.
+    const { reply, earlier } = describeTurn(firstTurn(logs));
+    return final({ status: outcome(run.status), reply: reply || run.summary || '(no text reply)', ...earlierMessages('reply', earlier), session: sessionFacts(run, helpers) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
@@ -262,11 +319,12 @@ function checkTicket(t, helpers) {
   if (!last) return final({ status: 'idle', note: 'The agent has not worked on this project yet.' });
   const logs = runLogs.all(last.id);
   const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
-  const reply = lastMessage ? describeTurn(turnAfter(logs, lastMessage.seq).turn).reply : '';
+  const { reply, earlier } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
   return final({
     status: 'idle',
     last_message: clip(lastMessage?.content, 2000),
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
+    ...earlierMessages('last_reply', earlier),
     session: sessionFacts(last, helpers),
     held_messages: queue.filter((m) => m.held_reason).length || undefined,
   });
@@ -308,7 +366,14 @@ function progressText(data) {
 
 async function waitFor(t, seconds, extra, helpers) {
   const token = extra?._meta?.progressToken;
-  const deadline = Date.now() + Math.min(clampWait(seconds), token === undefined ? SILENT_MAX_WAIT : MAX_WAIT) * 1000;
+  const asked = clampWait(seconds);
+  const allowed = token === undefined ? Math.min(asked, SILENT_MAX_WAIT) : asked;
+  const deadline = Date.now() + allowed * 1000;
+  // A shorter wait than asked for is said in the answer, so the client does not take it for a failure.
+  const capped = (data) =>
+    allowed < asked
+      ? { ...data, wait_note: `Waited ${allowed} of the ${asked} seconds asked for: without progress notifications a call waits at most ${SILENT_MAX_WAIT} seconds. The agent keeps working.` }
+      : data;
   let progress = 0;
   let lastProgress = 0;
   let settleUntil = null;
@@ -320,7 +385,7 @@ async function waitFor(t, seconds, extra, helpers) {
       settleUntil ??= Math.min(deadline, at + SETTLE_MS);
       if (at >= settleUntil) return data;
     }
-    if (at >= deadline || extra?.signal?.aborted) return data;
+    if (at >= deadline || extra?.signal?.aborted) return state === 'waiting' ? capped(data) : data;
     if (token !== undefined && at - lastProgress >= 5000) {
       // Tells clients that watch for signs of life (Claude Code) that the call is still working.
       lastProgress = at;
@@ -470,16 +535,20 @@ function buildServer(helpers) {
         created = await helpers.updateProjectFromBody(getProject(created.id), drop({ turn_limit: steps, max_minutes: minutes }));
       }
       console.log(`Claude Code created the project "${created.name}" (${created.agent}).`);
-      return {
+      // A folder the app chose is always new or empty; a folder given here may hold files already (say, a deleted
+      // project's): say so, rather than let the agent start in them unnoticed.
+      const found = created.folder_by_app ? 0 : itemsIn(created.folder);
+      return drop({
         created: true,
         id: created.id,
         name: created.name,
         agent: created.agent,
         folder: created.folder,
+        note: found ? `This folder already held ${found} item${found === 1 ? '' : 's'}: the agent works with what is there.` : undefined,
         schedule: scheduleText(created),
         limits_per_session: limitsOf(created.agent, created.limits),
         next: `Give the agent its first task with send_message (project ${created.id}).`,
-      };
+      });
     }
   );
 
@@ -565,7 +634,7 @@ function buildServer(helpers) {
 
   tool(
     'get_conversation',
-    "The messages of a project's conversation (by default the current one), session by session: what was asked, what the agent answered, and each session's outcome, cost and changed files.",
+    "The messages of a project's conversation (by default the current one), session by session: what was asked, everything the agent said (also while it worked), and each session's outcome, cost and changed files.",
     {
       project: projectRef,
       conversation_id: z.number().int().optional(),
@@ -734,6 +803,33 @@ function buildServer(helpers) {
     { destructiveHint: true }
   );
 
+  tool(
+    'delete_project',
+    "Deletes a project from the app: its schedule, sessions, conversations, memory and queue. Only for a project you created or the user named, and ask the user first unless they asked for it. confirm_name must be the project's exact name. The folder stays unless delete_files is true, and even then only a folder the app made itself is deleted, never one that was chosen for the project. Not while its agent works or messages wait in its queue.",
+    {
+      project: projectRef,
+      confirm_name: z.string().min(1).describe("The project's exact name, as list_projects shows it: a check that it is the project you mean"),
+      delete_files: z.boolean().optional().describe('Also delete the project folder, if the app made it itself (default false: the files stay)'),
+    },
+    async ({ project, confirm_name, delete_files }) => {
+      const p = resolveProject(project);
+      if (confirm_name !== p.name) {
+        throw new Error(`Nothing was deleted: project ${p.id} is called "${p.name}", not "${confirm_name}". Check that it is the project you mean; confirm_name must be its exact name.`);
+      }
+      let r;
+      try {
+        r = await helpers.deleteProjectFromApp(p, { deleteFiles: Boolean(delete_files) });
+      } catch (err) {
+        const refused = DELETE_REFUSALS[err.refusal];
+        if (!refused) throw err;
+        return { deleted: false, id: p.id, name: p.name, reason: refused.reason, next: refused.next(p) };
+      }
+      console.log(`Claude Code deleted the project "${p.name}"; its files: ${r.files}.`);
+      return drop(r);
+    },
+    { destructiveHint: true }
+  );
+
   return server;
 }
 
@@ -741,8 +837,10 @@ function buildServer(helpers) {
 export function mountControlMcp(app, helpers) {
   app.post(MCP_PATH, async (req, res) => {
     const server = buildServer(helpers);
-    // Streamed answers (not one JSON body at the end), so long waits do not run into the client's timeouts.
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: false });
+    // Streamed answers (not one JSON body at the end), so long waits do not run into the client's timeouts. The SDK
+    // writes the keep-alive comment on the open answer, only between whole messages; it is set here and checked by the
+    // tests, so an update of the SDK cannot drop it unnoticed.
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: false, keepAliveMs: KEEP_ALIVE_MS });
     // A proxy in front (nginx on the server) must pass the stream on at once.
     res.setHeader('X-Accel-Buffering', 'no');
     res.on('close', () => {

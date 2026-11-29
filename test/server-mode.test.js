@@ -8,6 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
@@ -195,6 +196,20 @@ test('signed in: the app works; folders are chosen by the app; the website previ
   assert.equal(zip.buffer.subarray(0, 2).toString(), 'PK');
 });
 
+test('the web version: a long project name still gets a folder; a name that is too long gets a plain answer', async () => {
+  const cookie = await signIn();
+  const long = await call(web, 'POST', '/api/projects', { cookie, body: { name: 'ğ'.repeat(200), agent: 'kimi', brief: 'A project with a very long name.' } });
+  assert.equal(long.status, 200, long.text);
+  assert.equal(path.basename(long.json.folder), 'ğ'.repeat(60));
+  assert.ok(fs.existsSync(long.json.folder));
+  const tooLong = await call(web, 'POST', '/api/projects', { cookie, body: { name: 'x'.repeat(201), agent: 'kimi' } });
+  assert.equal(tooLong.status, 400);
+  assert.match(tooLong.json.error, /at most 200 letters/);
+  const renamed = await call(web, 'PUT', `/api/projects/${long.json.id}`, { cookie, body: { name: 'y'.repeat(201) } });
+  assert.equal(renamed.status, 400);
+  assert.equal((await call(web, 'DELETE', `/api/projects/${long.json.id}`, { cookie, headers: { Origin: ORIGIN } })).status, 200);
+});
+
 test('features for one computer are switched off in the web version', async () => {
   const cookie = await signIn('203.0.113.5');
   for (const [url, body] of [['/api/open', { what: 'data' }], ['/api/pick-folder', {}], ['/api/shutdown', {}], ['/api/validate-folder', { folder: 'C:\\' }], ['/api/share-copy', {}]]) {
@@ -222,6 +237,50 @@ test('changing the password signs everybody else out; signing out ends the sessi
   assert.equal((await call(web, 'GET', '/api/projects', { cookie: mine })).status, 401);
   const again = await call(web, 'POST', '/api/login', { body: { password: 'family password 2026' }, headers: { 'X-Forwarded-For': '203.0.113.8' } });
   assert.equal(again.status, 200);
+});
+
+test("a web version's older database: its project folders were made by the app, so Claude Code may delete them", async () => {
+  // The database of a version from before the app noted which folders it made itself.
+  const dir = path.join(tmp, 'older');
+  const made = path.join(dir, 'projects', 'Old site');
+  const outside = path.join(dir, 'elsewhere', 'Old notes');
+  for (const folder of [made, outside]) {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'index.html'), '<h1>Old</h1>');
+  }
+  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+  const old = new DatabaseSync(path.join(dir, 'data', 'app.db'));
+  old.exec(`CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, folder TEXT NOT NULL,
+    task_prompt TEXT NOT NULL DEFAULT '', model TEXT, schedule TEXT NOT NULL DEFAULT '{"type":"daily","time":"09:00"}',
+    timezone TEXT NOT NULL DEFAULT 'Europe/Istanbul', enabled INTEGER NOT NULL DEFAULT 0, restore_mode TEXT NOT NULL DEFAULT 'zip',
+    session_id TEXT, runs_on_session INTEGER NOT NULL DEFAULT 0, fresh_every INTEGER NOT NULL DEFAULT 10,
+    fresh_pending INTEGER NOT NULL DEFAULT 0, turn_limit INTEGER, budget_usd REAL, max_minutes INTEGER,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0, paused_reason TEXT, created_at TEXT NOT NULL)`);
+  const add = old.prepare("INSERT INTO projects(name, folder, created_at) VALUES (?, ?, '2026-11-01T00:00:00.000Z')");
+  add.run('Old site', made);
+  add.run('Old notes', outside);
+  old.close();
+
+  const older = startServer('older', { RUNNER_SERVER: '1' });
+  await waitUp(older);
+  const password = fs.readFileSync(path.join(older.dir, 'data', 'initial-password.txt'), 'utf8').trim();
+  const cookie = cookieOf(await call(older, 'POST', '/api/login', { body: { password }, headers: { 'X-Forwarded-For': '203.0.113.9' } }));
+  const token = (await call(older, 'POST', '/api/access-tokens', { cookie, body: { name: 'Claude Code' } })).json.token;
+  const tool = async (name, args) => {
+    const r = await call(older, 'POST', '/api/mcp', {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json, text/event-stream' },
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    });
+    const line = r.text.split('\n').find((l) => l.startsWith('data: '));
+    return JSON.parse(JSON.parse(line.slice(6)).result.content[0].text);
+  };
+
+  const site = await tool('delete_project', { project: 'Old site', confirm_name: 'Old site', delete_files: true });
+  assert.equal(site.files, 'deleted', JSON.stringify(site));
+  assert.ok(!fs.existsSync(made));
+  const notes = await tool('delete_project', { project: 'Old notes', confirm_name: 'Old notes', delete_files: true });
+  assert.equal(notes.files, `kept at ${outside}`, 'a folder outside the projects folder is never deleted');
+  assert.ok(fs.existsSync(path.join(outside, 'index.html')));
 });
 
 test('without RUNNER_SERVER nothing changes: no sign-in, and only this computer may use the app', async () => {

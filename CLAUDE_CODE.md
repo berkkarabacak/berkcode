@@ -47,7 +47,8 @@ claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/
 `permissions.allow` in `~/.claude/settings.json`. Ask the user before doing that.
 
 **Timeouts.** You don't need to configure anything. A call that waits streams progress notifications, so Claude Code
-keeps it alive. Do not set a per-server `timeout` lower than the `wait_seconds` you use.
+keeps it alive, and a keep-alive every 15 seconds for everything in between. Do not set a per-server `timeout` lower
+than the `wait_seconds` you use.
 
 **Optional: load this guide in every session** by installing it as a skill (ask the user first):
 
@@ -118,7 +119,9 @@ are slower and use more of the subscription's limits.
 ## 4. The tools
 
 `project` is a project's id, or its name (a unique part of the name works too). When two projects share a name, use the
-id.
+id. A number is a project's id (or the exact name of a project called just that); it never matches part of a name, so
+a number that no project has any more gives "There is no project". After the app was moved to another computer (a
+backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
@@ -137,6 +140,7 @@ id.
 | `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
 | `set_limits` | Changes the steps and minutes per session (0: no limit; `"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (0 to 500), `minutes` (0 to 1440)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
+| `delete_project` | Deletes a project: its schedule, sessions, memory and queue. The folder stays unless `delete_files`; even then only a folder the app made itself is deleted (the web version, or `create_project` without `folder`), never one chosen for the project. Answers `files`: `"deleted"` or `"kept at <folder>"`. While its agent works or messages wait in its queue, nothing is deleted: `deleted: false`, with `reason` and `next` | `project`, `confirm_name` (its exact name), [`delete_files` (default false)] |
 
 **Schedules:**
 - `{ "type": "interval", "minutes": 60 }`: 15, 30, 60, 120, 180, 240, 360, 480 or 720 minutes;
@@ -153,13 +157,13 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 
 | `status` | Meaning | What to do |
 |---|---|---|
-| `done` | The agent replied. `reply` holds its words; `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
+| `done` | The agent replied. `reply` holds its final message: what it said after its last step (a progress note after it does not count). When it said more while it worked, `earlier_messages` counts those messages and `get_conversation` shows them. `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
 | `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
 | `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
 | `held` | The queued message was held after a stop, a failure or a restart of the app. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
 | `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
-| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply`, `session`. | Continue. |
+| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. | Continue. |
 | `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
 
 A finished reply, from a real session:
@@ -209,18 +213,20 @@ The agents cannot see your context, so make every message self-contained:
 ### Waiting
 - `send_message` waits up to `wait_seconds` and returns as soon as the reply is there.
   - The default is 200; at most 600 (Claude Code supports that, because it receives progress).
+  - A client that asks for no progress notifications (a script, for example) waits at most 280 seconds per call. When
+    that cuts a longer wait short, the answer says so in `wait_note`, with the ticket as usual.
   - Plain answers usually take 10 to 60 seconds; coding tasks take 1 to 15 minutes.
 - When you get a ticket, call `wait_for_reply` with it, for example with `"wait_seconds": 600`, until the status is
   final.
-- **Never send a message again because a call failed or timed out:** it may have arrived. Check with `wait_for_reply`
-  and the `project`, or with `get_conversation`. Tickets are lost when the app restarts; the `project` form always
-  works.
+- **Never send a message again because a call failed, timed out or was cut off** (for example "terminated"): it may
+  have arrived, and the agent keeps working. Check with `wait_for_reply` and the same ticket or the `project`, or with
+  `get_conversation`. Tickets are lost when the app restarts; the `project` form always works.
 - To run things in parallel, give independent work to separate projects (each has its own folder) and wait for each
   one.
 
 ### Checking the work
 - **Files:** `files` with `list`, then `read` the files that matter.
-- **Details:** `get_conversation` with `last_sessions: 1` to `3`.
+- **Details:** `get_conversation` with `last_sessions: 1` to `3`: everything the agent said, also while it worked.
 - **The agent's own notes:** `memory` read of `/memories/progress.md` and `/memories/plan.md`.
 - **Let the agents make changes.** On the same computer you could edit the project folder yourself, but that can clash
   with a working agent and costs your own tokens.
@@ -242,11 +248,13 @@ The agents cannot see your context, so make every message self-contained:
 ## 6. Rules
 
 - **Only work on projects the user named or that you created.** The others belong to Berk's family and friends: do not
-  message, stop, undo or change them.
+  message, stop, undo, change or delete them.
 - **Ask the user first** before:
   - `undo`, which loses changes;
   - `queue` `clear` or `remove` on messages you did not send;
-  - turning a schedule on: the agent then works, and spends, without anyone watching.
+  - turning a schedule on: the agent then works, and spends, without anyone watching;
+  - `delete_project`, unless the user asked for it: the conversations and memory cannot be brought back, nor the files
+    with `delete_files`.
 - **Mind the cost.** Claude sessions cost real money:
   - check `status` before large batches;
   - do not start Claude sessions in a loop;
@@ -272,6 +280,7 @@ The agents cannot see your context, so make every message self-contained:
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | The app restarted: `wait_for_reply` with the `project`. |
+| A call that waited ends with an error such as "terminated" | The connection was cut, not the agent's work: `wait_for_reply` with the same ticket. Never send the message again. |
 | "The agent of … is already working" (from `run_now`) | `wait_for_reply` with the `project`, or `stop` it first, if the user agrees. |
 
 ## 8. Example session

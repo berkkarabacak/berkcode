@@ -16,7 +16,8 @@ export const IGNORED_DIRS = new Set([
   '.gradle', '.tox', '.mypy_cache', '.pytest_cache', 'bower_components', '.parcel-cache', '.svelte-kit',
 ]);
 
-const STORED_EXTENSIONS = /\.(zip|png|jpe?g|gif|webp|avif|mp4|mov|mp3|ogg|gz|tgz|7z|rar|woff2?|pdf)$/i;
+/** Files that are already compressed: stored in a ZIP as they are. */
+export const STORED_EXTENSIONS = /\.(zip|png|jpe?g|gif|webp|avif|mp4|mov|mp3|ogg|gz|tgz|7z|rar|woff2?|pdf)$/i;
 
 function walk(root, onFile) {
   const stack = [''];
@@ -161,6 +162,15 @@ function zipPathFor(ref) {
   if (ref?.type !== 'zip') return null;
   if (ref.name) return path.join(BACKUP_DIR, ...ref.name.split('/'));
   return ref.file ?? null;
+}
+
+/** Removes the zip restore points of a deleted project, whose folder was deleted too. Never throws. */
+export function removeRestorePoints(projectId) {
+  try {
+    fs.rmSync(path.join(BACKUP_DIR, `project-${Number(projectId)}`), { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    /* in use: they are only copies, and no project refers to them any more */
+  }
 }
 
 export function restorePointAvailable(ref) {

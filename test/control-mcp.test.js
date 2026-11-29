@@ -96,18 +96,28 @@ async function waitUp(server) {
 
 let desktop;
 let web;
+let waits;
 let client;
+let waitsClient;
+// The server for the long waits, made short: a keep-alive every 200 ms, and at most 6 seconds for a call without
+// progress notifications (the real ones: 15 seconds and 280 seconds).
+const KEEP_ALIVE_MS = 200;
+const SILENT_MAX_WAIT = 6;
 
 before(async () => {
   desktop = startServer('desktop');
   web = startServer('web', { RUNNER_SERVER: '1' });
-  await Promise.all([waitUp(desktop), waitUp(web)]);
+  waits = startServer('waits', { RUNNER_MCP_KEEPALIVE_MS: String(KEEP_ALIVE_MS), RUNNER_MCP_SILENT_MAX_WAIT: String(SILENT_MAX_WAIT) });
+  await Promise.all([waitUp(desktop), waitUp(web), waitUp(waits)]);
   client = new Client({ name: 'test-master', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${desktop.port}/api/mcp`)));
+  waitsClient = new Client({ name: 'test-waits', version: '1.0.0' });
+  await waitsClient.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${waits.port}/api/mcp`)));
 });
 
 after(async () => {
   await client?.close().catch(() => {});
+  await waitsClient?.close().catch(() => {});
   for (const child of children) {
     if (child.exitCode === null) {
       const exited = new Promise((r) => child.once('exit', r));
@@ -148,9 +158,11 @@ let firstConversation;
 test('Claude Code sees the tools and the instructions, and the state of the app', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'create_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now', 'send_message',
-    'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+    'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now',
+    'send_message', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
   ]);
+  assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
+  assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
   assert.match(client.getInstructions() ?? '', /paid by the app, not by your tokens/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
@@ -180,6 +192,8 @@ test('a project is made, and a message gets its reply in the same call', async (
   const r = await tool('send_message', { project: projectId, message: '[fake:echo] hello there' });
   assert.equal(r.status, 'done');
   assert.match(r.reply, /^Echo \d+: hello there$/);
+  assert.equal(r.earlier_messages, undefined, 'a plain answer is all reply');
+  assert.equal(r.note, undefined);
   assert.equal(r.session.status, 'done', 'the session had ended, so its facts are final');
   assert.equal(r.session.files_changed, 'none');
   assert.equal(r.project_id, projectId);
@@ -224,10 +238,94 @@ test('a long wait sends progress notifications to clients that ask for them', as
   assert.ok(progress >= 1, `progress notifications: ${progress}`);
 });
 
+/**
+ * A tool call the way a plain program makes it (one POST, the answer read as it streams, like fetch): every piece of
+ * the stream with the time it came, the SSE frames, and the JSON-RPC answer with its parsed text (`data`).
+ */
+function streamCall(server, name, args, meta) {
+  const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }));
+  const headers = { 'Content-Type': 'application/json', 'Content-Length': body.length, Accept: 'application/json, text/event-stream' };
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const req = http.request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/mcp', headers }, (res) => {
+      const pieces = [];
+      res.setEncoding('utf8');
+      res.on('data', (text) => pieces.push({ ms: Date.now() - started, text }));
+      res.on('error', reject);
+      res.on('end', () => {
+        const text = pieces.map((p) => p.text).join('');
+        const frames = text.split('\n\n').filter((f) => f.trim());
+        const messages = frames.filter((f) => !f.startsWith(':')).map((f) => JSON.parse(f.split('\n').find((l) => l.startsWith('data: ')).slice(6)));
+        const answer = messages.find((m) => m.id === 1);
+        let data = null;
+        try {
+          data = JSON.parse(answer.result.content[0].text);
+        } catch {
+          /* an error */
+        }
+        resolve({ status: res.statusCode, type: res.headers['content-type'], ms: Date.now() - started, pieces, frames, messages, answer, data });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+let waitsProject;
+
+test('a wait without progress notifications gets keep-alive comments on its stream, and still ends with a normal answer', async () => {
+  waitsProject = (await streamCall(waits, 'create_project', { name: 'Quiet waits', agent: 'kimi', brief: 'A project to check long waits without progress.' })).data.id;
+  assert.ok(waitsProject, 'the project was made');
+  const r = await streamCall(waits, 'send_message', { project: waitsProject, message: '[fake:wait=2000] [fake:echo] quiet', wait_seconds: 30 });
+  assert.equal(r.status, 200);
+  assert.match(r.type, /^text\/event-stream/);
+  const comments = r.frames.filter((f) => f.startsWith(':'));
+  assert.ok(comments.length >= 5, `keep-alive comments while the agent worked: ${comments.length}`);
+  for (const f of comments) assert.match(f, /^: ?keepalive$/, 'a keep-alive is a comment line on its own, never inside a message');
+  for (const f of r.frames.filter((x) => !x.startsWith(':'))) assert.match(f, /^event: message\ndata: \{.*\}$/, 'every message is whole');
+  const quiet = Math.max(...r.pieces.map((p, i) => p.ms - (i ? r.pieces[i - 1].ms : 0)));
+  assert.ok(quiet < KEEP_ALIVE_MS * 10, `the stream was never quiet for long: at most ${quiet} ms`);
+  assert.ok(r.frames.at(-1).startsWith('event: message'), 'the answer is the last thing on the stream');
+  assert.equal(r.data.status, 'done', JSON.stringify(r.answer));
+  assert.match(r.data.reply, /^Echo \d+: quiet$/);
+  assert.equal(r.data.wait_note, undefined, 'the reply came within the wait');
+
+  // The MCP SDK's own client (the one Claude Code uses) skips the comments too.
+  const sdk = await waitsClient.callTool({ name: 'send_message', arguments: { project: waitsProject, message: '[fake:wait=1500] [fake:echo] heard', wait_seconds: 30 } }, undefined, { timeout: 60_000 });
+  assert.match(JSON.parse(sdk.content[0].text).reply, /^Echo \d+: heard$/);
+});
+
+test('a wait without progress notifications that the server cuts short says so, and the ticket goes on', async () => {
+  const { tools } = await waitsClient.listTools();
+  const waitHelp = tools.find((t) => t.name === 'wait_for_reply').inputSchema.properties.wait_seconds.description;
+  assert.match(waitHelp, new RegExp(`at most ${SILENT_MAX_WAIT} for a client that asks for no progress notifications`));
+  assert.match(waitHelp, /the agent keeps working/);
+
+  const r = await streamCall(waits, 'send_message', { project: waitsProject, message: '[fake:slow] take your time', wait_seconds: 600 });
+  assert.equal(r.data.status, 'working', JSON.stringify(r.answer));
+  assert.ok(r.ms >= SILENT_MAX_WAIT * 1000 - 500 && r.ms < SILENT_MAX_WAIT * 1000 + 5000, `answered after ${r.ms} ms`);
+  assert.match(r.data.ticket, /^t_[0-9a-f]+$/);
+  assert.match(r.data.next, /Call wait_for_reply with ticket/);
+  assert.equal(
+    r.data.wait_note,
+    `Waited ${SILENT_MAX_WAIT} of the 600 seconds asked for: without progress notifications a call waits at most ${SILENT_MAX_WAIT} seconds. The agent keeps working.`
+  );
+  assert.ok(r.frames.filter((f) => f.startsWith(':')).length >= 10, 'keep-alive comments all along');
+
+  // A client that asks for progress waits as long as it asked, and gets no such note.
+  const followed = await streamCall(waits, 'wait_for_reply', { ticket: r.data.ticket, wait_seconds: 1 }, { progressToken: 'p1' });
+  assert.equal(followed.data.status, 'working');
+  assert.equal(followed.data.wait_note, undefined);
+  assert.ok(followed.messages.some((m) => m.method === 'notifications/progress'), 'it got progress notifications');
+  assert.equal((await streamCall(waits, 'stop', { project: waitsProject })).data.stopped, true);
+  assert.equal((await streamCall(waits, 'wait_for_reply', { ticket: r.data.ticket, wait_seconds: 30 })).data.status, 'stopped');
+});
+
 test("the agent's work can be checked (files, memory, conversation) and undone", async () => {
   const build = await tool('send_message', { project: projectId, message: 'Please build the home page' });
   assert.equal(build.status, 'done');
-  assert.match(build.reply, /wrote hello\.txt/);
+  assert.equal(build.reply, 'Done: wrote hello.txt and recorded progress.', 'only its final message, not "Checking memory first."');
+  assert.equal(build.earlier_messages, 1);
   assert.deepEqual(build.session.files_changed.added, ['hello.txt']);
   assert.ok(build.tool_calls >= 2);
 
@@ -287,7 +385,8 @@ test('schedules can be set, and a session on the standing task started', async (
 
   const run = await tool('run_now', { project: projectId, wait_seconds: 60 });
   assert.equal(run.status, 'done');
-  assert.match(run.reply, /wrote hello\.txt/);
+  assert.equal(run.reply, 'Done: wrote hello.txt and recorded progress.');
+  assert.equal(run.earlier_messages, 1);
   assert.equal(run.session.status, 'done');
 });
 
@@ -353,9 +452,169 @@ test('ChatGPT (codex) projects: made with a model and reasoning level, and their
   assert.equal(hello.session.cost_usd, undefined, 'no dollar cost: the subscription covers it');
   const built = await tool('send_message', { project: made.id, message: 'Please build the page' });
   assert.equal(built.status, 'done', JSON.stringify(built));
-  assert.match(built.reply, /wrote hello\.txt/);
+  assert.equal(built.reply, 'Done: wrote hello.txt and recorded progress.', 'its final message, after the to-do list and the progress note');
+  assert.equal(built.earlier_messages, 1);
   assert.deepEqual(built.session.files_changed.added, ['hello.txt']);
   assert.equal(built.session.conversation_id, hello.session.conversation_id, 'the same conversation continues');
+});
+
+test("a reply is only the agent's final message, and get_conversation keeps everything it said", async () => {
+  // Named so that it sorts after "Shop" in the list of projects that a later test expects. The marker in the brief
+  // reaches the stand-in in every prompt, also on the standing task.
+  const made = await tool('create_project', { name: 'Sum Orbit', agent: 'kimi', brief: 'A small number game on one page. [fake:chatty]' });
+  const answer = '## Sum Orbit\n\nPick the moons that add up to the target.\n\n**Files made**\n- game.html';
+  const built = await tool('send_message', { project: made.id, message: 'Build the game.' });
+  assert.equal(built.status, 'done', JSON.stringify(built));
+  assert.equal(built.reply, answer, 'not the words it said while it worked, and the progress note after the answer does not hide it');
+  assert.equal(built.earlier_messages, 2);
+  assert.match(built.note, /^reply is only the agent's final message\. get_conversation shows the whole turn/);
+  assert.equal(built.tool_calls, 3, 'two steps and the progress note');
+
+  const idle = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.last_reply, answer);
+  assert.equal(idle.earlier_messages, 2);
+  assert.match(idle.note, /^last_reply is only the agent's final message/);
+
+  const [session] = (await tool('get_conversation', { project: made.id })).sessions;
+  assert.deepEqual(
+    session.messages.filter((m) => m.from === 'agent').map((m) => m.text),
+    ["I'll build a small number game, then test it.", "The game is built. I'm checking the page.", answer],
+    'the whole record'
+  );
+
+  const run = await tool('run_now', { project: made.id, wait_seconds: 60 });
+  assert.equal(run.status, 'done', JSON.stringify(run));
+  assert.equal(run.reply, answer, 'a session on the standing task gets the same rule');
+  assert.equal(run.earlier_messages, 2);
+  const after = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
+  assert.equal(after.last_message, undefined, 'no message started that session');
+  assert.equal(after.last_reply, answer);
+});
+
+// The app's own pages on this computer, for the REST calls of its Setup tab.
+const LOCAL = { host: '127.0.0.1', headers: { Origin: 'http://127.0.0.1' } };
+
+// The projects of these tests are named so that they sort after "Shop", and all of them are deleted again.
+test('delete_project: only with the exact name, never while the agent works or messages wait; it deletes the folder the app made', async () => {
+  const made = await tool('create_project', { name: 'Throwaway app', agent: 'kimi', brief: 'A project that is deleted again at once.' });
+  const wrongName = await callTool('delete_project', { project: made.id, confirm_name: 'throwaway app', delete_files: true });
+  assert.ok(wrongName.isError);
+  assert.match(wrongName.text, /Nothing was deleted: project \d+ is called "Throwaway app", not "throwaway app"\. .*exact name/);
+  assert.equal((await tool('get_project', { project: made.id })).name, 'Throwaway app');
+
+  const slow = await tool('send_message', { project: made.id, message: '[fake:slow] take your time', wait_seconds: 0 });
+  assert.equal(slow.status, 'working');
+  const working = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway app', delete_files: true });
+  assert.deepEqual([working.deleted, working.reason], [false, 'Its agent is working.']);
+  assert.match(working.next, /wait_for_reply .*stop/);
+  assert.equal((await tool('send_message', { project: made.id, message: '[fake:echo] after the stop', wait_seconds: 0 })).status, 'queued');
+  await tool('stop', { project: made.id });
+  assert.equal((await tool('wait_for_reply', { ticket: slow.ticket, wait_seconds: 30 })).status, 'stopped');
+  const queued = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway app', delete_files: true });
+  assert.deepEqual([queued.deleted, queued.reason], [false, 'Messages wait in its queue.']);
+  assert.match(queued.next, /queue .*"list"/);
+  const setupTab = await call(desktop, 'DELETE', `/api/projects/${made.id}`, LOCAL);
+  assert.equal(setupTab.status, 409, 'the Setup tab follows the same rules');
+  assert.match(setupTab.json.error, /queue/);
+  await tool('queue', { project: made.id, action: 'clear' });
+
+  // The agent's files, and a link inside the folder to a folder elsewhere: the link goes, not what it points to.
+  fs.writeFileSync(path.join(made.folder, 'index.html'), '<h1>Bye</h1>');
+  const elsewhere = path.join(desktop.dir, 'elsewhere');
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, 'keep.txt'), 'not part of the project');
+  fs.symlinkSync(elsewhere, path.join(made.folder, 'linked'), 'junction');
+  const restorePoints = path.join(desktop.dir, 'data', 'backups', `project-${made.id}`);
+  assert.ok(fs.existsSync(restorePoints), 'its session made a restore point');
+
+  const deleted = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway app', delete_files: true });
+  assert.deepEqual(deleted, { deleted: true, id: made.id, name: 'Throwaway app', files: 'deleted' });
+  assert.ok(!fs.existsSync(made.folder));
+  assert.ok(fs.existsSync(path.join(elsewhere, 'keep.txt')), 'a link is never followed');
+  assert.ok(!fs.existsSync(restorePoints), 'the restore points, copies of the folder, went with it');
+  assert.deepEqual(fs.readdirSync(path.join(desktop.dir, 'projects')).filter((f) => f.startsWith('.deleted-')), [], 'nothing is left behind');
+  assert.equal((await tool('wait_for_reply', { ticket: slow.ticket })).status, 'gone', "a ticket of a deleted project says so");
+  const lookup = await callTool('get_project', { project: made.id });
+  assert.ok(lookup.isError);
+  assert.match(lookup.text, /There is no project/);
+  // A number is only ever an id: the number of a deleted project never leads to a project whose name holds its digits.
+  const lookalike = await tool('create_project', { name: `Order ${made.id}`, agent: 'kimi', brief: 'Its name holds the number of a deleted project.' });
+  for (const project of [made.id, String(made.id)]) {
+    const stale = await callTool('send_message', { project, message: '[fake:echo] for the deleted project', wait_seconds: 0 });
+    assert.ok(stale.isError, JSON.stringify(stale));
+    assert.match(stale.text, new RegExp(`There is no project ${made.id}: it was deleted, or it got a new number`));
+  }
+  assert.equal((await tool('get_project', { project: `Order ${made.id}` })).id, lookalike.id, 'its name still finds it');
+  assert.equal((await tool('delete_project', { project: lookalike.id, confirm_name: `Order ${made.id}`, delete_files: true })).deleted, true);
+});
+
+test('delete_project never deletes a folder that was chosen for the project, nor what a link leads to', async () => {
+  // Folders given when the project was made: outside the app's projects folder (with files in it), and inside it.
+  const own = path.join(desktop.dir, 'my own work', 'Site');
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, 'index.html'), '<h1>Mine</h1>');
+  const chosen = await tool('create_project', { name: 'Throwaway chosen', agent: 'kimi', brief: 'A project in a folder that was chosen for it.', folder: own });
+  assert.match(chosen.note, /already held 1 item: the agent works with what is there/, 'it does not start in existing files unnoticed');
+  const inside = await tool('create_project', {
+    name: 'Throwaway inside', agent: 'kimi', brief: 'A chosen folder inside the projects folder.', folder: path.join(desktop.dir, 'projects', 'Chosen inside'),
+  });
+  assert.equal(inside.note, undefined, 'a new folder: nothing to say');
+  // A folder the app made, changed afterwards in the Setup tab to another folder in the projects folder.
+  const changed = await tool('create_project', { name: 'Throwaway changed', agent: 'kimi', brief: 'Its folder is changed in Setup afterwards.' });
+  const changedTo = path.join(desktop.dir, 'projects', 'Changed in Setup');
+  assert.equal((await call(desktop, 'PUT', `/api/projects/${changed.id}`, { ...LOCAL, body: { folder: changedTo } })).status, 200);
+
+  for (const [p, folder] of [[chosen, own], [inside, inside.folder], [changed, changedTo]]) {
+    const r = await tool('delete_project', { project: p.id, confirm_name: p.name, delete_files: true });
+    assert.equal(r.deleted, true);
+    assert.equal(r.files, `kept at ${folder}`);
+    assert.match(r.note, /never deleted/);
+    assert.ok(fs.existsSync(folder), `${folder} is still there`);
+  }
+  assert.ok(fs.existsSync(path.join(own, 'index.html')));
+
+  // A folder the app chose that turns out to be a link to a folder elsewhere.
+  const target = path.join(desktop.dir, 'link target');
+  fs.mkdirSync(target, { recursive: true });
+  fs.symlinkSync(target, path.join(desktop.dir, 'projects', 'Throwaway linked'), 'junction');
+  const linked = await tool('create_project', { name: 'Throwaway linked', agent: 'kimi', brief: 'Its folder is a link to a folder elsewhere.' });
+  assert.equal(linked.folder, path.join(desktop.dir, 'projects', 'Throwaway linked'));
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'elsewhere');
+  const r = await tool('delete_project', { project: linked.id, confirm_name: 'Throwaway linked', delete_files: true });
+  assert.equal(r.files, `kept at ${linked.folder}`);
+  assert.match(r.note, /link to another place/);
+  assert.ok(fs.existsSync(path.join(target, 'keep.txt')));
+  assert.ok(!(await tool('list_projects')).some((p) => p.name.startsWith('Throwaway')));
+});
+
+test('delete_project with its files: a folder in use is left whole, and nothing is deleted', { skip: process.platform !== 'win32' && 'only Windows keeps a folder in use from being moved' }, async () => {
+  const made = await tool('create_project', { name: 'Throwaway busy', agent: 'kimi', brief: 'A program has a file of its folder open.' });
+  const file = path.join(made.folder, 'index.html');
+  fs.writeFileSync(file, '<h1>Busy</h1>');
+  // A program that keeps the file open, as most Windows programs do (without letting others delete it).
+  const script = `$f = [System.IO.File]::Open('${file.replace(/'/g, "''")}', 'Open', 'Read', 'Read'); Write-Output ready; Start-Sleep 60`;
+  const busy = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await new Promise((resolve) => busy.stdout.once('data', resolve));
+    const r = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway busy', delete_files: true });
+    assert.deepEqual([r.deleted, r.reason], [false, 'Its folder is in use by a window or program, so nothing was deleted.']);
+    assert.match(r.next, /delete_files false/);
+    assert.ok(fs.existsSync(file));
+    assert.equal((await tool('get_project', { project: made.id })).name, 'Throwaway busy', 'the project is still there');
+  } finally {
+    const exited = new Promise((resolve) => busy.once('exit', resolve));
+    busy.kill();
+    await exited;
+  }
+  // Windows lets go of the file a moment after the program has ended.
+  let again;
+  for (let i = 0; i < 20 && !again?.deleted; i++) {
+    if (i) await new Promise((resolve) => setTimeout(resolve, 250));
+    again = await tool('delete_project', { project: made.id, confirm_name: 'Throwaway busy', delete_files: true });
+  }
+  assert.equal(again.files, 'deleted', JSON.stringify(again));
+  assert.ok(!fs.existsSync(made.folder));
 });
 
 test('mistakes get plain answers, and only programs on this computer reach the tools', async () => {
@@ -422,6 +681,47 @@ test('the web version: only an access token opens /api/mcp, and it opens nothing
   assert.equal((await call(web, 'DELETE', `/api/access-tokens/${made.json.id}`, { cookie })).status, 200);
   assert.equal((await rpc(auth)).status, 401, 'a removed token stops working');
   assert.equal((await call(web, 'GET', '/.well-known/oauth-protected-resource')).status, 404, 'no OAuth here: a plain "not found"');
+});
+
+test('the web version: a deleted project leaves its files unless asked, and a new project of the same name gets a fresh folder', async () => {
+  const cookie = await signIn('198.51.100.22');
+  const token = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Deleting' } })).json.token;
+  const remote = new Client({ name: 'test-web', version: '1.0.0' });
+  const url = new URL(`http://127.0.0.1:${web.port}/api/mcp`);
+  await remote.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+  const use = async (name, args) => {
+    const r = await remote.callTool({ name, arguments: args });
+    assert.ok(!r.isError, `${name} failed: ${r.content?.[0]?.text}`);
+    return JSON.parse(r.content[0].text);
+  };
+  const projectsDir = path.join(web.dir, 'projects');
+  try {
+    const first = await use('create_project', { name: 'Leftovers', agent: 'kimi', brief: 'A project whose files are kept when it is deleted.' });
+    assert.equal(first.folder, path.join(projectsDir, 'Leftovers'));
+    fs.writeFileSync(path.join(first.folder, 'index.html'), '<h1>Old</h1>');
+    const kept = await use('delete_project', { project: 'Leftovers', confirm_name: 'Leftovers' });
+    assert.deepEqual(kept, { deleted: true, id: first.id, name: 'Leftovers', files: `kept at ${first.folder}` });
+    assert.ok(fs.existsSync(path.join(first.folder, 'index.html')), 'without delete_files the files stay');
+
+    const second = await use('create_project', { name: 'Leftovers', agent: 'kimi', brief: 'A new project with the name of the deleted one.' });
+    assert.equal(second.folder, path.join(projectsDir, 'Leftovers 2'), "it does not start in the deleted project's files");
+    assert.deepEqual(fs.readdirSync(second.folder), []);
+    assert.equal(second.note, undefined);
+    fs.writeFileSync(path.join(projectsDir, 'Notes'), 'a file, not a folder');
+    const notes = await use('create_project', { name: 'Notes', agent: 'kimi', brief: 'A name that a file in the projects folder already has.' });
+    assert.equal(notes.folder, path.join(projectsDir, 'Notes 2'));
+
+    fs.writeFileSync(path.join(second.folder, 'index.html'), '<h1>New</h1>');
+    const gone = await use('delete_project', { project: second.id, confirm_name: 'Leftovers', delete_files: true });
+    assert.equal(gone.files, 'deleted', 'in the web version the app made every folder itself');
+    assert.ok(!fs.existsSync(second.folder));
+    assert.ok(fs.existsSync(path.join(first.folder, 'index.html')), "the old project's files are not touched");
+    assert.equal((await use('delete_project', { project: notes.id, confirm_name: 'Notes', delete_files: true })).files, 'deleted');
+    assert.ok(fs.existsSync(path.join(projectsDir, 'Notes')), 'nor is the file');
+    assert.deepEqual(await use('list_projects', {}), []);
+  } finally {
+    await remote.close().catch(() => {});
+  }
 });
 
 test('the web version: wrong tokens are held back without locking out the password; a new password removes all tokens', async () => {

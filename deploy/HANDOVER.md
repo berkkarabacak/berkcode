@@ -23,7 +23,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
   same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
   app.
-- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.2.0 or newer). The web version
+- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.3.0 or newer). The web version
   is the app in *server mode*, packaged as one Docker image that is built on the server from this code.
 - **What it adds to a server, and nothing else:**
   - the Docker container `agent-runner` (the app), published on `127.0.0.1` only;
@@ -70,7 +70,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.2.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.3.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -140,6 +140,10 @@ web servers stream without changes.
     by itself.
   - Then, in the app: Settings → ChatGPT (Codex CLI) → Check again.
 - **Claude Code** (Berk, when he wants it): Settings → Use from Claude Code → Make an access token.
+- **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Move
+  or back up → Download backup, then here Settings → Move or back up → Restore from a backup. Nothing to do on the
+  server, except that a web server in front must let the upload through (the nginx and Apache lines for
+  `/api/backup/import` in section 9; Caddy needs nothing).
 - **Sharing:** Berk gives his family and friends the address and the password.
 
 ## 7. Updates and going back
@@ -152,7 +156,7 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 
 - It builds the new version, stops the old container gracefully and starts the new one with the same settings. Agent
   work that is running is stopped and recorded, waiting chat messages are kept, and the data stays.
-- If you can, release while no agent is working (`docker exec agent-runner node src/cli.js busy` shows `0`).
+- If you can, release while no agent is working and no backup is being restored (`docker exec agent-runner node src/cli.js busy` shows `0`).
 
 **Automatic updates from GitHub** (when Berk wants them): every change of the `main` branch that passed GitHub's
 checks (the "CI" workflow) is brought to this server by itself.
@@ -283,6 +287,22 @@ server {
         return 404;
     }
 
+    # Restoring a backup uploads one large file (the app itself refuses one above about 2.3 GB). It is passed on to the
+    # app as it arrives; the app has no time limit for it, only for an upload that stops arriving.
+    location = /api/backup/import {
+        client_max_body_size 3g;
+        proxy_request_buffering off;
+        proxy_pass http://127.0.0.1:4280;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Connection "";
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:4280;
         proxy_http_version 1.1;
@@ -321,6 +341,10 @@ site on port 443, plus one on port 80 that redirects to it (certbot adds that on
     # The agents' memory addresses only answer inside the container.
     <Location "/mcp/">
         Require all denied
+    </Location>
+    # Restoring a backup uploads one large file; the app checks its size itself.
+    <Location "/api/backup/import">
+        LimitRequestBody 0
     </Location>
 </VirtualHost>
 ```

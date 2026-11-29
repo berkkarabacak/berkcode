@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { APP_ROOT, DATA_DIR, BACKUP_DIR, DB_BACKUP_DIR } from './paths.js';
+import { APP_ROOT, DATA_DIR, BACKUP_DIR, DB_BACKUP_DIR, PROJECTS_DIR, isInside } from './paths.js';
+import { SERVER_MODE } from './serverMode.js';
 
 export { APP_ROOT, DATA_DIR, BACKUP_DIR, DB_BACKUP_DIR };
 
@@ -198,6 +199,15 @@ addColumnIfMissing('runs', 'effort', 'TEXT');
 // whose context still points at the old location.
 if (addColumnIfMissing('projects', 'session_folder', 'TEXT')) {
   db.exec("UPDATE projects SET session_folder = folder WHERE session_id IS NOT NULL AND (folder LIKE '_:%' OR folder LIKE '\\\\%')");
+}
+// 1: the app made the project's folder itself, in its projects folder (the web version, or Claude Code without a
+// folder). Only such a folder may be deleted together with the project; a folder the owner chose never is.
+if (addColumnIfMissing('projects', 'folder_by_app', 'INTEGER NOT NULL DEFAULT 0') && SERVER_MODE) {
+  // In the web version nobody can choose a folder: every project folder in the projects folder was made by the app.
+  const mark = db.prepare('UPDATE projects SET folder_by_app = 1 WHERE id = ?');
+  for (const { id, folder } of db.prepare('SELECT id, folder FROM projects').all()) {
+    if (isInside(path.isAbsolute(folder) ? folder : path.join(APP_ROOT, folder), PROJECTS_DIR)) mark.run(id);
+  }
 }
 
 // Conversations: every run belongs to one (scheduled runs and chat messages alike). A conversation is one agent

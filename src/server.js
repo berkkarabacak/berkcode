@@ -13,7 +13,8 @@ import { bus, emit } from './events.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
-import { listProjects, getProject, createProject, updateProject, deleteProject, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription } from './projects.js';
+import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
+import { listProjects, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -28,14 +29,14 @@ import {
 } from './runner.js';
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
-import { isGitRepo, restoreFolder, restorePointAvailable, listFiles } from './restorePoints.js';
+import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
 import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
 import { setStartWithWindows, syncStartWithWindows, startWithWindowsHere } from './autostart.js';
 import { trayStatus } from './status.js';
 import { initTray, startTray, trayAvailable, trayCheckedIn, trayShuttingDown } from './tray.js';
 import { BRIEF_TEMPLATE, DEFAULT_TASK_PROMPT, buildBrief } from './templates.js';
 import {
-  pickFolder, suggestProjectFolder, openPath, showInFolder, diagnostics, documentsDir, desktopDir, uniqueFolder, moveFolder, openPowerShellWindow,
+  pickFolder, openPath, showInFolder, diagnostics, documentsDir, desktopDir, uniqueFolder, moveFolder, openPowerShellWindow,
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
 
@@ -48,6 +49,28 @@ process.on('unhandledRejection', (err) => console.error('Unexpected error (the a
 
 const app = express();
 app.disable('x-powered-by');
+
+// Node's own time limit for receiving a whole request is off (`requestTimeout = 0` in listen()), because restoring a
+// large backup is one upload that can take much longer. Every other request with a body still has to arrive completely
+// within those 5 minutes, also before sign-in, so that nobody can hold connections open by sending a byte now and then.
+// The backup upload lifts it once it is signed in and on its way (src/backup.js ends one that stops arriving).
+// RUNNER_BODY_TIME_LIMIT_SECONDS changes it (the tests use a short one).
+const bodyTimeLimitMs = () => (Number(process.env.RUNNER_BODY_TIME_LIMIT_SECONDS) || 300) * 1000;
+const bodyTimeLimits = new WeakMap();
+app.use((req, res, next) => {
+  const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length']) > 0;
+  if (hasBody && !req.complete) {
+    const timer = setTimeout(() => req.destroy(), bodyTimeLimitMs());
+    const lift = () => clearTimeout(timer);
+    // The body has arrived, or the connection is gone. A body that no route reads is still received (and timed) to its end.
+    req.once('end', lift);
+    req.once('close', lift);
+    bodyTimeLimits.set(req, lift);
+  }
+  next();
+});
+const liftBodyTimeLimit = (req) => bodyTimeLimits.get(req)?.();
+
 app.use(express.json({ limit: '5mb' }));
 
 // On a computer only its own browser, on pages served by this app, may use it (protects against other websites poking
@@ -192,7 +215,12 @@ async function validateFolder(folder, { create = false } = {}) {
     }
   }
   if (!fs.statSync(resolved).isDirectory()) return { ok: false, message: 'This path is a file, not a folder.' };
-  const items = fs.readdirSync(resolved);
+  let items;
+  try {
+    items = fs.readdirSync(resolved);
+  } catch (err) {
+    return { ok: false, message: `The folder cannot be opened (${err.code ?? err.message}). Choose another one.` };
+  }
   return {
     ok: true,
     folder: resolved,
@@ -354,7 +382,8 @@ app.post('/api/validate-folder', wrap((req) => {
   return validateFolder(req.body?.folder, { create: Boolean(req.body?.create) });
 }));
 
-app.get('/api/suggest-folder', wrap(async (req) => ({ folder: await suggestProjectFolder(String(req.query.name ?? '')) })));
+// Never another project's folder, also when it is still empty.
+app.get('/api/suggest-folder', wrap(async (req) => ({ folder: newProjectFolder(String(req.query.name ?? '')) })));
 
 app.post('/api/pick-folder', wrap(async (req) => {
   desktopOnly();
@@ -401,12 +430,14 @@ function checkAgentOptions(agent, body) {
   if (isSubscription(agent) && body.budget_usd) delete body.budget_usd;
 }
 
-/** A new folder in the app's projects folder for a project named `name`: empty, and not another project's folder. */
-function newProjectFolder(name) {
+function checkNameLength(name) {
+  if (String(name).trim().length > MAX_NAME_LENGTH) throw httpError(400, `A project name can be at most ${MAX_NAME_LENGTH} letters long.`);
+}
+
+/** A new folder in `base` (the app's projects folder) for a project named `name`: empty, and not another project's folder. */
+function newProjectFolder(name, base = PROJECTS_DIR) {
   const used = new Set(listProjects().map((p) => path.resolve(p.folder).toLowerCase()));
-  let folder = uniqueFolder(PROJECTS_DIR, name);
-  for (let i = 2; used.has(path.resolve(folder).toLowerCase()); i++) folder = uniqueFolder(PROJECTS_DIR, `${name} ${i}`);
-  return folder;
+  return uniqueFolder(base, name, (folder) => used.has(path.resolve(folder).toLowerCase()));
 }
 
 /**
@@ -416,6 +447,7 @@ function newProjectFolder(name) {
 async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner' } = {}) {
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
+  checkNameLength(body.name);
   if (!AGENTS[body.agent]) throw httpError(400, 'Choose which agent should work on this project (Claude, Kimi or ChatGPT).');
   checkAgentOptions(body.agent, body);
   checkSchedule(body);
@@ -427,6 +459,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
     ...body,
     name: String(body.name).trim(),
     folder: folder.folder,
+    folder_by_app: ownFolder,
     task_prompt: String(body.task_prompt ?? '').trim() || DEFAULT_TASK_PROMPT,
   });
   ensureStandardEntries(project.id);
@@ -462,6 +495,8 @@ async function updateProjectFromBody(current, input) {
     delete body.folder;
   }
   if ('name' in body && !String(body.name).trim()) throw httpError(400, 'The project needs a name.');
+  // A name from before the limit stays as it is until it is changed.
+  if ('name' in body && String(body.name).trim() !== String(current.name).trim()) checkNameLength(body.name);
   const p = updateProject(current.id, body);
   refreshSchedule(p.id);
   emit('projects-changed', {});
@@ -470,13 +505,51 @@ async function updateProjectFromBody(current, input) {
 
 app.put('/api/projects/:id', wrap((req) => updateProjectFromBody(requireProject(req.params.id), req.body ?? {})));
 
-app.delete('/api/projects/:id', wrap((req) => {
-  const p = requireProject(req.params.id);
-  if (activeRunId(p.id)) throw httpError(409, 'Stop the active run first.');
+const refusal = (reason, message) => Object.assign(httpError(409, message), { refusal: reason });
+
+/**
+ * Deletes a project (its Setup tab, or Claude Code): its schedule, sessions, memory and queue. Not while its agent
+ * works or messages wait for it (`err.refusal` says which). `deleteFiles`: its folder goes too, but only a folder the
+ * app made itself (deletableFolder); any other folder stays where it is. Returns { deleted, id, name, files, note }.
+ */
+async function deleteProjectFromApp(p, { deleteFiles = false } = {}) {
+  if (activeRunId(p.id)) throw refusal('working', 'Stop the active run first.');
+  if (queuedMessages(p.id).length) throw refusal('queued', 'Messages wait in the queue of this project. Remove them in the chat first.');
+  const target = deleteFiles ? deletableFolder(p, listProjects().filter((x) => x.id !== p.id)) : {};
+  // The folder is first renamed out of the way: a folder in use fails here, before anything is deleted, and its
+  // name is free at once for a new project.
+  const trash = target.folder ? path.join(path.dirname(target.folder), `.deleted-${p.id}-${Date.now()}`) : null;
+  if (trash) {
+    try {
+      fs.renameSync(target.folder, trash);
+    } catch (err) {
+      throw refusal('in_use', `The project folder is in use, so nothing was deleted (${err.code ?? err.message}). Close any window or program that has it open, then try again.`);
+    }
+  }
+  try {
+    deleteProject(p.id);
+  } catch (err) {
+    if (trash) fs.renameSync(trash, target.folder);
+    throw err;
+  }
   removeSchedule(p.id);
-  deleteProject(p.id);
   emit('projects-changed', {});
-}));
+  const result = { deleted: true, id: p.id, name: p.name, files: `kept at ${p.folder}`, note: target.keep };
+  if (target.gone) Object.assign(result, { files: 'deleted', note: 'The folder was not there any more.' });
+  if (trash) {
+    try {
+      await fs.promises.rm(trash, { recursive: true, force: true, maxRetries: 3 });
+      Object.assign(result, { files: 'deleted', note: undefined });
+    } catch (err) {
+      Object.assign(result, { files: `kept at ${trash}`, note: `Deleting the files stopped partway (${err.code ?? err.message}): what is left is in that folder.` });
+    }
+  }
+  // The restore points are copies of the folder: they go with it.
+  if (result.files === 'deleted') removeRestorePoints(p.id);
+  return result;
+}
+
+app.delete('/api/projects/:id', wrap((req) => deleteProjectFromApp(requireProject(req.params.id))));
 
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
@@ -592,9 +665,10 @@ app.post('/api/projects/:id/move-into-app', wrap((req) => {
   if (activeRunId(p.id)) throw httpError(409, 'Stop the active run before moving the folder.');
   if (isInside(p.folder, PROJECTS_DIR)) throw httpError(400, 'This project folder is already inside the app folder.');
   if (!fs.existsSync(p.folder)) throw httpError(400, 'The project folder cannot be found on this computer. Choose its new location in Setup first.');
-  const target = uniqueFolder(PROJECTS_DIR, path.basename(p.folder));
-  if (fs.existsSync(target)) fs.rmdirSync(target);
+  const target = newProjectFolder(path.basename(p.folder));
   try {
+    // An empty folder of that name that no project uses.
+    if (fs.existsSync(target)) fs.rmdirSync(target);
     moveFolder(p.folder, target);
   } catch (err) {
     throw httpError(400, err.message);
@@ -762,6 +836,67 @@ app.post('/api/share-copy/show', wrap(async () => {
   showInFolder(target);
 }));
 
+// ---------- Moving or backing up the whole app (src/backup.js) ----------
+
+const busyProjects = () => listProjects().filter((p) => activeRunId(p.id)).map((p) => `"${p.name}"`);
+
+/** What a backup would hold (`files=1`: with the project files), before it is downloaded. */
+app.get('/api/backup/info', wrap((req) => ({
+  ...backupInfo({ withFiles: req.query.files === '1' }),
+  busy: busyProjects(),
+  projects_folder: SERVER_MODE ? null : PROJECTS_DIR,
+})));
+
+/** The backup as a ZIP download: settings without secrets, every project with its memory, and with `files=1` its files. */
+app.get('/api/backup', wrap(async (req, res) => {
+  const withFiles = req.query.files === '1';
+  const busy = withFiles ? busyProjects() : [];
+  if (busy.length) {
+    throw httpError(409, `An agent is working on ${busy.join(', ')} right now, so its files are changing. Wait until it has finished (or stop it), then download the backup with project files.`);
+  }
+  const zip = makeBackup({ withFiles });
+  const name = backupFileName();
+  res.set({
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'Cache-Control': 'no-store',
+  });
+  // A file that vanishes while the ZIP is written breaks the download, so that it never looks complete.
+  zip.on('error', (err) => zip.outputStream.destroy(err));
+  await pipeline(zip.outputStream, res);
+}));
+
+/**
+ * Restores a backup: the ZIP file is the request body. Projects go into new folders: in the web version in its projects
+ * folder, on a computer in `folder` (the owner's choice for the whole restore) or else the app's projects folder.
+ */
+app.post('/api/backup/import', wrap(async (req) => {
+  const base = SERVER_MODE ? '' : String(req.query.folder ?? '').trim().replace(/^"(.*)"$/, '$1');
+  if (base && !path.isAbsolute(base)) throw httpError(400, `Use a full path for the folder, for example ${PROJECTS_DIR}, or press "Browse…".`);
+  if (base) {
+    // The folder that holds the restored projects, each in a folder of its own: judged as such a folder will be (so the
+    // app's projects folder, Documents or a whole drive are fine places for them), before anything is written there.
+    const resolved = path.resolve(base);
+    const unsafe = await checkFolderSafety(path.join(resolved, 'Restored project'));
+    if (unsafe) throw httpError(400, unsafe);
+    if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) throw httpError(400, 'This path is a file, not a folder.');
+  }
+  const report = await importBackup(req, {
+    liftTimeLimit: () => liftBodyTimeLimit(req),
+    stagingBase: base ? path.resolve(base) : PROJECTS_DIR,
+    // In the app's projects folder (always in the web version) the folders are the app's own, as for a new project.
+    folderByApp: !base,
+    folderFor: async (name) => {
+      const folder = await validateFolder(newProjectFolder(name, base ? path.resolve(base) : PROJECTS_DIR), { create: true });
+      if (!folder.ok) throw new Error(folder.message);
+      return folder.folder;
+    },
+  });
+  if (report.imported.length) console.log(`A backup was restored: ${report.imported.length} project(s) added, ${report.skipped.length} skipped.`);
+  emit('projects-changed', {});
+  return report;
+}));
+
 // ---------- Live updates (Server-Sent Events) ----------
 
 app.get('/api/events', (req, res) => {
@@ -791,7 +926,7 @@ mountMemoryMcp(app);
 
 // ---------- Claude Code: this app as its team of sub-agents (MCP at /api/mcp, see src/controlMcp.js) ----------
 
-mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, restoreRunFolder });
+mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, deleteProjectFromApp, restoreRunFolder });
 
 // ---------- Website preview: the project's own files, as the web version's "Open website" ----------
 
@@ -869,6 +1004,10 @@ async function listen(firstPort) {
   const tries = SERVER_MODE ? 1 : 20;
   for (let port = firstPort; port < firstPort + tries; port++) {
     const server = http.createServer(app);
+    // Node's own time limit for a whole request (5 minutes) is off: restoring a large backup is one upload that can take
+    // much longer. The headers still have to arrive within a minute (headersTimeout), every other request body within
+    // 5 minutes (the first app.use above), and src/backup.js ends an upload that stops arriving.
+    server.requestTimeout = 0;
     try {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -949,6 +1088,8 @@ if (result.alreadyRunning) {
   console.log(`The app is already running at http://127.0.0.1:${result.port}`);
   process.exit(EXIT_ALREADY_RUNNING);
 }
+// This is the only copy of the app on this data folder now, and no restore has started yet.
+cleanUpAfterRestore();
 
 const url = `http://127.0.0.1:${result.port}`;
 setServerPort(result.port);
