@@ -19,7 +19,7 @@ import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
-  budgetPaused, AGENTS, EFFORTS, isSubscription,
+  budgetPaused, AGENTS, EFFORTS, isSubscription, MAX_PROJECT_NUMBER,
 } from './projects.js';
 import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
 import { previewSchedule } from './scheduler.js';
@@ -73,8 +73,18 @@ const MB = 1024 * 1024;
 export const filesLimitBytes = () => (Number(process.env.RUNNER_BACKUP_FILES_LIMIT_MB) || 2048) * MB;
 /** An uploaded backup: its project files, plus room for the rest. */
 export const uploadLimitBytes = () => filesLimitBytes() + 256 * MB;
+/** The files in one backup, its lists included. RUNNER_BACKUP_MAX_FILES changes it (the tests use a small one). */
+export const maxFiles = () => Number(process.env.RUNNER_BACKUP_MAX_FILES) || 200_000;
+/** The lists in a backup (manifest, settings, projects, the memory of one project): each one, and all that a restore reads. */
 const JSON_LIMIT_BYTES = 64 * MB;
-const MAX_ENTRIES = 200_000;
+const JSON_TOTAL_LIMIT_BYTES = 256 * MB;
+/**
+ * The values in one list. Reading a list costs memory for every value in it, and a small file can hold very many tiny
+ * ones ("[{},{},…]": 64 MB of them take 1.6 GB), so they are counted before it is read.
+ */
+const JSON_VALUES_LIMIT = 1_000_000;
+/** An upload that stops arriving for this long is ended. RUNNER_BACKUP_UPLOAD_IDLE_SECONDS changes it (for the tests). */
+const uploadIdleMs = () => (Number(process.env.RUNNER_BACKUP_UPLOAD_IDLE_SECONDS) || 120) * 1000;
 const DEFAULT_SCHEDULE = { type: 'daily', time: '09:00' };
 const DEFAULT_TIMEZONE = 'Europe/Istanbul';
 
@@ -91,6 +101,13 @@ const tooLarge = (bytes) =>
     `The project files are ${sizeText(bytes)} together, more than a backup can hold (${sizeText(filesLimitBytes())}). Make the backup without project files, and copy the large project folders separately.`,
     413
   );
+const tooManyFiles = (count) =>
+  new BackupError(
+    `The projects hold ${count} files together, more than a backup can hold (${maxFiles()} files). Make the backup without project files, and copy the project folders with many files separately.`,
+    413
+  );
+/** The entries of a backup's ZIP: its lists (manifest, settings, projects, one memory list per project), then the files. */
+const zipEntries = (projectCount, fileCount) => 3 + projectCount + fileCount;
 const NOT_A_BACKUP = 'This file is not a backup of Claude Agent Runner. Choose a ZIP file made with "Download backup".';
 
 // ---------- Making a backup ----------
@@ -149,6 +166,9 @@ export function backupInfo({ withFiles = false } = {}) {
     file_bytes: fileBytes,
     limit_bytes: filesLimitBytes(),
     too_large: fileBytes > filesLimitBytes(),
+    // The same count a restore checks, so that a backup that can be downloaded can also be restored.
+    max_files: maxFiles(),
+    too_many: zipEntries(projects.length, fileCount) > maxFiles(),
   };
 }
 
@@ -169,6 +189,8 @@ export function makeBackup({ withFiles = false } = {}) {
   const listed = new Map(withFiles ? projects.map((p) => [p.id, projectFiles(p.folder)]) : []);
   const fileBytes = [...listed.values()].reduce((sum, f) => sum + f.bytes, 0);
   if (fileBytes > filesLimitBytes()) throw tooLarge(fileBytes);
+  const fileCount = [...listed.values()].reduce((sum, f) => sum + f.files.length, 0);
+  if (zipEntries(projects.length, fileCount) > maxFiles()) throw tooManyFiles(fileCount);
 
   const memory = new Map(projects.map((p) => [p.id, listEntries(p.id).map((e) => ({ path: e.path, content: e.content, created_at: e.created_at, updated_at: e.updated_at }))]));
   const settings = Object.fromEntries(Object.keys(PORTABLE_SETTINGS).map((key) => [key, getSetting(key)]));
@@ -224,11 +246,19 @@ async function receiveUpload(req) {
       done(received > limit ? tooBig() : null, chunk);
     },
   });
+  // A large upload may take hours (the server has no time limit for a whole request), but one that stops arriving (a
+  // laptop closed, a connection lost) is ended, so that it never holds up the next restore.
+  const idle = () => req.destroy(new BackupError('The backup file stopped arriving. Try again.', 408));
+  req.setTimeout(uploadIdleMs(), idle);
   try {
     await pipeline(req, count, fs.createWriteStream(file, { flags: 'wx' }));
   } catch (err) {
     fs.rmSync(file, { force: true });
     throw err instanceof BackupError ? err : new BackupError('The backup file did not arrive completely. Try again.');
+  } finally {
+    // The restore itself is quiet on the connection for a while: that must not end it.
+    req.off('timeout', idle);
+    req.socket?.setTimeout(0);
   }
   if (!received) {
     fs.rmSync(file, { force: true });
@@ -258,11 +288,30 @@ export function safeParts(rel) {
 /** A link (symlink) stored in a ZIP made on Linux or a Mac: never restored. */
 const isLink = (entry) => ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000;
 
+/** How many values a JSON text holds at most: its commas, "{" and "[" outside strings. */
+export function jsonValues(buffer) {
+  let values = 0;
+  let inString = false;
+  for (let i = 0; i < buffer.length; i++) {
+    const c = buffer[i];
+    if (inString) {
+      if (c === 0x5c) i++; // a backslash: the next character is part of the string
+      else if (c === 0x22) inString = false;
+    } else if (c === 0x22) inString = true;
+    else if (c === 0x2c || c === 0x7b || c === 0x5b) values++;
+  }
+  return values;
+}
+
 async function readJsonEntry(zip, entry) {
-  const chunks = [];
-  for await (const chunk of await zip.openReadStreamPromise(entry)) chunks.push(chunk);
+  // Its size is known (yauzl checks it while reading): one buffer, filled as the parts arrive.
+  const buffer = Buffer.allocUnsafe(entry.uncompressedSize);
+  let size = 0;
+  for await (const chunk of await zip.openReadStreamPromise(entry)) size += chunk.copy(buffer, size);
+  const text = buffer.subarray(0, size);
+  if (jsonValues(text) > JSON_VALUES_LIMIT) throw new BackupError(`This backup is damaged: ${entry.fileName} is too large.`);
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(text.toString('utf8'));
   } catch {
     throw new BackupError(`This backup is damaged: ${entry.fileName} cannot be read.`);
   }
@@ -277,10 +326,26 @@ function zipProblem(err) {
   return new BackupError(`This backup is damaged and cannot be restored (${message}).`);
 }
 
+const LIST_NAME = /^(manifest|settings|projects)\.json$|^memory\/\d+\.json$/;
+/** A project's number in a backup: a whole number above 0, or null. */
+const backupNumber = (value) => {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+const shortText = (value) => (typeof value === 'string' ? value.slice(0, 100) : null);
+
+/** The settings in a backup that a restore can apply: the portable ones, with plain values. */
+function portableSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return {};
+  const plain = (value) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 200;
+  return Object.fromEntries(Object.keys(PORTABLE_SETTINGS).filter((key) => plain(settings[key])).map((key) => [key, settings[key]]));
+}
+
 /**
  * Reads and checks everything in a backup before anything is changed: its manifest, settings, projects and memory,
  * and the names and sizes of its project files. A backup that is damaged, too large or holds a path that leads
- * outside its place is refused as a whole.
+ * outside its place is refused as a whole. Returns what is in it; `memory(id)` reads the memory of one project again
+ * when it is restored, so that a restore never holds the memory of all projects at once. `close()` closes the ZIP.
  */
 async function readBackup(file) {
   let zip;
@@ -289,44 +354,74 @@ async function readBackup(file) {
   } catch (err) {
     throw zipProblem(err);
   }
-  const json = new Map();
+  try {
+    return await checkBackup(zip);
+  } catch (err) {
+    zip.close();
+    throw err instanceof BackupError ? err : zipProblem(err);
+  }
+}
+
+async function checkBackup(zip) {
+  const lists = new Map(); // name -> its entry in the ZIP, read once the whole ZIP has been looked through
   const files = new Map(); // project id in the backup -> number of files
   let fileBytes = 0;
   let entries = 0;
-  try {
-    for await (const entry of zip.eachEntry()) {
-      if (++entries > MAX_ENTRIES) throw new BackupError(`This backup holds more than ${MAX_ENTRIES} files, more than can be restored.`);
-      const name = entry.fileName;
-      if (/^(manifest|settings|projects)\.json$|^memory\/\d+\.json$/.test(name)) {
-        if (entry.uncompressedSize > JSON_LIMIT_BYTES) throw new BackupError(`This backup is damaged: ${name} is too large.`);
-        json.set(name, await readJsonEntry(zip, entry));
-      } else {
-        const m = name.match(/^files\/(\d+)\/(.+)$/);
-        if (!m) continue;
-        fileBytes += entry.uncompressedSize;
-        if (fileBytes > filesLimitBytes()) throw tooLarge(fileBytes);
-        if (!name.endsWith('/')) files.set(Number(m[1]), (files.get(Number(m[1])) ?? 0) + 1);
-      }
+  for await (const entry of zip.eachEntry()) {
+    if (++entries > maxFiles()) throw new BackupError(`This backup holds more than ${maxFiles()} files, more than can be restored.`, 413);
+    const name = entry.fileName;
+    if (LIST_NAME.test(name)) {
+      if (entry.uncompressedSize > JSON_LIMIT_BYTES) throw new BackupError(`This backup is damaged: ${name} is too large.`);
+      lists.set(name, entry);
+    } else {
+      const m = name.match(/^files\/(\d+)\/(.+)$/);
+      if (!m) continue;
+      fileBytes += entry.uncompressedSize;
+      if (fileBytes > filesLimitBytes()) throw tooLarge(fileBytes);
+      if (!name.endsWith('/')) files.set(Number(m[1]), (files.get(Number(m[1])) ?? 0) + 1);
     }
-  } catch (err) {
-    throw err instanceof BackupError ? err : zipProblem(err);
-  } finally {
-    zip.close();
   }
-  const manifest = json.get('manifest.json');
+  const read = (name) => (lists.has(name) ? readJsonEntry(zip, lists.get(name)) : undefined);
+  const manifest = await read('manifest.json');
   if (manifest?.app !== BACKUP_APP) throw new BackupError(NOT_A_BACKUP);
   if (!(Number(manifest.format) <= BACKUP_FORMAT)) {
-    throw new BackupError(`This backup was made by a newer version of the app (${manifest.app_version ?? 'unknown'}). Update this app first, then restore it.`);
+    throw new BackupError(`This backup was made by a newer version of the app (${shortText(manifest.app_version) ?? 'unknown'}). Update this app first, then restore it.`);
   }
-  const projects = json.get('projects.json');
+  const projects = await read('projects.json');
   if (!Array.isArray(projects)) throw new BackupError('This backup is damaged: its list of projects cannot be read.');
-  const settings = json.get('settings.json');
-  const memory = new Map();
-  for (const [name, entriesOf] of json) {
-    const m = name.match(/^memory\/(\d+)\.json$/);
-    if (m && Array.isArray(entriesOf)) memory.set(Number(m[1]), entriesOf);
+  const settings = await read('settings.json');
+
+  // Only the memory of the projects in the list counts (and is read), and all lists together have a limit.
+  const memory = new Map(); // project id in the backup -> the entry of its memory list
+  for (const raw of projects) {
+    const id = backupNumber(raw?.id);
+    if (id && lists.has(`memory/${id}.json`)) memory.set(id, lists.get(`memory/${id}.json`));
   }
-  return { manifest, projects, settings: settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {}, memory, files };
+  const main = ['manifest.json', 'settings.json', 'projects.json'].map((name) => lists.get(name)).filter(Boolean);
+  const listBytes = [...main, ...memory.values()].reduce((sum, entry) => sum + entry.uncompressedSize, 0);
+  if (listBytes > JSON_TOTAL_LIMIT_BYTES) {
+    throw new BackupError(`The lists of projects and memory in this backup are ${sizeText(listBytes)} together, more than can be restored (${sizeText(JSON_TOTAL_LIMIT_BYTES)}).`, 413);
+  }
+  // Every memory list is checked now, one at a time, and read again when its project is restored.
+  for (const entry of memory.values()) await readJsonEntry(zip, entry);
+
+  return {
+    manifest: {
+      app_version: shortText(manifest.app_version),
+      made_by: manifest.made_by,
+      created_at: manifest.created_at,
+      includes_files: manifest.includes_files,
+    },
+    projects,
+    settings: portableSettings(settings),
+    files,
+    async memory(id) {
+      if (!memory.has(id)) return [];
+      const list = await readJsonEntry(zip, memory.get(id));
+      return Array.isArray(list) ? list : [];
+    },
+    close: () => zip.close(),
+  };
 }
 
 // ---------- Restoring ----------
@@ -356,9 +451,8 @@ function cleanSchedule(schedule, timezone) {
 
 /** A project from the backup, checked: { old_id, name, data } to restore, or { old_id, name, reason } to skip. */
 function cleanRecord(raw) {
-  const id = Number(raw?.id);
   const name = String(raw?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
-  const base = { old_id: Number.isInteger(id) && id > 0 ? id : null, name: name || '(no name)' };
+  const base = { old_id: backupNumber(raw?.id), name: name || '(no name)' };
   if (!name) return { ...base, reason: 'It has no name.' };
   if (!AGENTS[raw.agent]) return { ...base, reason: `Its agent (${String(raw.agent)}) is not known to this version of the app.` };
   const agent = raw.agent;
@@ -406,6 +500,20 @@ function restoreMemory(projectId, entries) {
   return { count, left_out: leftOut };
 }
 
+/**
+ * Linux and Mac: a file that could be run where the backup was made (a script, gradlew, a git hook) can be run here
+ * too. Only that is taken over from the ZIP; who may read or change the file stays as this computer sets it.
+ */
+function keepRunnable(target, entry) {
+  const runnable = (entry.externalFileAttributes >>> 16) & 0o111;
+  if (WINDOWS || !runnable) return;
+  try {
+    fs.chmodSync(target, (fs.statSync(target).mode | runnable) & 0o777);
+  } catch {
+    /* the file still works as a plain file */
+  }
+}
+
 /** Writes the project files of the restored projects (`targets`: id in the backup -> its line in the report). */
 async function restoreFiles(file, targets, problems) {
   const zip = await yauzl.openPromise(file, { autoClose: false });
@@ -428,6 +536,7 @@ async function restoreFiles(file, targets, problems) {
       }
       fs.mkdirSync(path.dirname(target), { recursive: true });
       await pipeline(await zip.openReadStreamPromise(entry), fs.createWriteStream(target));
+      keepRunnable(target, entry);
       try {
         const date = entry.getLastModDate();
         fs.utimesSync(target, date, date);
@@ -463,6 +572,7 @@ function settingText(key, value) {
 /** The new number of a project that could not keep its own, in plain words. */
 function numberNote(oldId, newId, { last, holders, twice }) {
   if (oldId == null) return `It got number ${newId}.`;
+  if (oldId > MAX_PROJECT_NUMBER) return `Number ${oldId} is larger than a project number can be here, so it got number ${newId}.`;
   if (twice) return `Number ${oldId} was in the backup twice, so this one got number ${newId}.`;
   const holder = holders.get(oldId);
   if (holder) return `Number ${oldId} belongs to "${holder}" here, so it got number ${newId}.`;
@@ -476,6 +586,14 @@ function numberNote(oldId, newId, { last, holders, twice }) {
  */
 export async function restoreBackup(file, { folderFor }) {
   const backup = await readBackup(file);
+  try {
+    return await restoreFrom(backup, file, folderFor);
+  } finally {
+    backup.close();
+  }
+}
+
+async function restoreFrom(backup, file, folderFor) {
   const report = {
     from: {
       app_version: backup.manifest.app_version ?? null,
@@ -509,7 +627,7 @@ export async function restoreBackup(file, { folderFor }) {
   const holders = new Map(here.map((p) => [p.id, p.name]));
   const claimed = new Set();
   for (const record of planned) {
-    record.keep = record.old_id != null && record.old_id > last && !claimed.has(record.old_id);
+    record.keep = record.old_id != null && record.old_id > last && record.old_id <= MAX_PROJECT_NUMBER && !claimed.has(record.old_id);
     record.twice = record.old_id != null && claimed.has(record.old_id);
     if (record.keep) claimed.add(record.old_id);
   }
@@ -525,7 +643,7 @@ export async function restoreBackup(file, { folderFor }) {
       project = createProject({ ...data, folder, enabled: false }, { id: record.keep ? record.old_id : null });
       updateProject(project.id, { turn_limit: data.turn_limit, budget_usd: data.budget_usd, max_minutes: data.max_minutes });
       setProjectFields(project.id, { created_at: data.created_at });
-      const memory = restoreMemory(project.id, backup.memory.get(record.old_id) ?? []);
+      const memory = restoreMemory(project.id, await backup.memory(record.old_id));
       ensureStandardEntries(project.id);
       const line = {
         old_id: record.old_id,

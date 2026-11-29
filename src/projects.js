@@ -106,11 +106,17 @@ export function lastProjectNumber() {
   return Math.max(seq, db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM projects').get().m);
 }
 
-/** `id`: the number to give the project (restoring a backup); it must be above lastProjectNumber(). */
+/**
+ * The highest number a project can be given on purpose (restoring a backup). The numbers after it still fit easily: a
+ * number beyond 2^53 could not be read back, and every list of projects would then fail.
+ */
+export const MAX_PROJECT_NUMBER = 1_000_000_000;
+
+/** `id`: the number to give the project (restoring a backup); it must be above lastProjectNumber() and at most MAX_PROJECT_NUMBER. */
 export function createProject(data, { id = null } = {}) {
   const agent = AGENTS[data.agent] ? data.agent : null;
   if (!agent) throw new Error('Choose which agent should work on the project.');
-  if (id != null && !(Number.isInteger(id) && id > lastProjectNumber())) throw new Error(`Project number ${id} is not free.`);
+  if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
       `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)

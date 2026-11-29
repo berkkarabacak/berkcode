@@ -40,6 +40,8 @@ async function startServer(name, extraEnv = {}) {
       RUNNER_SERVER: '',
       RUNNER_LAUNCHER: '',
       RUNNER_BACKUP_FILES_LIMIT_MB: '',
+      RUNNER_BACKUP_MAX_FILES: '',
+      RUNNER_BACKUP_UPLOAD_IDLE_SECONDS: '',
       ...extraEnv,
     };
     const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -148,6 +150,19 @@ async function handMadeBackup(name, fileName) {
   return buffer;
 }
 
+/** A backup by hand: a valid manifest, `projects` as its list of projects, and `extra` entries (name -> content, or [content, yazl options]). */
+function craftedBackup(projects, extra = {}) {
+  return zipBuffer((zip) => {
+    zip.addBuffer(Buffer.from(JSON.stringify({ app: 'claude-agent-runner', format: 1, app_version: 'test', made_by: 'desktop', includes_files: true })), 'manifest.json');
+    zip.addBuffer(Buffer.from('{}'), 'settings.json');
+    zip.addBuffer(Buffer.from(JSON.stringify(projects)), 'projects.json');
+    for (const [name, value] of Object.entries(extra)) {
+      const [content, options] = Array.isArray(value) ? value : [value, {}];
+      zip.addBuffer(Buffer.isBuffer(content) ? content : Buffer.from(content), name, options);
+    }
+  });
+}
+
 /** Every file under a folder (relative paths with forward slashes). */
 function filesUnder(root) {
   const out = [];
@@ -179,7 +194,7 @@ before(async () => {
   [source, target, other, web] = await Promise.all([
     startServer('source'),
     startServer('target'),
-    startServer('other'),
+    startServer('other', { RUNNER_BACKUP_MAX_FILES: '20', RUNNER_BACKUP_UPLOAD_IDLE_SECONDS: '2' }),
     startServer('web', { RUNNER_SERVER: '1', RUNNER_BACKUP_FILES_LIMIT_MB: '1' }),
   ]);
 
@@ -364,6 +379,59 @@ test('project files come along only when asked; on a computer they go into the f
   assert.equal(next.id, 5);
 });
 
+test('a backup that could not be restored for its number of files is not made either', async () => {
+  // This copy of the app allows 20 files in a backup, its lists (3, and one per project: 5) included.
+  const notes = (await ok(other, 'GET', '/api/projects')).find((p) => p.name === 'Notes');
+  for (let i = 0; i < 8; i++) write(notes.folder, `page${i}.md`, `page ${i}`);
+  const fits = await ok(other, 'GET', '/api/backup/info?files=1');
+  assert.deepEqual([fits.projects, fits.file_count, fits.max_files, fits.too_many], [5, 12, 20, false]);
+  const restorable = await call(other, 'GET', '/api/backup?files=1');
+  assert.equal(restorable.status, 200, 'exactly 20 entries');
+  assert.equal((await unzip(restorable.buffer)).size, 20);
+
+  write(notes.folder, 'one-more.md', 'too many now');
+  const info = await ok(other, 'GET', '/api/backup/info?files=1');
+  assert.equal(info.too_many, true);
+  const refused = await call(other, 'GET', '/api/backup?files=1');
+  assert.equal(refused.status, 413);
+  assert.match(refused.json.error, /The projects hold 13 files together, more than a backup can hold \(20 files\)/);
+  assert.equal((await call(other, 'GET', '/api/backup?files=0')).status, 200, 'without the files it is fine');
+
+  const files = Object.fromEntries(Array.from({ length: 18 }, (_, i) => [`files/30/f${i}.txt`, 'x']));
+  const tooMany = await call(other, 'POST', '/api/backup/import', { raw: await craftedBackup([{ id: 30, name: 'Many files', agent: 'claude' }], files) });
+  assert.equal(tooMany.status, 413);
+  assert.match(tooMany.json.error, /holds more than 20 files, more than can be restored/);
+  assert.ok(!(await ok(other, 'GET', '/api/projects')).some((p) => p.name === 'Many files'));
+});
+
+test('an upload that stops arriving is ended, and the next restore can start', async () => {
+  // This copy of the app ends an upload after 2 seconds without anything arriving. There is no limit for the whole
+  // upload: a large backup over a slow connection takes as long as it takes.
+  const started = Date.now();
+  const ended = await new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: other.port,
+      method: 'POST',
+      path: '/api/backup/import',
+      headers: { Host: '127.0.0.1', 'Content-Type': 'application/octet-stream', 'Content-Length': 100_000 },
+    });
+    req.on('response', (res) => resolve(`answered ${res.statusCode}`));
+    req.on('error', (err) => resolve(err.code ?? err.message));
+    req.on('close', () => resolve('closed'));
+    req.write(Buffer.alloc(1000)); // and then nothing more
+  });
+  const took = Date.now() - started;
+  assert.ok(took >= 1500 && took < 20_000, `ended after ${took} ms (${ended})`);
+  // The app removes the part that arrived right after it ended the connection.
+  const leftOver = () => fs.readdirSync(path.join(other.dir, 'data', 'tmp')).filter((n) => n.startsWith('backup-upload-'));
+  for (let i = 0; i < 50 && leftOver().length; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(leftOver(), [], 'the part that arrived is removed');
+
+  const after = await ok(other, 'POST', '/api/backup/import', { raw: await craftedBackup([{ id: 31, name: 'After a stalled upload', agent: 'claude' }]) });
+  assert.deepEqual(after.imported.map((p) => p.name), ['After a stalled upload'], 'no restore is still "running"');
+});
+
 test('the web version puts restored projects in its own projects folder, never in a folder that has files', async () => {
   const before = await ok(web, 'GET', '/api/state');
   assert.equal(before.server_mode, true);
@@ -439,6 +507,72 @@ test('names this computer cannot store are left out and reported; damaged files 
   assert.match(relative.json.error, /full path/);
 });
 
+test('a restore reads only the memory of the projects in the list, and refuses lists that would take too much memory', async () => {
+  // A memory list of a project that is not in the backup's list is never read (this one is not even JSON).
+  const listed = await ok(target, 'POST', '/api/backup/import', {
+    raw: await craftedBackup([{ id: 60, name: 'Listed', agent: 'claude' }], {
+      'memory/60.json': JSON.stringify([{ path: '/memories/notes/kept.md', content: 'kept' }]),
+      'memory/61.json': 'not JSON at all',
+    }),
+  });
+  assert.deepEqual(listed.imported.map((p) => p.name), ['Listed']);
+  const id = listed.imported[0].id;
+  assert.equal((await ok(target, 'GET', `/api/projects/${id}/memory`)).find((e) => e.path === '/memories/notes/kept.md').content, 'kept');
+
+  // Very many tiny values ("[{},{},…]") take far more memory than the file is large: counted before it is read.
+  const { jsonValues } = await import('../src/backup.js');
+  assert.equal(jsonValues(Buffer.from('[{"a":"x,{[\\"y"},1]')), 3, 'only what is outside strings counts');
+  const tiny = await call(target, 'POST', '/api/backup/import', {
+    raw: await craftedBackup([{ id: 62, name: 'Tiny values', agent: 'claude' }], { 'memory/62.json': `[${'{},'.repeat(1_000_000)}{}]` }),
+  });
+  assert.equal(tiny.status, 400);
+  assert.match(tiny.json.error, /memory\/62\.json is too large/);
+
+  // All lists together: at most 256 MB (here 5 x 60 MB, packed small).
+  const spaces = Buffer.alloc(60 * 1024 * 1024, 0x20);
+  const projects = [63, 64, 65, 66, 67].map((n) => ({ id: n, name: `Too much memory ${n}`, agent: 'claude' }));
+  const memory = Object.fromEntries(projects.map((p) => [`memory/${p.id}.json`, spaces]));
+  const tooMuch = await call(target, 'POST', '/api/backup/import', { raw: await craftedBackup(projects, memory) });
+  assert.equal(tooMuch.status, 413);
+  assert.match(tooMuch.json.error, /lists of projects and memory in this backup are 300\.0 MB together, more than can be restored \(256\.0 MB\)/);
+  const names = (await ok(target, 'GET', '/api/projects')).map((p) => p.name);
+  assert.ok(!names.some((n) => n === 'Tiny values' || n.startsWith('Too much memory')), 'nothing was restored');
+});
+
+test('a project number from a backup is kept only when it is a sensible one', async () => {
+  const report = await ok(target, 'POST', '/api/backup/import', {
+    raw: await craftedBackup([
+      { id: Number.MAX_SAFE_INTEGER, name: 'Big number', agent: 'claude' },
+      { id: 2_000_000_000, name: 'Bigger than allowed', agent: 'kimi' },
+      { id: 1e30, name: 'Not a safe number', agent: 'claude' },
+    ]),
+  });
+  assert.equal(report.imported.length, 3);
+  for (const p of report.imported) assert.ok(p.id < 1000, `${p.name}: number ${p.id}`);
+  assert.match(report.imported.find((p) => p.name === 'Big number').number_note, /Number 9007199254740991 is larger than a project number can be here, so it got number \d+/);
+  assert.match(report.imported.find((p) => p.name === 'Bigger than allowed').number_note, /Number 2000000000 is larger/);
+  assert.match(report.imported.find((p) => p.name === 'Not a safe number').number_note, /^It got number \d+\.$/);
+  // Everything still works afterwards, and the next project gets the next small number.
+  const next = await ok(target, 'POST', '/api/projects', { json: { name: 'After big numbers', agent: 'claude', folder: path.join(target.dir, 'projects', 'After big numbers') } });
+  assert.equal(next.id, Math.max(...report.imported.map((p) => p.id)) + 1);
+  assert.ok((await ok(target, 'GET', '/api/projects')).some((p) => p.name === 'After big numbers'));
+  assert.equal((await call(target, 'GET', '/api/state')).status, 200);
+});
+
+test('files that could be run where the backup was made can be run after a restore (Linux and Mac)', { skip: process.platform === 'win32' && 'Windows has no such mark on files' }, async () => {
+  const report = await ok(target, 'POST', '/api/backup/import', {
+    raw: await craftedBackup([{ id: 70, name: 'Runnable', agent: 'claude' }], {
+      'files/70/run.sh': ['#!/bin/sh\necho hi\n', { mode: 0o100755 }],
+      'files/70/notes.txt': ['plain', { mode: 0o100666 }],
+    }),
+  });
+  const folder = report.imported.find((p) => p.name === 'Runnable').folder;
+  assert.equal(fs.statSync(path.join(folder, 'run.sh')).mode & 0o111, 0o111);
+  const plain = fs.statSync(path.join(folder, 'notes.txt')).mode;
+  assert.equal(plain & 0o111, 0);
+  assert.equal(plain & 0o002, 0, 'who may change it stays as this computer sets it');
+});
+
 test('every setting is either carried over, kept out as a secret, or kept on its own computer', async () => {
   const { DEFAULTS } = await import('../src/settings.js');
   const { PORTABLE_SETTINGS, SECRET_SETTINGS, LOCAL_SETTINGS } = await import('../src/backup.js');
@@ -449,7 +583,7 @@ test('every setting is either carried over, kept out as a secret, or kept on its
 });
 
 test('project numbers are never given out twice, also with numbers kept by a restore', async () => {
-  const { createProject, deleteProject, lastProjectNumber } = await import('../src/projects.js');
+  const { createProject, deleteProject, lastProjectNumber, getProject, MAX_PROJECT_NUMBER } = await import('../src/projects.js');
   const { db } = await import('../src/db.js');
   assert.match(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'projects'").get().sql, /AUTOINCREMENT/);
   const folder = path.join(tmp, 'unit', 'projects', 'x');
@@ -464,4 +598,14 @@ test('project numbers are never given out twice, also with numbers kept by a res
   const kept = createProject({ name: 'Kept', agent: 'claude', folder }, { id: c.id + 10 });
   assert.equal(kept.id, c.id + 10);
   assert.equal(createProject({ name: 'After', agent: 'claude', folder }).id, c.id + 11, 'later projects get higher numbers');
+
+  // A number beyond what can be read back would break every list of projects: such a number is never given.
+  for (const id of [Number.MAX_SAFE_INTEGER, MAX_PROJECT_NUMBER + 1, 2.5]) {
+    assert.throws(() => createProject({ name: 'Huge', agent: 'claude', folder }, { id }), /not free/, String(id));
+  }
+  const highest = createProject({ name: 'Highest', agent: 'claude', folder }, { id: MAX_PROJECT_NUMBER });
+  const later = createProject({ name: 'Later', agent: 'claude', folder });
+  assert.equal(later.id, MAX_PROJECT_NUMBER + 1);
+  assert.equal(getProject(later.id).name, 'Later');
+  assert.equal(highest.id, MAX_PROJECT_NUMBER);
 });

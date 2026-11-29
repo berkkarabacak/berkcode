@@ -919,6 +919,10 @@ async function listen(firstPort) {
   const tries = SERVER_MODE ? 1 : 20;
   for (let port = firstPort; port < firstPort + tries; port++) {
     const server = http.createServer(app);
+    // No time limit for a whole request (Node's own is 5 minutes): restoring a large backup is one upload that can take
+    // much longer. The headers still have to arrive within a minute (headersTimeout), and src/backup.js ends an upload
+    // that stops arriving.
+    server.requestTimeout = 0;
     try {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
