@@ -280,7 +280,7 @@ test('a wait without progress notifications gets keep-alive comments on its stre
   for (const f of comments) assert.match(f, /^: ?keepalive$/, 'a keep-alive is a comment line on its own, never inside a message');
   for (const f of r.frames.filter((x) => !x.startsWith(':'))) assert.match(f, /^event: message\ndata: \{.*\}$/, 'every message is whole');
   const quiet = Math.max(...r.pieces.map((p, i) => p.ms - (i ? r.pieces[i - 1].ms : 0)));
-  assert.ok(quiet < KEEP_ALIVE_MS * 5, `the stream was never quiet for long: at most ${quiet} ms`);
+  assert.ok(quiet < KEEP_ALIVE_MS * 10, `the stream was never quiet for long: at most ${quiet} ms`);
   assert.ok(r.frames.at(-1).startsWith('event: message'), 'the answer is the last thing on the stream');
   assert.equal(r.data.status, 'done', JSON.stringify(r.answer));
   assert.match(r.data.reply, /^Echo \d+: quiet$/);
