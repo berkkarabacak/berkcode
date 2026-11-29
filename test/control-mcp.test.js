@@ -96,18 +96,28 @@ async function waitUp(server) {
 
 let desktop;
 let web;
+let waits;
 let client;
+let waitsClient;
+// The server for the long waits, made short: a keep-alive every 200 ms, and at most 6 seconds for a call without
+// progress notifications (the real ones: 15 seconds and 280 seconds).
+const KEEP_ALIVE_MS = 200;
+const SILENT_MAX_WAIT = 6;
 
 before(async () => {
   desktop = startServer('desktop');
   web = startServer('web', { RUNNER_SERVER: '1' });
-  await Promise.all([waitUp(desktop), waitUp(web)]);
+  waits = startServer('waits', { RUNNER_MCP_KEEPALIVE_MS: String(KEEP_ALIVE_MS), RUNNER_MCP_SILENT_MAX_WAIT: String(SILENT_MAX_WAIT) });
+  await Promise.all([waitUp(desktop), waitUp(web), waitUp(waits)]);
   client = new Client({ name: 'test-master', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${desktop.port}/api/mcp`)));
+  waitsClient = new Client({ name: 'test-waits', version: '1.0.0' });
+  await waitsClient.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${waits.port}/api/mcp`)));
 });
 
 after(async () => {
   await client?.close().catch(() => {});
+  await waitsClient?.close().catch(() => {});
   for (const child of children) {
     if (child.exitCode === null) {
       const exited = new Promise((r) => child.once('exit', r));
@@ -226,6 +236,89 @@ test('a long wait sends progress notifications to clients that ask for them', as
   assert.ok(!r.isError, r.text);
   assert.match(r.data.reply, /: slow one$/);
   assert.ok(progress >= 1, `progress notifications: ${progress}`);
+});
+
+/**
+ * A tool call the way a plain program makes it (one POST, the answer read as it streams, like fetch): every piece of
+ * the stream with the time it came, the SSE frames, and the JSON-RPC answer with its parsed text (`data`).
+ */
+function streamCall(server, name, args, meta) {
+  const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }));
+  const headers = { 'Content-Type': 'application/json', 'Content-Length': body.length, Accept: 'application/json, text/event-stream' };
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const req = http.request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/mcp', headers }, (res) => {
+      const pieces = [];
+      res.setEncoding('utf8');
+      res.on('data', (text) => pieces.push({ ms: Date.now() - started, text }));
+      res.on('error', reject);
+      res.on('end', () => {
+        const text = pieces.map((p) => p.text).join('');
+        const frames = text.split('\n\n').filter((f) => f.trim());
+        const messages = frames.filter((f) => !f.startsWith(':')).map((f) => JSON.parse(f.split('\n').find((l) => l.startsWith('data: ')).slice(6)));
+        const answer = messages.find((m) => m.id === 1);
+        let data = null;
+        try {
+          data = JSON.parse(answer.result.content[0].text);
+        } catch {
+          /* an error */
+        }
+        resolve({ status: res.statusCode, type: res.headers['content-type'], ms: Date.now() - started, pieces, frames, messages, answer, data });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+let waitsProject;
+
+test('a wait without progress notifications gets keep-alive comments on its stream, and still ends with a normal answer', async () => {
+  waitsProject = (await streamCall(waits, 'create_project', { name: 'Quiet waits', agent: 'kimi', brief: 'A project to check long waits without progress.' })).data.id;
+  assert.ok(waitsProject, 'the project was made');
+  const r = await streamCall(waits, 'send_message', { project: waitsProject, message: '[fake:wait=2000] [fake:echo] quiet', wait_seconds: 30 });
+  assert.equal(r.status, 200);
+  assert.match(r.type, /^text\/event-stream/);
+  const comments = r.frames.filter((f) => f.startsWith(':'));
+  assert.ok(comments.length >= 5, `keep-alive comments while the agent worked: ${comments.length}`);
+  for (const f of comments) assert.match(f, /^: ?keepalive$/, 'a keep-alive is a comment line on its own, never inside a message');
+  for (const f of r.frames.filter((x) => !x.startsWith(':'))) assert.match(f, /^event: message\ndata: \{.*\}$/, 'every message is whole');
+  const quiet = Math.max(...r.pieces.map((p, i) => p.ms - (i ? r.pieces[i - 1].ms : 0)));
+  assert.ok(quiet < KEEP_ALIVE_MS * 10, `the stream was never quiet for long: at most ${quiet} ms`);
+  assert.ok(r.frames.at(-1).startsWith('event: message'), 'the answer is the last thing on the stream');
+  assert.equal(r.data.status, 'done', JSON.stringify(r.answer));
+  assert.match(r.data.reply, /^Echo \d+: quiet$/);
+  assert.equal(r.data.wait_note, undefined, 'the reply came within the wait');
+
+  // The MCP SDK's own client (the one Claude Code uses) skips the comments too.
+  const sdk = await waitsClient.callTool({ name: 'send_message', arguments: { project: waitsProject, message: '[fake:wait=1500] [fake:echo] heard', wait_seconds: 30 } }, undefined, { timeout: 60_000 });
+  assert.match(JSON.parse(sdk.content[0].text).reply, /^Echo \d+: heard$/);
+});
+
+test('a wait without progress notifications that the server cuts short says so, and the ticket goes on', async () => {
+  const { tools } = await waitsClient.listTools();
+  const waitHelp = tools.find((t) => t.name === 'wait_for_reply').inputSchema.properties.wait_seconds.description;
+  assert.match(waitHelp, new RegExp(`at most ${SILENT_MAX_WAIT} for a client that asks for no progress notifications`));
+  assert.match(waitHelp, /the agent keeps working/);
+
+  const r = await streamCall(waits, 'send_message', { project: waitsProject, message: '[fake:slow] take your time', wait_seconds: 600 });
+  assert.equal(r.data.status, 'working', JSON.stringify(r.answer));
+  assert.ok(r.ms >= SILENT_MAX_WAIT * 1000 - 500 && r.ms < SILENT_MAX_WAIT * 1000 + 5000, `answered after ${r.ms} ms`);
+  assert.match(r.data.ticket, /^t_[0-9a-f]+$/);
+  assert.match(r.data.next, /Call wait_for_reply with ticket/);
+  assert.equal(
+    r.data.wait_note,
+    `Waited ${SILENT_MAX_WAIT} of the 600 seconds asked for: without progress notifications a call waits at most ${SILENT_MAX_WAIT} seconds. The agent keeps working.`
+  );
+  assert.ok(r.frames.filter((f) => f.startsWith(':')).length >= 10, 'keep-alive comments all along');
+
+  // A client that asks for progress waits as long as it asked, and gets no such note.
+  const followed = await streamCall(waits, 'wait_for_reply', { ticket: r.data.ticket, wait_seconds: 1 }, { progressToken: 'p1' });
+  assert.equal(followed.data.status, 'working');
+  assert.equal(followed.data.wait_note, undefined);
+  assert.ok(followed.messages.some((m) => m.method === 'notifications/progress'), 'it got progress notifications');
+  assert.equal((await streamCall(waits, 'stop', { project: waitsProject })).data.stopped, true);
+  assert.equal((await streamCall(waits, 'wait_for_reply', { ticket: r.data.ticket, wait_seconds: 30 })).data.status, 'stopped');
 });
 
 test("the agent's work can be checked (files, memory, conversation) and undone", async () => {

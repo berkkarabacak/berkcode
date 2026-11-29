@@ -47,7 +47,8 @@ claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/
 `permissions.allow` in `~/.claude/settings.json`. Ask the user before doing that.
 
 **Timeouts.** You don't need to configure anything. A call that waits streams progress notifications, so Claude Code
-keeps it alive. Do not set a per-server `timeout` lower than the `wait_seconds` you use.
+keeps it alive, and a keep-alive every 15 seconds for everything in between. Do not set a per-server `timeout` lower
+than the `wait_seconds` you use.
 
 **Optional: load this guide in every session** by installing it as a skill (ask the user first):
 
@@ -210,12 +211,14 @@ The agents cannot see your context, so make every message self-contained:
 ### Waiting
 - `send_message` waits up to `wait_seconds` and returns as soon as the reply is there.
   - The default is 200; at most 600 (Claude Code supports that, because it receives progress).
+  - A client that asks for no progress notifications (a script, for example) waits at most 280 seconds per call. When
+    that cuts a longer wait short, the answer says so in `wait_note`, with the ticket as usual.
   - Plain answers usually take 10 to 60 seconds; coding tasks take 1 to 15 minutes.
 - When you get a ticket, call `wait_for_reply` with it, for example with `"wait_seconds": 600`, until the status is
   final.
-- **Never send a message again because a call failed or timed out:** it may have arrived. Check with `wait_for_reply`
-  and the `project`, or with `get_conversation`. Tickets are lost when the app restarts; the `project` form always
-  works.
+- **Never send a message again because a call failed, timed out or was cut off** (for example "terminated"): it may
+  have arrived, and the agent keeps working. Check with `wait_for_reply` and the same ticket or the `project`, or with
+  `get_conversation`. Tickets are lost when the app restarts; the `project` form always works.
 - To run things in parallel, give independent work to separate projects (each has its own folder) and wait for each
   one.
 
@@ -275,6 +278,7 @@ The agents cannot see your context, so make every message self-contained:
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | The app restarted: `wait_for_reply` with the `project`. |
+| A call that waited ends with an error such as "terminated" | The connection was cut, not the agent's work: `wait_for_reply` with the same ticket. Never send the message again. |
 | "The agent of … is already working" (from `run_now`) | `wait_for_reply` with the `project`, or `stop` it first, if the user agrees. |
 
 ## 8. Example session
