@@ -1346,6 +1346,99 @@ function wireAccessTokens() {
   });
 }
 
+const sizeText = (bytes) =>
+  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What a restore did, in plain words (the report of POST /api/backup/import). */
+function restoreReportHtml(r) {
+  const from = `${r.from.made_by === 'web' ? 'the web version' : 'the app on a computer'}${r.from.app_version ? `, version ${esc(r.from.app_version)}` : ''}${r.from.created_at ? `, ${esc(fmtTime(r.from.created_at))}` : ''}`;
+  const parts = [`<p class="field-msg ${r.imported.length ? 'ok' : ''}">${r.imported.length ? `✓ ${plural(r.imported.length, 'project')} restored` : 'No projects were added'} from the backup (made by ${from}).</p>`];
+  if (r.imported.length) {
+    parts.push(`<h3>Restored</h3><ul class="plain">${r.imported.map((p) => `<li><a href="#/project/${p.id}">${esc(p.name)}</a> ${agentBadge(p.agent)}
+      <div class="muted small">${p.number_note ? esc(p.number_note) : `Number ${p.id}, as before.`} Memory: ${plural(p.memory_entries, 'entry', 'entries')}.${p.files == null ? '' : ` Files: ${p.files}.`} Folder: <span class="mono">${esc(p.folder)}</span></div></li>`).join('')}</ul>`);
+  }
+  if (r.skipped.length) {
+    parts.push(`<h3>Skipped</h3><ul class="plain">${r.skipped.map((p) => `<li><b>${esc(p.name)}</b>${p.old_id ? ` <span class="muted small">(number ${p.old_id})</span>` : ''}<div class="muted small">${esc(p.reason)}</div></li>`).join('')}</ul>`);
+  }
+  parts.push(r.settings_changed.length
+    ? `<h3>Settings changed</h3><ul class="plain">${r.settings_changed.map((s) => `<li>${esc(s.label)}: ${esc(s.from)} → <b>${esc(s.to)}</b></li>`).join('')}</ul>`
+    : '<p class="muted small">The settings here were already the same as in the backup.</p>');
+  if (r.problems.length) parts.push(`<h3>Problems</h3><ul class="plain">${r.problems.map((t) => `<li class="field-msg bad">${esc(t)}</li>`).join('')}</ul>`);
+  if (r.set_again.length) parts.push(`<div class="hint-box" style="margin-top:14px"><b>Set these up again here:</b><ul>${r.set_again.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`);
+  return parts.join('');
+}
+
+/** Settings → Move or back up: downloading a backup, and restoring one. */
+function wireBackup() {
+  const msg = $('#backup-msg');
+  api('GET', '/api/backup/info')
+    .then((info) => {
+      if (info.projects_folder && $('#restore-folder') && !$('#restore-folder').value) $('#restore-folder').value = info.projects_folder;
+    })
+    .catch(() => {});
+  $('#backup-download').addEventListener('click', async () => {
+    const withFiles = $('#backup-files').checked;
+    msg.className = 'field-msg';
+    msg.textContent = withFiles ? 'Counting the project files…' : '';
+    let info;
+    try {
+      info = await api('GET', `/api/backup/info?files=${withFiles ? 1 : 0}`);
+    } catch (err) {
+      msg.className = 'field-msg bad';
+      msg.textContent = err.message;
+      return;
+    }
+    if (withFiles && (info.too_large || info.busy.length)) {
+      msg.className = 'field-msg bad';
+      msg.textContent = info.too_large
+        ? `The project files are ${sizeText(info.file_bytes)} together, more than a backup can hold (${sizeText(info.limit_bytes)}). Download the backup without project files, and copy the large project folders separately.`
+        : `An agent is working on ${info.busy.join(', ')} right now, so its files are changing. Wait until it has finished (or stop it), then download the backup with project files.`;
+      return;
+    }
+    // The browser saves the file and stays on this page.
+    const link = document.createElement('a');
+    link.href = `/api/backup?files=${withFiles ? 1 : 0}`;
+    link.download = '';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    msg.className = 'field-msg ok';
+    msg.textContent = `✓ The backup is being downloaded: ${plural(info.projects, 'project')}, ${withFiles ? `with ${plural(info.file_count, 'project file')} (${sizeText(info.file_bytes)})` : 'without project files'}. Keep it private: the project files and the memory may hold things only you should see.`;
+  });
+  $('#restore-browse').addEventListener('click', () => browseFolder($('#restore-folder'), $('#restore-browse')));
+  $('#restore-start').addEventListener('click', async () => {
+    const button = $('#restore-start');
+    const out = $('#restore-report');
+    const file = $('#restore-file').files[0];
+    if (!file) {
+      out.innerHTML = '<p class="field-msg bad">Choose the backup file first (a ZIP file made with "Download backup").</p>';
+      return;
+    }
+    const folder = state.serverMode ? '' : $('#restore-folder').value.trim();
+    const ok = await confirmModal(
+      'Restore from this backup?',
+      `<b>${esc(file.name)}</b> (${sizeText(file.size)}): the projects that are not here yet are added, with their schedules switched off. Projects with the same name as one here are skipped. The settings in the backup replace the ones here.${folder ? `<br/><br/>The project folders go into <span class="mono">${esc(folder)}</span>.` : ''}`,
+      'Restore',
+      false
+    );
+    if (!ok) return;
+    button.disabled = true;
+    out.innerHTML = `<p class="field-msg">Restoring the backup (${sizeText(file.size)})… This can take a while for a large backup.</p>`;
+    try {
+      const r = await api('POST', `/api/backup/import${folder ? `?folder=${encodeURIComponent(folder)}` : ''}`, file);
+      if (!$('#restore-report')) return;
+      out.innerHTML = restoreReportHtml(r);
+      $('#restore-file').value = '';
+      refreshSidebar();
+    } catch (err) {
+      if ($('#restore-report')) out.innerHTML = `<p class="field-msg bad">${esc(err.message)}</p>`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 async function renderSettings() {
   const stale = routeGuard();
   await refreshState();
@@ -1439,9 +1532,24 @@ async function renderSettings() {
            ${commandBox(mcpCommand(`http://127.0.0.1:${location.port || 4280}/api/mcp`))}
            <p class="muted small">Then ask Claude Code, for example: "Use agent-runner to have Kimi build a small to-do website, and check its work." It works while this app is running.</p>`}
     </div>
+    <div class="panel" id="backup" style="margin-top:24px">
+      <h2 style="margin-top:0">Move or back up</h2>
+      <p class="muted small">A backup is one ZIP file with your settings and every project: its brief, standing task, agent, model, limits and schedule, and its memory. Restore it in another copy of the app, for example to move from the app on your computer to the web version, or back. Your Claude API key, the sign-in password and the logins of Kimi and ChatGPT are never in it, and neither are the run history and the conversations.</p>
+      <label class="inline-choice"><input type="checkbox" id="backup-files"/> Include project files (without node_modules folders, which the agent installs again)</label>
+      <div class="row" style="margin-top:14px"><button class="primary" type="button" id="backup-download">Download backup</button></div>
+      <div class="field-msg" id="backup-msg"></div>
+      <h3>Restore from a backup</h3>
+      <p class="muted small">Projects that are not here yet are added, under their old numbers where those are free here, and with their schedules switched off. A project with the same name as one here is skipped, never overwritten. The settings in the backup (limits per run, monthly cap and the others above) replace the ones here.</p>
+      <div class="desktop-only">
+        <label>Put the project folders in <span class="hint">each project gets a new folder in it, named after the project</span></label>
+        <div class="row"><input type="text" id="restore-folder" style="flex:1"/><button type="button" id="restore-browse">Browse…</button></div>
+      </div>
+      <div class="row" style="margin-top:14px"><input type="file" id="restore-file" accept=".zip,application/zip"/><button type="button" id="restore-start">Restore</button></div>
+      <div id="restore-report"></div>
+    </div>
     <div class="panel desktop-only" style="margin-top:24px">
       <h2 style="margin-top:0">Moving the app to another computer</h2>
-      <p class="muted small">Everything lives in the app folder: the app, its settings and API key, the memory and run history of every project, and the project folders in its "projects" folder.</p>
+      <p class="muted small">Everything lives in the app folder: the app, its settings and API key, the memory and run history of every project, and the project folders in its "projects" folder. To move to the web version instead, use <b>Move or back up</b> above.</p>
       <ol class="steps">
         <li>Press <b>Shut down app</b> below, so everything is saved.</li>
         <li>Copy the whole app folder to the other computer, for example with a USB stick:<br/><span class="mono small" id="app-folder">…</span> <button class="small" id="open-app">Open app folder</button></li>
@@ -1607,6 +1715,7 @@ async function renderSettings() {
   $('#codex-check').addEventListener('click', () => showCodex(true));
   if (state.serverMode) wireAccessTokens();
   else wireCopyButtons($('#claude-code'));
+  wireBackup();
   $('#open-app').addEventListener('click', () => attempt(() => api('POST', '/api/open', { what: 'app' })));
   $('#password-form').addEventListener('submit', async (e) => {
     e.preventDefault();

@@ -152,6 +152,7 @@ input[type=text], input[type=number], input[type=password], input[type=time], se
 input:focus, select:focus, textarea:focus { outline: 2px solid rgba(217, 119, 87, .35); outline-offset: 0; border-color: var(--accent); }
 input[type=number] { width: 140px; }
 input[type=time] { width: 140px; }
+input[type=file] { font: inherit; font-size: 14px; flex: 1; min-width: 0; }
 textarea { min-height: 120px; resize: vertical; font-family: inherit; line-height: 1.45; }
 textarea.big { min-height: 260px; }
 textarea.code { font-family: var(--mono); font-size: 13px; }

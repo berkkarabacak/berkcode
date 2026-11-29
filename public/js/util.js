@@ -48,11 +48,13 @@ export const state = {
   drafts: {},
 };
 
+/** Calls the app's API. `body`: sent as JSON, or as it is when it is a file (a Blob). */
 export async function api(method, url, body) {
+  const file = body instanceof Blob;
   const res = await fetch(url, {
     method,
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: file ? { 'Content-Type': 'application/octet-stream' } : body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: file ? body : body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && data.sign_in) {
