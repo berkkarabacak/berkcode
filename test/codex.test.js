@@ -21,7 +21,7 @@ const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
 const { createProject, getProject, setProjectFields, updateProject } = await import('../src/projects.js');
 const { ensureStandardEntries, getEntry } = await import('../src/memory.js');
 const { startRun, stopRun, activeRunId, sendMessage, freshSessionReason } = await import('../src/runner.js');
-const { codexStatus, invalidateCodexStatus, codexHome, codexSetupScript } = await import('../src/agents/codexInfo.js');
+const { codexStatus, peekCodexStatus, invalidateCodexStatus, codexHome, codexSetupScript } = await import('../src/agents/codexInfo.js');
 const { CODEX_RULES } = await import('../src/agents/codex.js');
 const { db } = await import('../src/db.js');
 
@@ -128,6 +128,30 @@ test('not signed in, or signed in with an API key: a plain message, and Codex is
   } finally {
     delete process.env.FAKE_CODEX_AUTH;
     delete process.env.FAKE_CODEX_APPSERVER;
+    invalidateCodexStatus();
+  }
+});
+
+test('the readiness check answers at once: an answer older than 10 minutes comes back while Codex is asked again in the background', async (t) => {
+  const first = await codexStatus({ refresh: true });
+  assert.equal(first.loggedIn, true, first.message);
+  const probes = () => starts().filter((x) => x.command === 'app-server').length;
+  const before = probes();
+  assert.equal(await codexStatus(), first);
+  assert.equal(probes(), before, 'within 10 minutes Codex is not asked again');
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  process.env.FAKE_CODEX_AUTH = '0';
+  try {
+    t.mock.timers.tick(11 * 60_000);
+    assert.equal(await codexStatus(), first, 'the last known answer, without waiting for Codex');
+    for (let i = 0; i < 100 && peekCodexStatus() === first; i++) await sleep(100);
+    assert.equal(peekCodexStatus().loggedIn, false, 'meanwhile Codex was asked again, and its new answer is kept');
+    assert.equal(probes(), before + 1);
+    assert.equal(await codexStatus(), peekCodexStatus(), 'which the next page gets at once');
+  } finally {
+    delete process.env.FAKE_CODEX_AUTH;
+    t.mock.timers.reset();
     invalidateCodexStatus();
   }
 });

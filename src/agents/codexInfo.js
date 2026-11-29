@@ -286,11 +286,22 @@ export function codexStatusAge() {
   return cache ? Date.now() - cache.at : Infinity;
 }
 
-/** Returns { installed, path, version, loggedIn, plan, models, preferredModel, message }. Cached for 10 minutes. */
+/**
+ * Returns { installed, path, version, loggedIn, plan, models, preferredModel, message }. The last known answer comes at
+ * once, so no page waits for Codex to start; one older than 10 minutes is checked again in the background. `refresh`
+ * waits for a new check ("Check again").
+ */
 export async function codexStatus({ refresh = false } = {}) {
-  if (!refresh && cache && Date.now() - cache.at < 10 * 60_000) return cache.value;
-  if (inflight) return inflight;
-  inflight = (async () => {
+  if (!refresh && cache) {
+    if (Date.now() - cache.at >= 10 * 60_000) check().catch(() => {});
+    return cache.value;
+  }
+  return check();
+}
+
+/** Checks Codex, one check at a time, and keeps the answer. */
+function check() {
+  inflight ??= (async () => {
     const cmd = codexCommand();
     if (!cmd) return { installed: false, loggedIn: false, models: [], preferredModel: null, message: MESSAGES.notInstalled };
     let version = null;
@@ -311,12 +322,13 @@ export async function codexStatus({ refresh = false } = {}) {
       if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : MESSAGES.notLoggedIn };
       return { ...base, loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
     }
-  })();
-  try {
-    const value = await inflight;
-    cache = { at: Date.now(), value };
-    return value;
-  } finally {
-    inflight = null;
-  }
+  })()
+    .then((value) => {
+      cache = { at: Date.now(), value };
+      return value;
+    })
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
 }

@@ -483,9 +483,9 @@ async function ensureAgentReady(p) {
   if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
   if (p.agent === 'kimi') {
     const kimi = await kimiStatus();
-    if (!kimi.installed) throw httpError(400, 'Kimi Code CLI is not installed on this computer. Open Settings and press "Install Kimi Code CLI".');
-    if (!kimi.loggedIn) {
+    if (!kimi.installed || !kimi.loggedIn) {
       const fresh = await kimiStatus({ refresh: true });
+      if (!fresh.installed) throw httpError(400, 'Kimi Code CLI is not installed on this computer. Open Settings and press "Install Kimi Code CLI".');
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }

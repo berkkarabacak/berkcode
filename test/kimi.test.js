@@ -19,6 +19,7 @@ const { createProject, getProject, setProjectFields, updateProject, effectiveLim
 const { ensureStandardEntries, getEntry } = await import('../src/memory.js');
 const { startRun, stopRun, activeRunId, sessionBudget } = await import('../src/runner.js');
 const { setSetting } = await import('../src/settings.js');
+const { kimiStatus, peekKimiStatus, invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
 const { db } = await import('../src/db.js');
 
 const app = express();
@@ -276,6 +277,26 @@ test('a logged-out Kimi gives a clear message', async () => {
     assert.match(run.error, /not logged in.*kimi login/);
   } finally {
     delete process.env.FAKE_KIMI_AUTH;
+  }
+});
+
+test('the readiness check answers at once: an answer older than 10 minutes comes back while Kimi is asked again in the background', async (t) => {
+  const first = await kimiStatus({ refresh: true });
+  assert.equal(first.loggedIn, true, first.message);
+  assert.equal(await kimiStatus(), first);
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  process.env.FAKE_KIMI_AUTH = '1';
+  try {
+    t.mock.timers.tick(11 * 60_000);
+    assert.equal(await kimiStatus(), first, 'the last known answer, without waiting for Kimi');
+    for (let i = 0; i < 100 && peekKimiStatus() === first; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(peekKimiStatus().loggedIn, false, 'meanwhile Kimi was asked again, and its new answer is kept');
+    assert.equal(await kimiStatus(), peekKimiStatus(), 'which the next page gets at once');
+  } finally {
+    delete process.env.FAKE_KIMI_AUTH;
+    t.mock.timers.reset();
+    invalidateKimiStatus();
   }
 });
 

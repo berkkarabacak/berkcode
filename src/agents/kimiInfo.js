@@ -129,11 +129,22 @@ export function kimiStatusAge() {
   return cache ? Date.now() - cache.at : Infinity;
 }
 
-/** Returns { installed, path, version, loggedIn, models, preferredModel, hasK31, message }. Cached for 10 minutes. */
+/**
+ * Returns { installed, path, version, loggedIn, models, preferredModel, hasK31, message }. The last known answer comes at
+ * once, so no page waits for Kimi to start; one older than 10 minutes is checked again in the background. `refresh`
+ * waits for a new check ("Check again").
+ */
 export async function kimiStatus({ refresh = false } = {}) {
-  if (!refresh && cache && Date.now() - cache.at < 10 * 60_000) return cache.value;
-  if (inflight) return inflight;
-  inflight = (async () => {
+  if (!refresh && cache) {
+    if (Date.now() - cache.at >= 10 * 60_000) check().catch(() => {});
+    return cache.value;
+  }
+  return check();
+}
+
+/** Checks Kimi, one check at a time, and keeps the answer. */
+function check() {
+  inflight ??= (async () => {
     const cmd = kimiCommand();
     if (!cmd) {
       return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. In Settings, press "Install Kimi Code CLI".' };
@@ -162,12 +173,13 @@ export async function kimiStatus({ refresh = false } = {}) {
     } catch (err) {
       return { installed: true, path: cmd.command, version, loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };
     }
-  })();
-  try {
-    const value = await inflight;
-    cache = { at: Date.now(), value };
-    return value;
-  } finally {
-    inflight = null;
-  }
+  })()
+    .then((value) => {
+      cache = { at: Date.now(), value };
+      return value;
+    })
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
 }

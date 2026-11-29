@@ -734,8 +734,11 @@ async function renderNewProject() {
 // ---- Setup tab
 
 async function renderSetupTab(el) {
+  const stale = routeGuard();
   const p = state.project;
+  el.innerHTML = '<p class="muted">Loading…</p>';
   const [, agentsInfo] = await Promise.all([loadModels(), loadAgents()]);
+  if (stale()) return;
   const s = state.settings;
   // Kimi and ChatGPT run on subscriptions: no dollar budget, and their model is chosen when a session starts.
   const subscription = isSubscription(p.agent);
