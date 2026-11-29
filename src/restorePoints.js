@@ -163,6 +163,15 @@ function zipPathFor(ref) {
   return ref.file ?? null;
 }
 
+/** Removes the zip restore points of a deleted project, whose folder was deleted too. Never throws. */
+export function removeRestorePoints(projectId) {
+  try {
+    fs.rmSync(path.join(BACKUP_DIR, `project-${Number(projectId)}`), { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    /* in use: they are only copies, and no project refers to them any more */
+  }
+}
+
 export function restorePointAvailable(ref) {
   if (!ref) return false;
   if (ref.type === 'git') return true;

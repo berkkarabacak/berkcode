@@ -51,6 +51,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
 - Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
+- delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
@@ -101,6 +102,23 @@ function nextAfter(row) {
   return /^(Step|Time) limit/.test(row.error ?? '') ? LIMIT_NEXT : undefined;
 }
 
+/** Why delete_project did not delete a project (err.refusal from deleteProjectFromApp in server.js), and what to do. */
+const DELETE_REFUSALS = {
+  working: {
+    reason: 'Its agent is working.',
+    next: (p) => `Wait for it with wait_for_reply (project ${p.id}), or stop it with stop; then delete the project.`,
+  },
+  queued: {
+    reason: 'Messages wait in its queue.',
+    next: (p) =>
+      `See them with queue (project ${p.id}, action "list"). Send held ones with "send_held" and wait for the replies, or take them out with "remove" or "clear" (ask the user first for messages you did not send); then delete the project.`,
+  },
+  in_use: {
+    reason: 'Its folder is in use by a window or program, so nothing was deleted.',
+    next: () => 'Try again once nothing has the folder open, or delete the project with delete_files false: its files then stay.',
+  },
+};
+
 /** A project by its id, its name, or a unique part of its name. */
 function resolveProject(ref) {
   const all = listProjects();
@@ -116,6 +134,14 @@ function resolveProject(ref) {
   }
   if (!p) throw new Error(`There is no project "${wanted}". Projects: ${names(all) || 'none yet'}.`);
   return getProject(p.id);
+}
+
+function itemsIn(folder) {
+  try {
+    return fs.readdirSync(folder).length;
+  } catch {
+    return 0;
+  }
 }
 
 function filesChanged(changed) {
@@ -470,16 +496,20 @@ function buildServer(helpers) {
         created = await helpers.updateProjectFromBody(getProject(created.id), drop({ turn_limit: steps, max_minutes: minutes }));
       }
       console.log(`Claude Code created the project "${created.name}" (${created.agent}).`);
-      return {
+      // A folder the app chose is always new or empty; a folder given here may hold files already (say, a deleted
+      // project's): say so, rather than let the agent start in them unnoticed.
+      const found = created.folder_by_app ? 0 : itemsIn(created.folder);
+      return drop({
         created: true,
         id: created.id,
         name: created.name,
         agent: created.agent,
         folder: created.folder,
+        note: found ? `This folder already held ${found} item${found === 1 ? '' : 's'}: the agent works with what is there.` : undefined,
         schedule: scheduleText(created),
         limits_per_session: limitsOf(created.agent, created.limits),
         next: `Give the agent its first task with send_message (project ${created.id}).`,
-      };
+      });
     }
   );
 
@@ -730,6 +760,33 @@ function buildServer(helpers) {
       const r = await helpers.restoreRunFolder(session_id);
       console.log(`Claude Code put the folder of the project "${p.name}" back to before session #${session_id}.`);
       return drop({ project: p.name, restored_to_before_session: session_id, files_that_could_not_be_replaced: r.problems });
+    },
+    { destructiveHint: true }
+  );
+
+  tool(
+    'delete_project',
+    "Deletes a project from the app: its schedule, sessions, conversations, memory and queue. Only for a project you created or the user named, and ask the user first unless they asked for it. confirm_name must be the project's exact name. The folder stays unless delete_files is true, and even then only a folder the app made itself is deleted, never one that was chosen for the project. Not while its agent works or messages wait in its queue.",
+    {
+      project: projectRef,
+      confirm_name: z.string().min(1).describe("The project's exact name, as list_projects shows it: a check that it is the project you mean"),
+      delete_files: z.boolean().optional().describe('Also delete the project folder, if the app made it itself (default false: the files stay)'),
+    },
+    async ({ project, confirm_name, delete_files }) => {
+      const p = resolveProject(project);
+      if (confirm_name !== p.name) {
+        throw new Error(`Nothing was deleted: project ${p.id} is called "${p.name}", not "${confirm_name}". Check that it is the project you mean; confirm_name must be its exact name.`);
+      }
+      let r;
+      try {
+        r = await helpers.deleteProjectFromApp(p, { deleteFiles: Boolean(delete_files) });
+      } catch (err) {
+        const refused = DELETE_REFUSALS[err.refusal];
+        if (!refused) throw err;
+        return { deleted: false, id: p.id, name: p.name, reason: refused.reason, next: refused.next(p) };
+      }
+      console.log(`Claude Code deleted the project "${p.name}"; its files: ${r.files}.`);
+      return drop(r);
     },
     { destructiveHint: true }
   );

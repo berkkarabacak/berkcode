@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { db, now } from './db.js';
 import { getSetting } from './settings.js';
-import { APP_ROOT, PROJECTS_DIR, isInside, canonicalPath } from './paths.js';
+import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 
 /**
  * Folders inside the app folder are stored relative to it, so the app folder can be copied to another
@@ -67,6 +67,7 @@ function hydrate(row) {
     ...row,
     folder,
     folder_in_app: Boolean(folder) && isInside(folder, PROJECTS_DIR),
+    folder_by_app: Boolean(row.folder_by_app),
     agent,
     schedule,
     enabled: Boolean(row.enabled),
@@ -102,12 +103,13 @@ export function createProject(data) {
   if (!agent) throw new Error('Choose which agent should work on the project.');
   const res = db
     .prepare(
-      `INSERT INTO projects(name, folder, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(name, folder, folder_by_app, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       data.name || 'New project',
       storeFolder(data.folder),
+      data.folder_by_app ? 1 : 0,
       data.task_prompt ?? '',
       agent,
       data.model || null,
@@ -134,6 +136,8 @@ export function updateProject(id, data) {
   if ('enabled' in data && data.enabled) {
     sets.push('paused_reason = NULL', 'consecutive_failures = 0');
   }
+  // A folder the owner chose (in Setup, or moved into the app folder) is his: it is never deleted with the project.
+  if ('folder' in data) sets.push('folder_by_app = 0');
   if (sets.length) db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...values, Number(id));
   return getProject(id);
 }
@@ -149,6 +153,27 @@ export function setProjectFields(id, fields) {
 
 export function deleteProject(id) {
   db.prepare('DELETE FROM projects WHERE id = ?').run(Number(id));
+}
+
+/**
+ * Whether `project`'s folder may be deleted together with it: { folder } (its real path), { gone: true } when it is not
+ * there any more, or { keep: why }. Only a folder the app made itself, directly in its projects folder, that is not a
+ * link to another place and that none of the `others` projects uses. A folder the owner chose is never deleted.
+ */
+export function deletableFolder(project, others) {
+  if (!project.folder_by_app) return { keep: 'The app did not make this folder itself: it was chosen for the project, so it is never deleted.' };
+  try {
+    if (fs.lstatSync(project.folder).isSymbolicLink()) return { keep: 'The folder is a link to another place, so it is not deleted.' };
+  } catch (err) {
+    if (err.code === 'ENOENT') return { gone: true };
+    return { keep: `The folder could not be checked (${err.code ?? err.message}), so it is not deleted.` };
+  }
+  const real = canonicalPath(project.folder);
+  const holdsApp = [APP_ROOT, DATA_DIR].some((dir) => samePath(dir, real) || isInside(dir, real));
+  if (holdsApp || !samePath(path.dirname(real), PROJECTS_DIR)) return { keep: "The folder is not one of the app's own project folders, so it is not deleted." };
+  const shared = others.find((o) => samePath(o.folder, real) || isInside(o.folder, real) || isInside(real, o.folder));
+  if (shared) return { keep: `The project "${shared.name}" uses this folder too, so it is not deleted.` };
+  return { folder: real };
 }
 
 /** One limit: the project's own, else the default from Settings. 0 means no limit, given as null. */
