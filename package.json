@@ -1,6 +1,6 @@
 {
   "name": "claude-agent-runner",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Runs a Claude coding agent on a schedule inside a project folder, with memory and a browser UI.",
   "private": true,
   "type": "module",

@@ -102,6 +102,23 @@ check "a message sent by Claude Code gets the agent's reply in the same call" "d
 check "... with the agent's words" yes "$(printf '%s' "$reply" | jq -r .reply | grep -q 'three pages' && echo yes || echo no)"
 docker rm -f agent-runner-e2e >/dev/null
 
+echo "== Automatic updates from GitHub (deploy/auto-deploy.sh)"
+# The code is checked out here, not in /opt/agent-runner, so that name points here for these checks.
+sudo ln -sfn "$PWD" /opt/agent-runner
+key_dir="$(mktemp -d)"
+ssh-keygen -q -t ed25519 -N '' -C ci-test -f "$key_dir/key"
+check "they are set up with a key" yes "$(yes_if sudo bash deploy/auto-deploy.sh install "$(cat "$key_dir/key.pub")")"
+check "... which can only start the update" 1 "$(sudo cat /home/agent-runner-deploy/.ssh/authorized_keys | grep -c '^restrict,command="sudo -n /usr/local/sbin/agent-runner-deploy ')"
+deployer=(sudo -u agent-runner-deploy sudo -n /usr/local/sbin/agent-runner-deploy)
+check "... and show the status" yes "$(yes_if "${deployer[@]}" status)"
+check "... but nothing other than a commit of main" no "$(yes_if "${deployer[@]}" 'deadbeef; id')"
+check "... cannot switch the updates off" no "$(yes_if "${deployer[@]}" uninstall)"
+check "... and get no shell" no "$(yes_if sudo -u agent-runner-deploy sudo -n /bin/sh -c true)"
+check "they can be removed again" yes "$(yes_if sudo bash deploy/auto-deploy.sh uninstall)"
+check "... with their user" no "$(yes_if id agent-runner-deploy)"
+sudo rm -f /opt/agent-runner
+rm -rf "$key_dir"
+
 echo
 if [ "$failed" -eq 0 ]; then echo "All container checks passed."; else echo "$failed container check(s) failed."; fi
 exit "$failed"

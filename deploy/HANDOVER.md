@@ -23,7 +23,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
   same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
   app.
-- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.1.0 or newer). The web version
+- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.2.0 or newer). The web version
   is the app in *server mode*, packaged as one Docker image that is built on the server from this code.
 - **What it adds to a server, and nothing else:**
   - the Docker container `agent-runner` (the app), published on `127.0.0.1` only;
@@ -70,7 +70,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.1.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.2.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
@@ -84,7 +84,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
      token.
 6. **Hand over** to Berk (section 6), and **report** to him (section 11).
 
-## 5. HTTPS: one of three ways
+## 5. HTTPS: one of four ways
 The app answers only on `127.0.0.1:4280` (or the `PORT` chosen). Something must serve `https://<address>` and pass the
 requests on to it. To see what the server has: `ss -ltnp | grep -E ':(80|443) '`.
 
@@ -103,6 +103,16 @@ and get its certificate the way the server's other sites get theirs (for example
 Docker network, and point the new site at `http://agent-runner:4280`.
 - `NETWORK=<that network> /opt/agent-runner/deploy/run.sh` (`docker network ls` lists the networks).
 - Then add the site in that web server, like its other sites.
+
+**d. The app gets a port of its own next to the server's web server**, for example because there is no DNS name and
+people open the server's IP address: `https://203.0.113.10:8443`.
+- `PUBLIC_URL=https://<address or IP>:8443 /opt/agent-runner/deploy/run.sh`, then add the small site for port 80 from
+  section 9 to the web server (it passes the certificate check on to Caddy, and sends visitors to port 8443), then
+  `/opt/agent-runner/deploy/https.sh`.
+- Caddy takes only port 8443. For an IP address it gets Let's Encrypt's 6-day certificates, and renews them by itself
+  every few days through that site, which must therefore stay.
+- `STAGING=1 /opt/agent-runner/deploy/https.sh` tries it with a test certificate first; run it again without
+  `STAGING` for the real one.
 
 Whichever way: the web server must pass on the host name (`Host`) and the client's address (`X-Forwarded-For`,
 `X-Forwarded-Proto`), and must not buffer or cut off long answers. The app streams live updates and Claude Code's
@@ -133,7 +143,8 @@ web servers stream without changes.
 - **Sharing:** Berk gives his family and friends the address and the password.
 
 ## 7. Updates and going back
-**Nothing updates by itself.** Release a new version when Berk asks:
+**Nothing updates by itself**, unless automatic updates from GitHub are set up (below). Release a new version when
+Berk asks:
 
 ```bash
 cd /opt/agent-runner && git pull && deploy/run.sh
@@ -141,7 +152,22 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 
 - It builds the new version, stops the old container gracefully and starts the new one with the same settings. Agent
   work that is running is stopped and recorded, waiting chat messages are kept, and the data stays.
-- If you can, release while no agent is working (`docker logs --tail 20 agent-runner`).
+- If you can, release while no agent is working (`docker exec agent-runner node src/cli.js busy` shows `0`).
+
+**Automatic updates from GitHub** (when Berk wants them): every change of the `main` branch that passed GitHub's
+checks (the "CI" workflow) is brought to this server by itself.
+- Setting up, once, as root: `/opt/agent-runner/deploy/auto-deploy.sh install "<the public key>"`. Berk keeps the
+  matching private key as the secret `DEPLOY_SSH_KEY` of the repository's `production` environment on GitHub, with the
+  variables `DEPLOY_HOST` (this server's address), `DEPLOY_USER` (`agent-runner-deploy`), `DEPLOY_KNOWN_HOSTS` (this
+  server's line from `ssh-keyscan -t ed25519 <address>`) and `APP_URL` (the app's address).
+- It adds the user `agent-runner-deploy`, without a password. Its key can only start
+  `/usr/local/sbin/agent-runner-deploy <commit>`, as root through one sudo rule: no shell, no other command.
+- An update only takes a commit of GitHub's `main` that is newer than the one running. It waits until no agent is
+  working (at most an hour), then runs `deploy/run.sh` and `deploy/smoke-test.sh`; when those fail, the version before
+  is put back.
+- What it did: `agent-runner-deploy status`, and the log `/var/log/agent-runner-deploy.log`. GitHub shows every update
+  under Actions → CI → "Deploy to the server".
+- Switching it off: `/opt/agent-runner/deploy/auto-deploy.sh uninstall` (or Berk disables the workflow on GitHub).
 - `deploy/https.sh` only needs to run again when the address changes.
 - **Going back:**
   - Find the commit: `git -C /opt/agent-runner log --oneline -5`.
@@ -313,6 +339,27 @@ agents.example.com {
 ```
 
 **A web server in Docker** (Traefik, Nginx Proxy Manager, ...): section 5c; the target is `http://agent-runner:4280`.
+
+**A port of its own next to nginx** (section 5d), for example `https://203.0.113.10:8443`: nginx keeps ports 80 and 443
+and only passes the certificate check on to Caddy, on port 80. `/etc/nginx/sites-available/agent-runner-8443` (with the
+address or IP in `server_name`), enabled like the other sites, then `nginx -t && systemctl reload nginx`:
+
+```nginx
+# Claude Agent Runner on https://203.0.113.10:8443 (Caddy, deploy/https.sh): its certificate check, and a way in on port 80.
+server {
+    listen 80;
+    server_name 203.0.113.10;
+
+    location /.well-known/acme-challenge/ {
+        proxy_pass http://127.0.0.1:8480;
+        proxy_set_header Host $host;
+    }
+
+    location / {
+        return 301 https://$host:8443$request_uri;
+    }
+}
+```
 
 ## 10. All settings
 `deploy/run.sh` saves them in `/etc/agent-runner/run.env`; every later run uses them, and a value given again replaces

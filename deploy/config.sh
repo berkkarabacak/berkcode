@@ -46,3 +46,15 @@ app_host() {
   host="${host#*://}"
   echo "${host%%[:/]*}"
 }
+
+# The port in that address: the one written in it, else 443 for https:// and 80 for http://.
+app_port() {
+  local rest
+  rest="$(app_url)"
+  rest="${rest#*://}"
+  rest="${rest%%/*}"
+  case "$rest" in
+    *:*) echo "${rest##*:}" ;;
+    *) case "$(app_url)" in http://*) echo 80 ;; *) echo 443 ;; esac ;;
+  esac
+}

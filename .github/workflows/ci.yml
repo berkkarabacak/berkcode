@@ -1,5 +1,6 @@
 # The tests on Linux, and the web version deployed exactly as deploy/HANDOVER.md describes it, on an x86-64 and on an
-# ARM64 server. Runs on GitHub's own machines; nothing here touches a real server.
+# ARM64 server, on GitHub's own machines. Only the last job, for changes of main that passed all of that, updates
+# Berk's real server (deploy/auto-deploy.sh).
 name: CI
 
 on:
@@ -63,3 +64,35 @@ jobs:
         run: |
           docker logs --tail 80 agent-runner 2>&1 || true
           docker logs --tail 40 agent-runner-https 2>&1 || true
+
+  deploy:
+    name: Deploy to the server
+    # Every change of main that passed the checks above goes to Berk's server (deploy/auto-deploy.sh on the server).
+    # Never for pull requests, other branches or copies of this repository. The key and the server's address are in
+    # the repository's "production" environment, which only main can use.
+    needs: [tests, container]
+    if: github.repository == 'berkkarabacak/berkcode' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - name: Update the server to this commit (it first waits until no agent is working)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 "$TARGET" "$GITHUB_SHA"
+      - name: The app answers at its public address
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: curl -fsS --retry 6 --retry-delay 10 --retry-all-errors "$APP_URL/api/ping"

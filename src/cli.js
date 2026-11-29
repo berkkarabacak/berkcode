@@ -3,6 +3,8 @@
 //   docker exec agent-runner node src/cli.js new-password       makes a new easy-to-say password and saves it in
 //                                                               data/initial-password.txt (never printed)
 // Both sign everybody out. The running app keeps working; it reads the password from the shared database.
+//   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now (updates
+//                                                               wait for 0: deploy/auto-deploy.sh)
 import readline from 'node:readline';
 import { setPassword, newPassword, MIN_PASSWORD_LENGTH } from './auth.js';
 import { db } from './db.js';
@@ -49,7 +51,11 @@ async function main() {
     console.log('The sign-in password was changed. Everybody has been signed out.');
     return 0;
   }
-  console.log('Usage: node src/cli.js set-password | new-password');
+  if (command === 'busy') {
+    console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n);
+    return 0;
+  }
+  console.log('Usage: node src/cli.js set-password | new-password | busy');
   return command ? 1 : 0;
 }
 
