@@ -287,7 +287,8 @@ server {
         return 404;
     }
 
-    # Restoring a backup uploads one large file (the app itself refuses one above about 2.3 GB).
+    # Restoring a backup uploads one large file (the app itself refuses one above about 2.3 GB). It is passed on to the
+    # app as it arrives; the app has no time limit for it, only for an upload that stops arriving.
     location = /api/backup/import {
         client_max_body_size 3g;
         proxy_request_buffering off;
