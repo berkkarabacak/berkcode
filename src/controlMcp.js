@@ -3,8 +3,9 @@
 // Claude API key, or its Kimi and ChatGPT subscriptions), not by the agent that calls the tools.
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
-// while its answer streams (keep-alives, and progress notifications for clients that ask for them), so the client does
-// not give up on it. When the agent is not done in time, the call returns a ticket that wait_for_reply takes up again.
+// while its answer streams, so the client does not give up on it: a keep-alive comment every 15 seconds (an SSE line
+// ": keepalive" that SSE readers skip), and progress notifications for clients that ask for them. When the agent is not
+// done in time, the call returns a ticket that wait_for_reply takes up again.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,10 +32,15 @@ import { SERVER_MODE } from './serverMode.js';
 
 // Claude Code gives up on a call after 5 minutes without a progress notification (keep-alives do not count), and
 // Claude's desktop and web apps after 240 seconds. Progress is only possible when the client asks for it, so longer
-// waits are only for those clients.
+// waits are only for those clients. RUNNER_MCP_SILENT_MAX_WAIT (seconds) is for tests.
 export const DEFAULT_WAIT = 200;
 export const MAX_WAIT = 600;
-const SILENT_MAX_WAIT = 280;
+const SILENT_MAX_WAIT = Number(process.env.RUNNER_MCP_SILENT_MAX_WAIT) || 280;
+/**
+ * How often an open answer gets a keep-alive comment, so that nothing in between (a proxy, a router, fetch's 300
+ * seconds without a byte) takes a quiet wait for a dead one. RUNNER_MCP_KEEPALIVE_MS is for tests.
+ */
+const KEEP_ALIVE_MS = Number(process.env.RUNNER_MCP_KEEPALIVE_MS) || 15_000;
 /** After its reply an agent may still be busy for a moment (its progress note): wait this long for the session's end. */
 const SETTLE_MS = 30_000;
 const PROGRESS_MS = 10_000;
@@ -48,7 +54,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Start with list_projects. Use create_project for new work, with the goal described in its brief.
 - send_message gives a project's agent a task, an answer or a follow-up, and waits for its reply. If the agent is not done within the wait, you get a ticket: call wait_for_reply with it until the status is no longer "working" or "queued".
 - A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
-- Never send a message again because a call failed or timed out: it may have arrived. Check with wait_for_reply (with the project) or get_conversation first.
+- Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived, and the agent keeps working. Check with wait_for_reply (with the ticket or the project) or get_conversation first.
 - Check the work: files (list and read the project's files), get_conversation, and memory (the plan and the progress notes).
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
@@ -72,7 +78,9 @@ const waitField = z
   .min(0)
   .max(MAX_WAIT)
   .optional()
-  .describe(`How long to wait for the reply, in seconds (default ${DEFAULT_WAIT}, at most ${MAX_WAIT}). The call returns as soon as the reply is there.`);
+  .describe(
+    `How long to wait for the reply, in seconds (default ${DEFAULT_WAIT}, at most ${MAX_WAIT}; at most ${SILENT_MAX_WAIT} for a client that asks for no progress notifications). The call returns as soon as the reply is there, or with a ticket for wait_for_reply when the time is up: the agent keeps working.`
+  );
 const scheduleField = z
   .union([
     z.object({ type: z.literal('interval'), minutes: z.number().int().describe('15, 30, 60, 120, 180, 240, 360, 480 or 720') }),
@@ -308,7 +316,14 @@ function progressText(data) {
 
 async function waitFor(t, seconds, extra, helpers) {
   const token = extra?._meta?.progressToken;
-  const deadline = Date.now() + Math.min(clampWait(seconds), token === undefined ? SILENT_MAX_WAIT : MAX_WAIT) * 1000;
+  const asked = clampWait(seconds);
+  const allowed = token === undefined ? Math.min(asked, SILENT_MAX_WAIT) : asked;
+  const deadline = Date.now() + allowed * 1000;
+  // A shorter wait than asked for is said in the answer, so the client does not take it for a failure.
+  const capped = (data) =>
+    allowed < asked
+      ? { ...data, wait_note: `Waited ${allowed} of the ${asked} seconds asked for: without progress notifications a call waits at most ${SILENT_MAX_WAIT} seconds. The agent keeps working.` }
+      : data;
   let progress = 0;
   let lastProgress = 0;
   let settleUntil = null;
@@ -320,7 +335,7 @@ async function waitFor(t, seconds, extra, helpers) {
       settleUntil ??= Math.min(deadline, at + SETTLE_MS);
       if (at >= settleUntil) return data;
     }
-    if (at >= deadline || extra?.signal?.aborted) return data;
+    if (at >= deadline || extra?.signal?.aborted) return state === 'waiting' ? capped(data) : data;
     if (token !== undefined && at - lastProgress >= 5000) {
       // Tells clients that watch for signs of life (Claude Code) that the call is still working.
       lastProgress = at;
@@ -741,8 +756,10 @@ function buildServer(helpers) {
 export function mountControlMcp(app, helpers) {
   app.post(MCP_PATH, async (req, res) => {
     const server = buildServer(helpers);
-    // Streamed answers (not one JSON body at the end), so long waits do not run into the client's timeouts.
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: false });
+    // Streamed answers (not one JSON body at the end), so long waits do not run into the client's timeouts. The SDK
+    // writes the keep-alive comment on the open answer, only between whole messages; it is set here and checked by the
+    // tests, so an update of the SDK cannot drop it unnoticed.
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: false, keepAliveMs: KEEP_ALIVE_MS });
     // A proxy in front (nginx on the server) must pass the stream on at once.
     res.setHeader('X-Accel-Buffering', 'no');
     res.on('close', () => {
