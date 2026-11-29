@@ -23,7 +23,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
   same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
   app.
-- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.2.0 or newer). The web version
+- **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.3.0 or newer). The web version
   is the app in *server mode*, packaged as one Docker image that is built on the server from this code.
 - **What it adds to a server, and nothing else:**
   - the Docker container `agent-runner` (the app), published on `127.0.0.1` only;
@@ -70,7 +70,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 2. **Get the code:** `git clone https://github.com/berkkarabacak/berkcode.git /opt/agent-runner`
    (if it is already there: `git -C /opt/agent-runner pull`).
 3. **Build and start:** `DOMAIN=agents.example.com /opt/agent-runner/deploy/run.sh`
-   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.2.0"}` and
+   - The first build takes a few minutes. It ends with `OK: {"app":"claude-agent-runner","version":"1.3.0"}` and
      where the password file is.
    - It saves its settings in `/etc/agent-runner/run.env`, and every later run (an update) uses them again.
    - If port 4280 is taken on this server, or the data should live elsewhere, add for example
