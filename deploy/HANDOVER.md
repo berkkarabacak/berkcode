@@ -140,6 +140,10 @@ web servers stream without changes.
     by itself.
   - Then, in the app: Settings → ChatGPT (Codex CLI) → Check again.
 - **Claude Code** (Berk, when he wants it): Settings → Use from Claude Code → Make an access token.
+- **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Move
+  or back up → Download backup, then here Settings → Move or back up → Restore from a backup. Nothing to do on the
+  server, except that a web server in front must let the upload through (the nginx and Apache lines for
+  `/api/backup/import` in section 9; Caddy needs nothing).
 - **Sharing:** Berk gives his family and friends the address and the password.
 
 ## 7. Updates and going back
@@ -283,6 +287,22 @@ server {
         return 404;
     }
 
+    # Restoring a backup uploads one large file (the app itself refuses one above about 2.3 GB). It is passed on to the
+    # app as it arrives; the app has no time limit for it, only for an upload that stops arriving.
+    location = /api/backup/import {
+        client_max_body_size 3g;
+        proxy_request_buffering off;
+        proxy_pass http://127.0.0.1:4280;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Connection "";
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:4280;
         proxy_http_version 1.1;
@@ -321,6 +341,10 @@ site on port 443, plus one on port 80 that redirects to it (certbot adds that on
     # The agents' memory addresses only answer inside the container.
     <Location "/mcp/">
         Require all denied
+    </Location>
+    # Restoring a backup uploads one large file; the app checks its size itself.
+    <Location "/api/backup/import">
+        LimitRequestBody 0
     </Location>
 </VirtualHost>
 ```

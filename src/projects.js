@@ -98,15 +98,33 @@ function serialize(key, value) {
   return value == null || value === '' ? null : String(value);
 }
 
-export function createProject(data) {
+/**
+ * The highest project number ever given out in this database, deleted projects included. Numbers are never given out
+ * twice (the table uses AUTOINCREMENT), so a number always means the same project here.
+ */
+export function lastProjectNumber() {
+  const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'projects'").get()?.seq ?? 0;
+  return Math.max(seq, db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM projects').get().m);
+}
+
+/**
+ * The highest number a project can be given on purpose (restoring a backup). The numbers after it still fit easily: a
+ * number beyond 2^53 could not be read back, and every list of projects would then fail.
+ */
+export const MAX_PROJECT_NUMBER = 1_000_000_000;
+
+/** `id`: the number to give the project (restoring a backup); it must be above lastProjectNumber() and at most MAX_PROJECT_NUMBER. */
+export function createProject(data, { id = null } = {}) {
   const agent = AGENTS[data.agent] ? data.agent : null;
   if (!agent) throw new Error('Choose which agent should work on the project.');
+  if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(name, folder, folder_by_app, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
+      ...(id == null ? [] : [id]),
       data.name || 'New project',
       storeFolder(data.folder),
       data.folder_by_app ? 1 : 0,

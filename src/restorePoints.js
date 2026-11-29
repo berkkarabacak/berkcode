@@ -16,7 +16,8 @@ export const IGNORED_DIRS = new Set([
   '.gradle', '.tox', '.mypy_cache', '.pytest_cache', 'bower_components', '.parcel-cache', '.svelte-kit',
 ]);
 
-const STORED_EXTENSIONS = /\.(zip|png|jpe?g|gif|webp|avif|mp4|mov|mp3|ogg|gz|tgz|7z|rar|woff2?|pdf)$/i;
+/** Files that are already compressed: stored in a ZIP as they are. */
+export const STORED_EXTENSIONS = /\.(zip|png|jpe?g|gif|webp|avif|mp4|mov|mp3|ogg|gz|tgz|7z|rar|woff2?|pdf)$/i;
 
 function walk(root, onFile) {
   const stack = [''];
