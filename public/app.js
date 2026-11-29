@@ -5,6 +5,7 @@ import {
   $, $$, esc, md, state, api, toast, attempt, fmtTime, fmtCost, fmtDuration, timeAgo, shortAgo,
   agentBadge, agentLabel, runCost, statusChip, modal, confirmModal, icon, isSubscription,
 } from './js/util.js';
+import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 
 const view = $('#view');
@@ -244,23 +245,9 @@ function projectGroupHtml(p, r) {
 
 // ---------------- router ----------------
 
+/** The page the current address asks for (public/js/route.js). */
 function parseRoute() {
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  if (!parts.length) return { name: 'home' };
-  if (parts[0] === 'settings') return { name: 'settings' };
-  if (parts[0] === 'schedules') return { name: 'schedules' };
-  if (parts[0] === 'new') return { name: 'new' };
-  if (parts[0] === 'project') {
-    const id = Number(parts[1]);
-    const tab = parts[2] || 'chat';
-    if (tab === 'chat') return { name: 'project', id, tab, chat: parts[3] ?? null, run: parts[4] === 'run' ? Number(parts[5]) : null };
-    // Links from earlier versions of the app.
-    if (tab === 'live') return { name: 'project', id, tab: 'chat', chat: null };
-    if (tab === 'runs' && parts[3]) return { name: 'project', id, tab: 'run-link', run: Number(parts[3]) };
-    if (tab === 'schedule') return { name: 'schedules' };
-    return { name: 'project', id, tab: ['memory', 'runs', 'setup'].includes(tab) ? tab : 'chat', chat: null };
-  }
-  return { name: 'home' };
+  return routeOf(location.hash);
 }
 
 let ignoreNextRoute = false;
@@ -968,14 +955,6 @@ async function renderRunsTab(el) {
 
 // ---- Memory tab
 
-const MEMORY_SECTIONS = [
-  ['brief', 'Brief'],
-  ['plan', 'Plan'],
-  ['progress', 'Progress'],
-  ['notes', 'Decisions & notes'],
-  ['search', 'Search'],
-  ['session', 'Session & export'],
-];
 const STANDARD_PATHS = ['/memories/brief.md', '/memories/plan.md', '/memories/progress.md', '/memories/decisions.md'];
 
 async function loadMemory() {
