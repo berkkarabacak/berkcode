@@ -1369,6 +1369,14 @@ function restoreReportHtml(r) {
   return parts.join('');
 }
 
+/** The project files a backup leaves out (another program has them open, or they are links), in plain words. */
+function leftOutText(leftOut) {
+  if (!leftOut.length) return '';
+  const count = leftOut.reduce((sum, p) => sum + p.count, 0);
+  const names = leftOut.map((p) => `"${p.project}": ${p.files.join(', ')}${p.count > p.files.length ? ', …' : ''}`).join('; ');
+  return ` Left out: ${plural(count, 'file')} that another program has open, or that ${count === 1 ? 'is a link' : 'are links'}: ${names}. Links never come along; for a file that is open, close that program and download the backup again.`;
+}
+
 /** Settings → Move or back up: downloading a backup, and restoring one. */
 function wireBackup() {
   const msg = $('#backup-msg');
@@ -1406,7 +1414,7 @@ function wireBackup() {
     link.click();
     link.remove();
     msg.className = 'field-msg ok';
-    msg.textContent = `✓ The backup is being downloaded: ${plural(info.projects, 'project')}, ${withFiles ? `with ${plural(info.file_count, 'project file')} (${sizeText(info.file_bytes)})` : 'without project files'}. Keep it private: the project files and the memory may hold things only you should see.`;
+    msg.textContent = `✓ The backup is being downloaded: ${plural(info.projects, 'project')}, ${withFiles ? `with ${plural(info.file_count, 'project file')} (${sizeText(info.file_bytes)})` : 'without project files'}. Keep it private: the project files and the memory may hold things only you should see.${leftOutText(info.files_left_out ?? [])}`;
   });
   $('#restore-browse').addEventListener('click', () => browseFolder($('#restore-folder'), $('#restore-browse')));
   $('#restore-start').addEventListener('click', async () => {

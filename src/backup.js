@@ -5,7 +5,7 @@
 //
 // The ZIP holds manifest.json (what is in it, and what was left out), settings.json, projects.json, memory/<id>.json
 // (the memory entries of project <id> as they were, with their dates) and, only when asked, files/<id>/... (the
-// project's files, without node_modules folders).
+// project's files, without node_modules folders and links).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -65,6 +65,7 @@ const NOT_INCLUDED = [
   'The logins of Kimi and ChatGPT (Codex CLI), the Claude API key and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
+  'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
   "Each computer's own settings: the port, Start with Windows and the icon next to the clock.",
 ];
 
@@ -112,7 +113,10 @@ const NOT_A_BACKUP = 'This file is not a backup of Claude Agent Runner. Choose a
 
 // ---------- Making a backup ----------
 
-/** A project's files for a backup: everything except node_modules folders (.git stays). Links are not followed. */
+/**
+ * A project's files for a backup: everything except node_modules folders (.git stays). Links are not followed: they
+ * are left out and named, like a file that cannot be read.
+ */
 function projectFiles(folder) {
   const files = [];
   const skipped = [];
@@ -127,9 +131,23 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
-      if (item.isDirectory()) {
-        if (item.name !== 'node_modules') walk(full, relPath);
-      } else if (item.isFile()) {
+      let kind = item;
+      if (item.isSymbolicLink()) {
+        // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for
+        // example): the file itself says whether it is one.
+        try {
+          kind = fs.lstatSync(full);
+        } catch {
+          skipped.push(relPath);
+          continue;
+        }
+      }
+      if (item.name === 'node_modules' && (kind.isDirectory() || kind.isSymbolicLink())) continue;
+      if (kind.isSymbolicLink()) {
+        skipped.push(relPath);
+      } else if (kind.isDirectory()) {
+        walk(full, relPath);
+      } else if (kind.isFile()) {
         try {
           // A file that another program holds open (on Windows) cannot be read: it is left out and named.
           fs.closeSync(fs.openSync(full, 'r'));
@@ -152,11 +170,13 @@ export function backupInfo({ withFiles = false } = {}) {
   const projects = listProjects();
   let fileBytes = 0;
   let fileCount = 0;
+  const leftOut = [];
   if (withFiles) {
     for (const p of projects) {
       const f = projectFiles(p.folder);
       fileBytes += f.bytes;
       fileCount += f.files.length;
+      if (f.skipped.length) leftOut.push({ project: p.name, count: f.skipped.length, files: f.skipped.slice(0, 5) });
     }
   }
   return {
@@ -164,6 +184,8 @@ export function backupInfo({ withFiles = false } = {}) {
     with_files: withFiles,
     file_count: fileCount,
     file_bytes: fileBytes,
+    // Files that cannot be read now (another program has them open) and links: not in the backup.
+    files_left_out: leftOut,
     limit_bytes: filesLimitBytes(),
     too_large: fileBytes > filesLimitBytes(),
     // The same count a restore checks, so that a backup that can be downloaded can also be restored.
@@ -207,7 +229,7 @@ export function makeBackup({ withFiles = false } = {}) {
       const files = listed.get(p.id);
       if (!files) return line;
       Object.assign(line, { folder_found: files.found, files: files.files.length, file_bytes: files.bytes });
-      if (files.skipped.length) line.files_left_out = files.skipped.slice(0, 50);
+      if (files.skipped.length) Object.assign(line, { files_left_out: files.skipped.slice(0, 50), files_left_out_count: files.skipped.length });
       return line;
     }),
     settings: Object.keys(settings),
@@ -233,8 +255,11 @@ export function makeBackup({ withFiles = false } = {}) {
 
 // ---------- Receiving and reading a backup ----------
 
-/** Saves the uploaded backup (the request body) in a temporary file, without holding it in memory. Returns its path. */
-async function receiveUpload(req) {
+/**
+ * Saves the uploaded backup (the request body) in a temporary file, without holding it in memory. Returns its path.
+ * `liftTimeLimit()` ends the server's time limit for receiving a whole request (see src/server.js).
+ */
+async function receiveUpload(req, liftTimeLimit) {
   const limit = uploadLimitBytes();
   const tooBig = () => new BackupError(`This file is larger than a backup can be (${sizeText(limit)}).`, 413);
   if (Number(req.headers['content-length']) > limit) throw tooBig();
@@ -246,10 +271,11 @@ async function receiveUpload(req) {
       done(received > limit ? tooBig() : null, chunk);
     },
   });
-  // A large upload may take hours (the server has no time limit for a whole request), but one that stops arriving (a
-  // laptop closed, a connection lost) is ended, so that it never holds up the next restore.
+  // A large upload may take hours (so the server's time limit for a whole request is lifted for it), but one that stops
+  // arriving (a laptop closed, a connection lost) is ended, so that it never holds up the next restore.
   const idle = () => req.destroy(new BackupError('The backup file stopped arriving. Try again.', 408));
   req.setTimeout(uploadIdleMs(), idle);
+  liftTimeLimit?.();
   try {
     await pipeline(req, count, fs.createWriteStream(file, { flags: 'wx' }));
   } catch (err) {
@@ -334,6 +360,21 @@ const backupNumber = (value) => {
 };
 const shortText = (value) => (typeof value === 'string' ? value.slice(0, 100) : null);
 
+/**
+ * The project files a backup's manifest names as left out when it was made (another program had them open, or they
+ * are links): project id in the backup -> { count, files }.
+ */
+function leftOutWhenMade(manifest) {
+  const out = new Map();
+  for (const line of Array.isArray(manifest?.projects) ? manifest.projects : []) {
+    const id = backupNumber(line?.id);
+    const files = Array.isArray(line?.files_left_out) ? line.files_left_out.filter((f) => typeof f === 'string').slice(0, 50).map((f) => f.slice(0, 300)) : [];
+    const count = Math.max(files.length, Number.isSafeInteger(line?.files_left_out_count) ? line.files_left_out_count : 0);
+    if (id && count) out.set(id, { count, files });
+  }
+  return out;
+}
+
 /** The settings in a backup that a restore can apply: the portable ones, with plain values. */
 function portableSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return {};
@@ -411,6 +452,7 @@ async function checkBackup(zip) {
       made_by: manifest.made_by,
       created_at: manifest.created_at,
       includes_files: manifest.includes_files,
+      files_left_out: leftOutWhenMade(manifest),
     },
     projects,
     settings: portableSettings(settings),
@@ -451,7 +493,8 @@ function cleanSchedule(schedule, timezone) {
 
 /** A project from the backup, checked: { old_id, name, data } to restore, or { old_id, name, reason } to skip. */
 function cleanRecord(raw) {
-  const name = String(raw?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  // The name as it was (the app only trims a name), so that a restored project is called exactly what it was called.
+  const name = String(raw?.name ?? '').trim().slice(0, 200);
   const base = { old_id: backupNumber(raw?.id), name: name || '(no name)' };
   if (!name) return { ...base, reason: 'It has no name.' };
   if (!AGENTS[raw.agent]) return { ...base, reason: `Its agent (${String(raw.agent)}) is not known to this version of the app.` };
@@ -569,6 +612,12 @@ function settingText(key, value) {
   return String(value);
 }
 
+/** The first few names of a list of files, for the report. */
+function fileList(files, count = files.length) {
+  const shown = files.slice(0, 5);
+  return [...shown, ...(count > shown.length ? ['…'] : [])].join(', ');
+}
+
 /** The new number of a project that could not keep its own, in plain words. */
 function numberNote(oldId, newId, { last, holders, twice }) {
   if (oldId == null) return `It got number ${newId}.`;
@@ -608,17 +657,15 @@ async function restoreFrom(backup, file, folderFor) {
     problems: [],
   };
 
-  // A restore never overwrites a project: a project whose name is already here is skipped.
+  // A restore never overwrites a project: a project whose name was here before this restore is skipped. Projects that
+  // share a name in the backup all come along, as they were (the app allows that), each in a folder of its own.
   const here = listProjects();
   const names = new Set(here.map((p) => nameKey(p.name)));
   const planned = [];
   for (const record of backup.projects.map(cleanRecord)) {
     if (!record.data) report.skipped.push({ old_id: record.old_id, name: record.name, reason: record.reason });
     else if (names.has(nameKey(record.name))) report.skipped.push({ old_id: record.old_id, name: record.name, reason: 'A project with this name is already here, so it was left as it is.' });
-    else {
-      names.add(nameKey(record.name));
-      planned.push(record);
-    }
+    else planned.push(record);
   }
 
   // A project keeps its number when that number was never given out here. Those go in first, lowest first, so that a
@@ -669,8 +716,12 @@ async function restoreFrom(backup, file, folderFor) {
   const targets = new Map(report.imported.filter((p) => backup.files.has(p.old_id)).map((p) => [p.old_id, p]));
   if (targets.size) await restoreFiles(file, targets, report.problems);
   for (const p of report.imported) {
+    const whenMade = backup.manifest.files_left_out.get(p.old_id);
+    if (whenMade) {
+      report.problems.push(`"${p.name}": ${whenMade.count} file(s) were not in the backup (another program had them open when it was made, or they are links), so they are missing here: ${fileList(whenMade.files, whenMade.count)}`);
+    }
     if (p.files_left_out.length) {
-      report.problems.push(`"${p.name}": ${p.files_left_out.length} file(s) with names this computer cannot store were left out: ${p.files_left_out.slice(0, 5).join(', ')}${p.files_left_out.length > 5 ? ', …' : ''}`);
+      report.problems.push(`"${p.name}": ${p.files_left_out.length} file(s) with names this computer cannot store were left out: ${fileList(p.files_left_out)}`);
     }
     delete p.files_left_out;
   }
@@ -713,13 +764,16 @@ function setAgain(report, manifest) {
 
 let restoring = false;
 
-/** Receives an uploaded backup (the request body) and restores it. One restore at a time. Returns the report. */
-export async function importBackup(req, options) {
+/**
+ * Receives an uploaded backup (the request body) and restores it. One restore at a time. Returns the report.
+ * `options`: `folderFor` (see restoreBackup) and `liftTimeLimit` (see receiveUpload).
+ */
+export async function importBackup(req, { liftTimeLimit, ...options }) {
   if (restoring) throw new BackupError('A backup is being restored right now. Wait until it has finished.', 409);
   restoring = true;
   let file = null;
   try {
-    file = await receiveUpload(req);
+    file = await receiveUpload(req, liftTimeLimit);
     return await restoreBackup(file, options);
   } finally {
     restoring = false;

@@ -49,6 +49,28 @@ process.on('unhandledRejection', (err) => console.error('Unexpected error (the a
 
 const app = express();
 app.disable('x-powered-by');
+
+// Node's own time limit for receiving a whole request is off (`requestTimeout = 0` in listen()), because restoring a
+// large backup is one upload that can take much longer. Every other request with a body still has to arrive completely
+// within those 5 minutes, also before sign-in, so that nobody can hold connections open by sending a byte now and then.
+// The backup upload lifts it once it is signed in and on its way (src/backup.js ends one that stops arriving).
+// RUNNER_BODY_TIME_LIMIT_SECONDS changes it (the tests use a short one).
+const bodyTimeLimitMs = () => (Number(process.env.RUNNER_BODY_TIME_LIMIT_SECONDS) || 300) * 1000;
+const bodyTimeLimits = new WeakMap();
+app.use((req, res, next) => {
+  const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length']) > 0;
+  if (hasBody && !req.complete) {
+    const timer = setTimeout(() => req.destroy(), bodyTimeLimitMs());
+    const lift = () => clearTimeout(timer);
+    // The body has arrived, or the connection is gone. A body that no route reads is still received (and timed) to its end.
+    req.once('end', lift);
+    req.once('close', lift);
+    bodyTimeLimits.set(req, lift);
+  }
+  next();
+});
+const liftBodyTimeLimit = (req) => bodyTimeLimits.get(req)?.();
+
 app.use(express.json({ limit: '5mb' }));
 
 // On a computer only its own browser, on pages served by this app, may use it (protects against other websites poking
@@ -801,6 +823,7 @@ app.post('/api/backup/import', wrap(async (req) => {
   const base = SERVER_MODE ? '' : String(req.query.folder ?? '').trim().replace(/^"(.*)"$/, '$1');
   if (base && !path.isAbsolute(base)) throw httpError(400, `Use a full path for the folder, for example ${PROJECTS_DIR}, or press "Browse…".`);
   const report = await importBackup(req, {
+    liftTimeLimit: () => liftBodyTimeLimit(req),
     folderFor: async (name) => {
       const folder = await validateFolder(newProjectFolder(name, base ? path.resolve(base) : PROJECTS_DIR), { create: true });
       if (!folder.ok) throw new Error(folder.message);
@@ -919,9 +942,9 @@ async function listen(firstPort) {
   const tries = SERVER_MODE ? 1 : 20;
   for (let port = firstPort; port < firstPort + tries; port++) {
     const server = http.createServer(app);
-    // No time limit for a whole request (Node's own is 5 minutes): restoring a large backup is one upload that can take
-    // much longer. The headers still have to arrive within a minute (headersTimeout), and src/backup.js ends an upload
-    // that stops arriving.
+    // Node's own time limit for a whole request (5 minutes) is off: restoring a large backup is one upload that can take
+    // much longer. The headers still have to arrive within a minute (headersTimeout), every other request body within
+    // 5 minutes (the first app.use above), and src/backup.js ends an upload that stops arriving.
     server.requestTimeout = 0;
     try {
       await new Promise((resolve, reject) => {

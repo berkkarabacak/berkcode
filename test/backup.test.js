@@ -42,6 +42,7 @@ async function startServer(name, extraEnv = {}) {
       RUNNER_BACKUP_FILES_LIMIT_MB: '',
       RUNNER_BACKUP_MAX_FILES: '',
       RUNNER_BACKUP_UPLOAD_IDLE_SECONDS: '',
+      RUNNER_BODY_TIME_LIMIT_SECONDS: '',
       ...extraEnv,
     };
     const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -98,6 +99,50 @@ async function ok(server, method, urlPath, options) {
   const r = await call(server, method, urlPath, options);
   assert.equal(r.status, 200, `${method} ${urlPath}: ${r.buffer.toString('utf8').slice(0, 500)}`);
   return r.json ?? r.buffer;
+}
+
+/**
+ * A POST whose body arrives slowly: `data` in `pieces` parts, one every `gapMs` (signed in unless `signedIn` is false).
+ * Resolves with the answer { status, json }, or with how the connection ended (a string).
+ */
+function trickle(server, urlPath, data, { type = 'application/octet-stream', pieces, gapMs, signedIn = true }) {
+  const headers = { Host: server.web ? PUBLIC : '127.0.0.1', 'Content-Type': type, 'Content-Length': data.length };
+  if (server.web) Object.assign(headers, { 'X-Forwarded-Proto': 'https', Origin: ORIGIN, ...(signedIn && server.cookie ? { Cookie: server.cookie } : {}) });
+  return new Promise((resolve) => {
+    let timer;
+    let answered = false;
+    const done = (result) => {
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const req = http.request({ host: '127.0.0.1', port: server.port, method: 'POST', path: urlPath, headers });
+    req.on('response', (res) => {
+      answered = true;
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        let json = null;
+        try {
+          json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          /* not JSON */
+        }
+        done({ status: res.statusCode, json });
+      });
+    });
+    req.on('error', (err) => !answered && done(err.code ?? err.message));
+    req.on('close', () => !answered && done('closed'));
+    const size = Math.ceil(data.length / pieces);
+    let sent = 0;
+    const next = () => {
+      if (req.destroyed) return;
+      req.write(data.subarray(sent, sent + size));
+      sent += size;
+      if (sent >= data.length) req.end();
+      else timer = setTimeout(next, gapMs);
+    };
+    next();
+  });
 }
 
 async function signIn(server) {
@@ -187,15 +232,19 @@ let source;
 let target;
 let other;
 let web;
+let fresh;
 const big = crypto.randomBytes(1536 * 1024); // 1.5 MB: more than the web version in this test accepts
 const backups = {};
 
 before(async () => {
-  [source, target, other, web] = await Promise.all([
+  // "other" and "web" give a request body 3 seconds to arrive (the real limit is 5 minutes). "fresh" stays empty until
+  // a restore.
+  [source, target, other, web, fresh] = await Promise.all([
     startServer('source'),
     startServer('target'),
-    startServer('other', { RUNNER_BACKUP_MAX_FILES: '20', RUNNER_BACKUP_UPLOAD_IDLE_SECONDS: '2' }),
-    startServer('web', { RUNNER_SERVER: '1', RUNNER_BACKUP_FILES_LIMIT_MB: '1' }),
+    startServer('other', { RUNNER_BACKUP_MAX_FILES: '20', RUNNER_BACKUP_UPLOAD_IDLE_SECONDS: '2', RUNNER_BODY_TIME_LIMIT_SECONDS: '3' }),
+    startServer('web', { RUNNER_SERVER: '1', RUNNER_BACKUP_FILES_LIMIT_MB: '1', RUNNER_BODY_TIME_LIMIT_SECONDS: '3' }),
+    startServer('fresh'),
   ]);
 
   // The app to move: settings of the owner's own, and four projects (a fifth one was deleted).
@@ -253,6 +302,7 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(info.projects, 4);
   assert.equal(info.file_count, 4, 'node_modules is left out, .git stays');
   assert.equal(info.too_large, false);
+  assert.deepEqual(info.files_left_out, []);
   assert.deepEqual(info.busy, []);
 
   const plain = await call(source, 'GET', '/api/backup?files=0');
@@ -462,6 +512,85 @@ test('the web version puts restored projects in its own projects folder, never i
     const text = content.toString('utf8');
     assert.ok(!text.includes('scrypt$') && !text.includes(tokenHash) && !text.includes(token), `no password or token in ${name}`);
   }
+});
+
+test('a request body has to arrive within the time limit; only a backup upload that is signed in may take longer', async () => {
+  // "web" and "other" give a request body 3 seconds. Sent a byte or two at a time, a sign-in would take about 12.
+  const started = Date.now();
+  const body = Buffer.from(JSON.stringify({ password: 'x'.repeat(80) }));
+  const login = await trickle(web, '/api/login', body, { type: 'application/json', pieces: 48, gapMs: 250, signedIn: false });
+  const took = Date.now() - started;
+  assert.equal(typeof login, 'string', `cut off, never answered: ${JSON.stringify(login)}`);
+  assert.ok(took >= 2500 && took < 10_000, `ended after ${took} ms (${login})`);
+
+  // A backup upload that keeps going is never cut off, however long it takes (here more than the time limit).
+  await Promise.all([[other, 32], [web, 33]].map(async ([server, id]) => {
+    const slow = await craftedBackup([{ id, name: `Slow upload ${server.name}`, agent: 'claude' }]);
+    const begun = Date.now();
+    const restored = await trickle(server, '/api/backup/import', slow, { pieces: 10, gapMs: 600 });
+    assert.ok(Date.now() - begun >= 5000, 'the upload took longer than the time limit');
+    assert.equal(restored.status, 200, `${server.name}: ${JSON.stringify(restored)}`);
+    assert.deepEqual(restored.json.imported.map((p) => p.name), [`Slow upload ${server.name}`]);
+  }));
+});
+
+test('projects that share a name all come along; files left out of a backup are named on download and in the report', async () => {
+  // Two projects called "Website" and one "website" (the app allows that), each with a brief of its own.
+  const folder = (name) => path.join(source.dir, 'projects', name);
+  const one = await ok(source, 'POST', '/api/projects', { json: { name: 'Website', agent: 'claude', folder: folder('Website'), brief: 'The first website.' } });
+  const two = await ok(source, 'POST', '/api/projects', { json: { name: 'Website', agent: 'kimi', folder: folder('Website 2'), brief: 'The second website.' } });
+  const three = await ok(source, 'POST', '/api/projects', { json: { name: 'website', agent: 'claude', folder: folder('website 3'), brief: 'The third one.' } });
+  write(two.folder, 'index.html', 'second');
+  // In the first one: a link, and a file that another program holds open (on Windows; elsewhere one nobody may read).
+  write(one.folder, 'docs/readme.md', 'docs');
+  fs.symlinkSync(path.join(one.folder, 'docs'), path.join(one.folder, 'docs-link'), 'junction');
+  const locked = path.join(one.folder, 'locked.txt');
+  fs.writeFileSync(locked, 'held open');
+  const held = process.platform === 'win32' ? fs.openSync(locked, fs.constants.O_RDONLY | 0x10000000) : null; // UV_FS_O_EXLOCK: no sharing
+  if (held === null) fs.chmodSync(locked, 0);
+  let unreadable = true;
+  try {
+    fs.closeSync(fs.openSync(locked, 'r'));
+    unreadable = false; // as root on Linux every file can be read
+  } catch {
+    /* as intended */
+  }
+  const leftOut = unreadable ? ['docs-link', 'locked.txt'] : ['docs-link'];
+  let backup;
+  try {
+    const info = await ok(source, 'GET', '/api/backup/info?files=1');
+    assert.deepEqual(info.files_left_out.map((p) => [p.project, p.count, [...p.files].sort()]), [['Website', leftOut.length, leftOut]]);
+    backup = await ok(source, 'GET', '/api/backup?files=1');
+  } finally {
+    if (held !== null) fs.closeSync(held);
+    else fs.chmodSync(locked, 0o644);
+  }
+  const entries = await unzip(backup);
+  const line = JSON.parse(entries.get('manifest.json')).projects.find((p) => p.id === one.id);
+  assert.deepEqual([[...line.files_left_out].sort(), line.files_left_out_count], [leftOut, leftOut.length]);
+  assert.ok(entries.has(`files/${one.id}/docs/readme.md`));
+  assert.ok(![...entries.keys()].some((n) => n.startsWith(`files/${one.id}/docs-link`) || n === `files/${one.id}/locked.txt`), 'neither is in the ZIP');
+
+  // Into an app that has no projects yet: every project comes along, also the ones that share a name.
+  const report = await ok(fresh, 'POST', '/api/backup/import', { raw: backup });
+  assert.deepEqual(report.skipped, []);
+  const websites = report.imported.filter((p) => p.name.toLowerCase() === 'website');
+  assert.deepEqual(websites.map((p) => [p.name, p.old_id, p.id, p.agent]), [['Website', one.id, one.id, 'claude'], ['Website', two.id, two.id, 'kimi'], ['website', three.id, three.id, 'claude']]);
+  assert.equal(new Set(websites.map((p) => p.folder.toLowerCase())).size, 3, 'each in a folder of its own');
+  for (const [p, brief] of [[websites[0], 'The first website.'], [websites[1], 'The second website.'], [websites[2], 'The third one.']]) {
+    assert.match((await ok(fresh, 'GET', `/api/projects/${p.id}/memory`)).find((e) => e.path === '/memories/brief.md').content, new RegExp(brief));
+  }
+  assert.deepEqual(filesUnder(websites[0].folder), ['docs/readme.md']);
+  assert.deepEqual(filesUnder(websites[1].folder), ['index.html']);
+  assert.equal(report.problems.length, 1, report.problems.join('\n'));
+  assert.match(report.problems[0], new RegExp(`^"Website": ${leftOut.length} file\\(s\\) were not in the backup \\(another program had them open when it was made, or they are links\\), so they are missing here: `));
+  for (const name of leftOut) assert.ok(report.problems[0].includes(name), name);
+
+  // The same backup again: every name is here now, so nothing is added.
+  const again = await ok(fresh, 'POST', '/api/backup/import', { raw: backup });
+  assert.deepEqual(again.imported, []);
+  assert.equal(again.skipped.length, report.imported.length);
+  assert.ok(again.skipped.every((p) => /already here/.test(p.reason)));
 });
 
 test('a backup with a path that leads outside its place is refused as a whole', async () => {
