@@ -180,6 +180,8 @@ test('a project is made, and a message gets its reply in the same call', async (
   const r = await tool('send_message', { project: projectId, message: '[fake:echo] hello there' });
   assert.equal(r.status, 'done');
   assert.match(r.reply, /^Echo \d+: hello there$/);
+  assert.equal(r.earlier_messages, undefined, 'a plain answer is all reply');
+  assert.equal(r.note, undefined);
   assert.equal(r.session.status, 'done', 'the session had ended, so its facts are final');
   assert.equal(r.session.files_changed, 'none');
   assert.equal(r.project_id, projectId);
@@ -227,7 +229,8 @@ test('a long wait sends progress notifications to clients that ask for them', as
 test("the agent's work can be checked (files, memory, conversation) and undone", async () => {
   const build = await tool('send_message', { project: projectId, message: 'Please build the home page' });
   assert.equal(build.status, 'done');
-  assert.match(build.reply, /wrote hello\.txt/);
+  assert.equal(build.reply, 'Done: wrote hello.txt and recorded progress.', 'only its final message, not "Checking memory first."');
+  assert.equal(build.earlier_messages, 1);
   assert.deepEqual(build.session.files_changed.added, ['hello.txt']);
   assert.ok(build.tool_calls >= 2);
 
@@ -287,7 +290,8 @@ test('schedules can be set, and a session on the standing task started', async (
 
   const run = await tool('run_now', { project: projectId, wait_seconds: 60 });
   assert.equal(run.status, 'done');
-  assert.match(run.reply, /wrote hello\.txt/);
+  assert.equal(run.reply, 'Done: wrote hello.txt and recorded progress.');
+  assert.equal(run.earlier_messages, 1);
   assert.equal(run.session.status, 'done');
 });
 
@@ -353,9 +357,44 @@ test('ChatGPT (codex) projects: made with a model and reasoning level, and their
   assert.equal(hello.session.cost_usd, undefined, 'no dollar cost: the subscription covers it');
   const built = await tool('send_message', { project: made.id, message: 'Please build the page' });
   assert.equal(built.status, 'done', JSON.stringify(built));
-  assert.match(built.reply, /wrote hello\.txt/);
+  assert.equal(built.reply, 'Done: wrote hello.txt and recorded progress.', 'its final message, after the to-do list and the progress note');
+  assert.equal(built.earlier_messages, 1);
   assert.deepEqual(built.session.files_changed.added, ['hello.txt']);
   assert.equal(built.session.conversation_id, hello.session.conversation_id, 'the same conversation continues');
+});
+
+test("a reply is only the agent's final message, and get_conversation keeps everything it said", async () => {
+  // Named so that it sorts after "Shop" in the list of projects that a later test expects. The marker in the brief
+  // reaches the stand-in in every prompt, also on the standing task.
+  const made = await tool('create_project', { name: 'Sum Orbit', agent: 'kimi', brief: 'A small number game on one page. [fake:chatty]' });
+  const answer = '## Sum Orbit\n\nPick the moons that add up to the target.\n\n**Files made**\n- game.html';
+  const built = await tool('send_message', { project: made.id, message: 'Build the game.' });
+  assert.equal(built.status, 'done', JSON.stringify(built));
+  assert.equal(built.reply, answer, 'not the words it said while it worked, and the progress note after the answer does not hide it');
+  assert.equal(built.earlier_messages, 2);
+  assert.match(built.note, /^reply is only the agent's final message\. get_conversation shows the whole turn/);
+  assert.equal(built.tool_calls, 3, 'two steps and the progress note');
+
+  const idle = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.last_reply, answer);
+  assert.equal(idle.earlier_messages, 2);
+  assert.match(idle.note, /^last_reply is only the agent's final message/);
+
+  const [session] = (await tool('get_conversation', { project: made.id })).sessions;
+  assert.deepEqual(
+    session.messages.filter((m) => m.from === 'agent').map((m) => m.text),
+    ["I'll build a small number game, then test it.", "The game is built. I'm checking the page.", answer],
+    'the whole record'
+  );
+
+  const run = await tool('run_now', { project: made.id, wait_seconds: 60 });
+  assert.equal(run.status, 'done', JSON.stringify(run));
+  assert.equal(run.reply, answer, 'a session on the standing task gets the same rule');
+  assert.equal(run.earlier_messages, 2);
+  const after = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
+  assert.equal(after.last_message, undefined, 'no message started that session');
+  assert.equal(after.last_reply, answer);
 });
 
 test('mistakes get plain answers, and only programs on this computer reach the tools', async () => {
