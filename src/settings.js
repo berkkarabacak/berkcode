@@ -9,6 +9,10 @@ export const DEFAULTS = {
   default_budget_usd: 5,
   default_max_minutes: 60,
   monthly_cap_usd: 100,
+  // A stuck agent stops by itself (src/stuck.js): after this many minutes without any sign of work, or when it does
+  // the same thing this many times in a row with the same result. 0 turns that check off.
+  stuck_minutes: 30,
+  loop_repeats: 25,
   port: 4280,
   start_with_windows: false,
   catch_up_missed: true,
@@ -34,6 +38,9 @@ const NUMERIC = {
   default_budget_usd: [0, 1000],
   default_max_minutes: [0, 24 * 60],
   monthly_cap_usd: [1, 100000],
+  // The checks for a stuck agent: 0 turns one off.
+  stuck_minutes: [0, 24 * 60],
+  loop_repeats: [0, 1000],
   port: [1024, 65535],
   backup_size_limit_mb: [10, 100000],
 };

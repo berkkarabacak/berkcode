@@ -7,7 +7,8 @@
 // (the check says ready, but the run gets "401 Unauthorized"); FAKE_CODEX_SWITCH=1 (resuming opens a new thread);
 // FAKE_CODEX_APPSERVER=broken (the app server stops at once).
 // Markers in the prompt: [fake:answer], [fake:echo] <text> (reply "Echo <n>: <text>", n counting per thread),
-// [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:loop], [fake:fail], [fake:usage-limit], [fake:no-progress].
+// [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:hang], [fake:loop], [fake:fail], [fake:usage-limit],
+// [fake:no-progress].
 // Output ends by itself (no process.exit), so nothing written to a pipe is lost.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -222,6 +223,11 @@ async function exec() {
   if (/\[fake:fail\]/.test(prompt)) return failTurn('The conversation is too long for the model.');
   if (/\[fake:usage-limit\]/.test(prompt)) {
     return failTurn("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 3:05 PM.");
+  }
+  if (/\[fake:hang\]/.test(prompt)) {
+    // Like a command that never ends: no more events at all.
+    await sleep(60_000);
+    return completed();
   }
   if (/\[fake:slow\]/.test(prompt)) {
     for (let i = 0; i < 300; i++) await sleep(100);

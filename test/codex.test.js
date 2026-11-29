@@ -317,6 +317,26 @@ test('the step limit ends a runaway ChatGPT run as limit reached', async () => {
   assert.equal(run.logs.filter((l) => l.type === 'tool').length, 3);
 });
 
+test('a ChatGPT session that hangs or loops stops by itself, also without limits', async () => {
+  const hanging = newProject('codex-hang', { task: 'Work. [fake:hang]' });
+  updateProject(hanging.id, { turn_limit: 0, max_minutes: 0 });
+  process.env.RUNNER_STUCK_MS = '1500';
+  try {
+    const run = await runAndWait(hanging.id);
+    assert.equal(run.status, 'limit_reached', run.error);
+    assert.match(run.error, /showed no sign of work for 2 seconds/);
+    assert.ok(run.duration_ms < 20_000, `took ${run.duration_ms} ms`);
+  } finally {
+    delete process.env.RUNNER_STUCK_MS;
+  }
+
+  const looping = newProject('codex-loop-forever', { task: 'Loop. [fake:loop]' });
+  updateProject(looping.id, { turn_limit: 0, max_minutes: 0 });
+  const run = await runAndWait(looping.id);
+  assert.equal(run.status, 'limit_reached', run.error);
+  assert.match(run.error, /did the same step 25 times in a row with the same result \("\$ cat index\.html"\)/);
+});
+
 test('a lost sign-in, the usage limit and other Codex problems are explained plainly', async () => {
   await codexStatus({ refresh: true });
   process.env.FAKE_CODEX_EXEC_AUTH = '0';

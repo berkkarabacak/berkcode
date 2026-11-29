@@ -14,8 +14,13 @@ import { createRestorePoint, fingerprintFolder, diffFingerprints } from './resto
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
+import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 
 const HARD_STOP_MS = 20_000;
+// A session that has still not ended this long after its agent was killed is let go of (unlessAbandoned).
+const ABANDON_MS = 60_000;
+const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
+const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
 const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
@@ -272,11 +277,21 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     stopReason: null,
     conversation: null,
     hardStopTimer: null,
+    abandonTimer: null,
+    abandon: null,
+    lastActivity: Date.now(),
+    /** The agent shows a sign of work, so the check for a stuck agent starts counting again. */
+    touch() {
+      this.lastActivity = Date.now();
+    },
     requestStop(reason) {
       if (this.stopReason) return;
       this.stopReason = reason;
       this.conversation?.interrupt();
-      this.hardStopTimer = setTimeout(() => this.abort.abort(), HARD_STOP_MS);
+      this.hardStopTimer = setTimeout(() => {
+        this.abort.abort();
+        this.abandonTimer = setTimeout(() => this.abandon?.(), abandonMs());
+      }, hardStopMs());
     },
   };
   active.set(projectId, ctx);
@@ -311,10 +326,22 @@ async function executeRun(project, runId, ctx) {
   const chat = Boolean(ctx.message);
   const startedMs = Date.now();
   let seq = 0;
+  // A stuck agent stops by itself (src/stuck.js): no sign of work for a long time, or the same steps over and over.
+  const quietMs = quietLimitMs();
+  const repeats = repeatLimit();
+  const loops = loopWatcher(repeats);
+  let loopFound = null;
   const log = (type, content) => {
     const entry = { runId, projectId, seq: ++seq, ts: now(), type, content: redact(content) };
     insertLog.run(runId, entry.seq, entry.ts, type, entry.content);
     emit('log', { ...entry, conversationId: ctx.conversationId });
+    ctx.touch();
+    const found = loops.see(type, entry.content);
+    if (found && !ctx.stopReason) {
+      loopFound = found;
+      ctx.requestStop('looping');
+      log('warning', loopWarning(found, repeats));
+    }
     return entry;
   };
   if (chat) {
@@ -338,6 +365,13 @@ async function executeRun(project, runId, ctx) {
 
   // No time limit (0 in Settings): no timer.
   const timer = limits.maxMinutes ? setTimeout(() => ctx.requestStop('timeout'), limits.maxMinutes * 60_000) : null;
+  const watchdog = quietMs
+    ? setInterval(() => {
+        if (ctx.stopReason || Date.now() - ctx.lastActivity < quietMs) return;
+        ctx.requestStop('stuck');
+        log('warning', quietWarning(quietMs));
+      }, Math.min(15_000, Math.max(200, Math.floor(quietMs / 5))))
+    : null;
   const progressContent = () => getEntry(projectId, '/memories/progress.md')?.content ?? '';
   const progressWritten = () => {
     const after = progressContent();
@@ -414,9 +448,13 @@ async function executeRun(project, runId, ctx) {
       return { text: progressFollowUp(sessionStamp(project.timezone)), limited: false };
     };
 
-    const r = await ADAPTERS[project.agent]({
+    let r = await unlessAbandoned(ADAPTERS[project.agent]({
       ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend,
-    });
+    }), ctx);
+    if (!r) {
+      log('warning', 'The agent had still not ended a minute after it was stopped, so the app let go of it.');
+      r = { sessionId: null, resumed: Boolean(resumeId), resumeFailedReason: null, outcomes: ['cancelled'], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model };
+    }
     sessionId = r.sessionId;
     turns = r.turns;
     replied = r.outcomes.includes('success');
@@ -464,13 +502,21 @@ async function executeRun(project, runId, ctx) {
     if (!(err instanceof RunError)) console.error(err);
   } finally {
     clearTimeout(timer);
+    clearInterval(watchdog);
     clearTimeout(ctx.hardStopTimer);
+    clearTimeout(ctx.abandonTimer);
     if (ctx.stopReason === 'stopped' || ctx.stopReason === 'shutdown') {
       status = 'stopped';
       error = ctx.stopReason === 'stopped' ? 'Stopped by the owner.' : 'Stopped because the app was closed.';
     } else if (ctx.stopReason === 'timeout') {
       status = 'limit_reached';
       error = `Time limit reached (${limits.maxMinutes} minutes).`;
+    } else if (ctx.stopReason === 'stuck') {
+      status = 'limit_reached';
+      error = quietError(quietMs);
+    } else if (ctx.stopReason === 'looping') {
+      status = 'limit_reached';
+      error = loopError(loopFound, repeats);
     }
 
     const changedFiles = changesSoFar();

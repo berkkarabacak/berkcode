@@ -239,6 +239,8 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
         }
         // Stopped by the app: what it still reports while it ends is not shown (nor counted).
         if (turn.switched || forcedLimit) return;
+        // Every event is a sign of work (the check for a stuck agent, src/stuck.js).
+        ctx.touch?.();
         switch (ev.type) {
           case 'thread.started':
             turn.threadId = ev.thread_id ?? null;

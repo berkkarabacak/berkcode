@@ -1392,6 +1392,11 @@ async function renderSettings() {
           <div><label>Time limit per run (minutes)</label><input type="number" name="default_max_minutes" min="0" value="${esc(s.default_max_minutes)}"/></div>
         </div>
         <p class="muted small">0 means no limit. A Claude run without a budget still stops at the monthly cap.</p>
+        <div class="row" style="gap:28px">
+          <div><label>Stop a stuck run after (minutes without any sign of work)</label><input type="number" name="stuck_minutes" min="0" value="${esc(s.stuck_minutes)}"/></div>
+          <div><label>Stop a run that does the same thing (times in a row)</label><input type="number" name="loop_repeats" min="0" value="${esc(s.loop_repeats)}"/></div>
+        </div>
+        <p class="muted small">A stuck agent stops by itself, also without limits: when it shows no sign of work for that long (for example a command or a server that never ends), or keeps doing the same step with the same result. Its changes stay in the folder, and a message lets it go on. 0 turns a check off.</p>
         <label>Monthly budget cap for Claude (USD) <span class="hint">when reached, Claude schedules pause until next month; Kimi and ChatGPT use your subscriptions and are not affected</span></label>
         <input type="number" name="monthly_cap_usd" min="1" step="1" value="${esc(s.monthly_cap_usd)}"/>
         <p class="muted small">Spent this month: ${fmtCost(state.monthCost)}</p>
@@ -1701,6 +1706,8 @@ async function renderSettings() {
       default_turn_limit: formNumber(form.default_turn_limit.value, 50),
       default_budget_usd: formNumber(form.default_budget_usd.value, 5),
       default_max_minutes: formNumber(form.default_max_minutes.value, 60),
+      stuck_minutes: formNumber(form.stuck_minutes.value, 30),
+      loop_repeats: formNumber(form.loop_repeats.value, 25),
       monthly_cap_usd: Number(form.monthly_cap_usd.value) || 100,
       catch_up_missed: form.catch_up_missed.checked,
       start_with_windows: form.start_with_windows.checked,

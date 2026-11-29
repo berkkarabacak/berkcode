@@ -86,6 +86,10 @@ Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/
   `set_limits` changes a project's steps and minutes (`get_project` shows them); 0, shown as "no limit", means none.
   The budget and the defaults are the user's to change, in the app, where 0 means no limit too. A Claude session
   without a budget still stops at the monthly cap. Claude also has a monthly cap of $100 by default. `status` shows this month's spending.
+
+  The app also stops a session that seems stuck, with or without limits: no sign of work for 30 minutes (for example
+  a command or a server that never ends), or the same step with the same result 25 times in a row. `status` shows
+  both checks (`stuck_check`); the user can change them, or turn them off, in Settings.
 - **Conversation:** sessions that continue one another, so the agent remembers what was said. Your messages continue
   the project's current conversation; `new_chat: true` starts a fresh one, in which the agent knows the project only
   from its memory.
@@ -264,7 +268,7 @@ The agents cannot see your context, so make every message self-contained:
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude API key. |
 | "monthly budget cap reached" | Use a Kimi or ChatGPT project, or ask the user to raise the cap in Settings. |
 | "There is no project …" or "Several projects match …" | Call `list_projects` and use the id. |
-| `limit_reached` | The session hit its step, time or budget limit (`session.error` says which). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. |
+| `limit_reached` | The session hit its step, time or budget limit, or the app stopped it because it seemed stuck (`session.error` says which, and `session.next` what to do). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. After "seemed stuck", read `get_conversation` first and tell the agent what to do differently, so it does not get stuck the same way again. |
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | The app restarted: `wait_for_reply` with the `project`. |
