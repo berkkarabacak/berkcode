@@ -13,6 +13,7 @@ import { bus, emit } from './events.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
+import { backupInfo, makeBackup, importBackup, backupFileName } from './backup.js';
 import { listProjects, getProject, createProject, updateProject, deleteProject, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
@@ -401,11 +402,11 @@ function checkAgentOptions(agent, body) {
   if (isSubscription(agent) && body.budget_usd) delete body.budget_usd;
 }
 
-/** A new folder in the app's projects folder for a project named `name`: empty, and not another project's folder. */
-function newProjectFolder(name) {
+/** A new folder in `base` (the app's projects folder) for a project named `name`: empty, and not another project's folder. */
+function newProjectFolder(name, base = PROJECTS_DIR) {
   const used = new Set(listProjects().map((p) => path.resolve(p.folder).toLowerCase()));
-  let folder = uniqueFolder(PROJECTS_DIR, name);
-  for (let i = 2; used.has(path.resolve(folder).toLowerCase()); i++) folder = uniqueFolder(PROJECTS_DIR, `${name} ${i}`);
+  let folder = uniqueFolder(base, name);
+  for (let i = 2; used.has(path.resolve(folder).toLowerCase()); i++) folder = uniqueFolder(base, `${name} ${i}`);
   return folder;
 }
 
@@ -760,6 +761,55 @@ app.post('/api/share-copy/show', wrap(async () => {
   const target = await shareTarget();
   if (!fs.existsSync(target)) throw httpError(404, 'The ZIP file is not on the Desktop any more. Create it again.');
   showInFolder(target);
+}));
+
+// ---------- Moving or backing up the whole app (src/backup.js) ----------
+
+const busyProjects = () => listProjects().filter((p) => activeRunId(p.id)).map((p) => `"${p.name}"`);
+
+/** What a backup would hold (`files=1`: with the project files), before it is downloaded. */
+app.get('/api/backup/info', wrap((req) => ({
+  ...backupInfo({ withFiles: req.query.files === '1' }),
+  busy: busyProjects(),
+  projects_folder: SERVER_MODE ? null : PROJECTS_DIR,
+})));
+
+/** The backup as a ZIP download: settings without secrets, every project with its memory, and with `files=1` its files. */
+app.get('/api/backup', wrap(async (req, res) => {
+  const withFiles = req.query.files === '1';
+  const busy = withFiles ? busyProjects() : [];
+  if (busy.length) {
+    throw httpError(409, `An agent is working on ${busy.join(', ')} right now, so its files are changing. Wait until it has finished (or stop it), then download the backup with project files.`);
+  }
+  const zip = makeBackup({ withFiles });
+  const name = backupFileName();
+  res.set({
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'Cache-Control': 'no-store',
+  });
+  // A file that vanishes while the ZIP is written breaks the download, so that it never looks complete.
+  zip.on('error', (err) => zip.outputStream.destroy(err));
+  await pipeline(zip.outputStream, res);
+}));
+
+/**
+ * Restores a backup: the ZIP file is the request body. Projects go into new folders: in the web version in its projects
+ * folder, on a computer in `folder` (the owner's choice for the whole restore) or else the app's projects folder.
+ */
+app.post('/api/backup/import', wrap(async (req) => {
+  const base = SERVER_MODE ? '' : String(req.query.folder ?? '').trim().replace(/^"(.*)"$/, '$1');
+  if (base && !path.isAbsolute(base)) throw httpError(400, `Use a full path for the folder, for example ${PROJECTS_DIR}, or press "Browse…".`);
+  const report = await importBackup(req, {
+    folderFor: async (name) => {
+      const folder = await validateFolder(newProjectFolder(name, base ? path.resolve(base) : PROJECTS_DIR), { create: true });
+      if (!folder.ok) throw new Error(folder.message);
+      return folder.folder;
+    },
+  });
+  if (report.imported.length) console.log(`A backup was restored: ${report.imported.length} project(s) added, ${report.skipped.length} skipped.`);
+  emit('projects-changed', {});
+  return report;
 }));
 
 // ---------- Live updates (Server-Sent Events) ----------

@@ -97,15 +97,27 @@ function serialize(key, value) {
   return value == null || value === '' ? null : String(value);
 }
 
-export function createProject(data) {
+/**
+ * The highest project number ever given out in this database, deleted projects included. Numbers are never given out
+ * twice (the table uses AUTOINCREMENT), so a number always means the same project here.
+ */
+export function lastProjectNumber() {
+  const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'projects'").get()?.seq ?? 0;
+  return Math.max(seq, db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM projects').get().m);
+}
+
+/** `id`: the number to give the project (restoring a backup); it must be above lastProjectNumber(). */
+export function createProject(data, { id = null } = {}) {
   const agent = AGENTS[data.agent] ? data.agent : null;
   if (!agent) throw new Error('Choose which agent should work on the project.');
+  if (id != null && !(Number.isInteger(id) && id > lastProjectNumber())) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(name, folder, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
+      ...(id == null ? [] : [id]),
       data.name || 'New project',
       storeFolder(data.folder),
       data.task_prompt ?? '',
