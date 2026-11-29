@@ -223,8 +223,13 @@ test('without limits, a Kimi run that does the same thing over and over is stopp
   const run = await runAndWait(project.id);
   assert.equal(run.status, 'limit_reached', run.error);
   assert.match(run.error, /did the same step 25 times in a row with the same result \("Read index\.html"\), so it seemed stuck in a loop and the session was stopped/);
-  assert.ok(run.turns >= 25 && run.turns < 40, `stopped right after the 25th time: ${run.turns} steps`);
-  assert.ok(run.logs.some((l) => l.type === 'warning' && /It seems stuck in a loop, so the session is being stopped/.test(l.content)));
+  // The stop is asked for right at the 25th time: the warning follows that step in the log. How many more steps the
+  // stand-in reports before the cancel reaches it depends on the machine's speed, so that is not counted.
+  const warningAt = run.logs.findIndex((l) => l.type === 'warning' && /It seems stuck in a loop, so the session is being stopped/.test(l.content));
+  assert.ok(warningAt > 0, 'the loop is reported in the log');
+  const stepsBefore = run.logs.slice(0, warningAt).filter((l) => l.type === 'tool' && /Read index\.html/.test(l.content)).length;
+  assert.equal(stepsBefore, 25, `stopped right after the 25th time: ${stepsBefore} steps before the stop`);
+  assert.ok(run.turns >= 25, `${run.turns} steps`);
   assert.match(getEntry(project.id, '/memories/progress.md').content, /Session ended early \(run #\d+, limit reached\)/);
 
   // 0 in Settings turns the check off: the same loop runs to its end.
