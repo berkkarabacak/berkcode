@@ -1389,11 +1389,13 @@ function wireBackup() {
       msg.textContent = err.message;
       return;
     }
-    if (withFiles && (info.too_large || info.busy.length)) {
+    if (withFiles && (info.too_large || info.too_many || info.busy.length)) {
       msg.className = 'field-msg bad';
       msg.textContent = info.too_large
         ? `The project files are ${sizeText(info.file_bytes)} together, more than a backup can hold (${sizeText(info.limit_bytes)}). Download the backup without project files, and copy the large project folders separately.`
-        : `An agent is working on ${info.busy.join(', ')} right now, so its files are changing. Wait until it has finished (or stop it), then download the backup with project files.`;
+        : info.too_many
+          ? `The projects hold ${info.file_count} files together, more than a backup can hold (${info.max_files} files). Download the backup without project files, and copy the project folders with many files separately.`
+          : `An agent is working on ${info.busy.join(', ')} right now, so its files are changing. Wait until it has finished (or stop it), then download the backup with project files.`;
       return;
     }
     // The browser saves the file and stays on this page.
@@ -1425,18 +1427,36 @@ function wireBackup() {
     if (!ok) return;
     button.disabled = true;
     out.innerHTML = `<p class="field-msg">Restoring the backup (${sizeText(file.size)})… This can take a while for a large backup.</p>`;
+    let r;
     try {
-      const r = await api('POST', `/api/backup/import${folder ? `?folder=${encodeURIComponent(folder)}` : ''}`, file);
-      if (!$('#restore-report')) return;
-      out.innerHTML = restoreReportHtml(r);
-      $('#restore-file').value = '';
-      refreshSidebar();
+      r = await api('POST', `/api/backup/import${folder ? `?folder=${encodeURIComponent(folder)}` : ''}`, file);
     } catch (err) {
-      if ($('#restore-report')) out.innerHTML = `<p class="field-msg bad">${esc(err.message)}</p>`;
+      if ($('#restore-report')) out.innerHTML = `<p class="field-msg bad">${esc(uploadProblem(err))}</p>`;
+      return;
     } finally {
       button.disabled = false;
     }
+    if (!$('#restore-report')) return;
+    refreshSidebar();
+    // The settings form above still shows the values from before the restore, and "Save settings" would put them back.
+    if (r.settings_changed.length) {
+      await renderSettings().catch(() => {});
+      $('#backup')?.scrollIntoView({ block: 'start' });
+    }
+    const report = $('#restore-report');
+    if (report) report.innerHTML = restoreReportHtml(r);
+    if ($('#restore-file')) $('#restore-file').value = '';
   });
+}
+
+/** A restore that got no answer from the app itself (the upload was cut off on the way), in plain words. */
+function uploadProblem(err) {
+  const again = 'Try again: projects that came through already are skipped, never added twice.';
+  if (err instanceof TypeError) return `The connection was lost before the restore had finished. ${again}`;
+  const status = Number(err.message.match(/^Request failed \((\d+)\)$/)?.[1]);
+  if (status === 413) return 'The web server in front of the app does not let a file this large through. Ask its administrator to allow large uploads for restoring a backup (deploy/HANDOVER.md, section 9).';
+  if ([408, 502, 504].includes(status)) return `The upload took too long, or was cut off on the way. ${again} A backup without project files is much smaller.`;
+  return err.message;
 }
 
 async function renderSettings() {
