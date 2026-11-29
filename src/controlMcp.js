@@ -128,15 +128,22 @@ const DELETE_REFUSALS = {
   },
 };
 
-/** A project by its id, its name, or a unique part of its name. */
+/**
+ * A project by its id, its name, or a unique part of its name. A number is never a part of a name: a project that was
+ * deleted, or got a new number in a restore, must not lead to another project whose name holds those digits.
+ */
 function resolveProject(ref) {
   const all = listProjects();
   const wanted = String(ref ?? '').trim();
   const names = (list) => list.map((x) => `${x.id} "${x.name}"`).join(', ');
-  let p = /^\d+$/.test(wanted) ? all.find((x) => x.id === Number(wanted)) : null;
+  const number = /^\d+$/.test(wanted);
+  let p = number ? all.find((x) => x.id === Number(wanted)) : null;
   if (!p && wanted) {
     const name = wanted.toLowerCase();
     let matches = all.filter((x) => x.name.toLowerCase() === name);
+    if (number && !matches.length) {
+      throw new Error(`There is no project ${wanted}: it was deleted, or it got a new number when a backup was restored. Projects: ${names(all) || 'none yet'}.`);
+    }
     if (!matches.length) matches = all.filter((x) => x.name.toLowerCase().includes(name));
     if (matches.length > 1) throw new Error(`Several projects match "${wanted}": ${names(matches)}. Use the id.`);
     [p] = matches;

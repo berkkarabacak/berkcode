@@ -14,12 +14,12 @@ import { pipeline } from 'node:stream/promises';
 import yazl from 'yazl';
 import yauzl from 'yauzl';
 import { db, now } from './db.js';
-import { TMP_DIR, appVersion, isInside } from './paths.js';
+import { TMP_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
-  budgetPaused, AGENTS, EFFORTS, isSubscription, MAX_PROJECT_NUMBER,
+  budgetPaused, AGENTS, EFFORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
 } from './projects.js';
 import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
 import { previewSchedule } from './scheduler.js';
@@ -263,7 +263,7 @@ async function receiveUpload(req, liftTimeLimit) {
   const limit = uploadLimitBytes();
   const tooBig = () => new BackupError(`This file is larger than a backup can be (${sizeText(limit)}).`, 413);
   if (Number(req.headers['content-length']) > limit) throw tooBig();
-  const file = path.join(TMP_DIR, `backup-upload-${crypto.randomBytes(8).toString('hex')}.zip`);
+  const file = path.join(TMP_DIR, `${UPLOAD_PREFIX}${crypto.randomBytes(8).toString('hex')}.zip`);
   let received = 0;
   const count = new Transform({
     transform(chunk, encoding, done) {
@@ -306,6 +306,8 @@ export function safeParts(rel) {
   if (!parts.length) return null;
   for (const part of parts) {
     if (!part || part === '.' || part === '..' || /[\\\0]/.test(part)) return null;
+    // Longer than this computer can store as one name: 255 letters on Windows, 255 bytes on Linux and macOS.
+    if ((WINDOWS ? part.length : Buffer.byteLength(part)) > 255) return null;
     if (WINDOWS && (/[<>:"|?*\x00-\x1f]/.test(part) || /[. ]$/.test(part) || WINDOWS_RESERVED.test(part))) return null;
   }
   return parts;
@@ -493,9 +495,13 @@ function cleanSchedule(schedule, timezone) {
 
 /** A project from the backup, checked: { old_id, name, data } to restore, or { old_id, name, reason } to skip. */
 function cleanRecord(raw) {
-  // The name as it was (the app only trims a name), so that a restored project is called exactly what it was called.
-  const name = String(raw?.name ?? '').trim().slice(0, 200);
-  const base = { old_id: backupNumber(raw?.id), name: name || '(no name)' };
+  // The name as it was (the app only trims a name), so that a restored project is called exactly what it was called;
+  // a name longer than the app allows now is cut, never in the middle of a letter. `full_name` finds a project that is
+  // here already under the whole name.
+  const fullName = String(raw?.name ?? '').trim();
+  let name = fullName.slice(0, MAX_NAME_LENGTH);
+  if (/[\uD800-\uDBFF]$/.test(name)) name = name.slice(0, -1);
+  const base = { old_id: backupNumber(raw?.id), name: name || '(no name)', full_name: fullName };
   if (!name) return { ...base, reason: 'It has no name.' };
   if (!AGENTS[raw.agent]) return { ...base, reason: `Its agent (${String(raw.agent)}) is not known to this version of the app.` };
   const agent = raw.agent;
@@ -557,7 +563,18 @@ function keepRunnable(target, entry) {
   }
 }
 
-/** Writes the project files of the restored projects (`targets`: id in the backup -> its line in the report). */
+/**
+ * Errors that concern only the name of one file: that file is left out, and the other files are still restored. Also a
+ * name that clashes with another one in the backup: a file and a folder of the same name, or (on a computer that does
+ * not tell upper and lower case apart) "Build" and "build/". The restore's own folder is new, so nothing else clashes.
+ */
+const NAME_ERRORS = new Set(['ENAMETOOLONG', 'EILSEQ', 'EINVAL', 'EEXIST', 'EISDIR', 'ENOTDIR']);
+
+/**
+ * Writes the project files of the projects to restore (`targets`: id in the backup -> { name, folder, files,
+ * files_left_out }; the folder is in the restore's own folder until its project is added). Returns why it stopped
+ * before the end (a full disk, a damaged file), or null.
+ */
 async function restoreFiles(file, targets, problems) {
   const zip = await yauzl.openPromise(file, { autoClose: false });
   let current = null;
@@ -574,11 +591,26 @@ async function restoreFiles(file, targets, problems) {
         continue;
       }
       if (entry.fileName.endsWith('/')) {
-        fs.mkdirSync(target, { recursive: true });
+        try {
+          fs.mkdirSync(target, { recursive: true });
+        } catch (err) {
+          if (!NAME_ERRORS.has(err.code)) throw err;
+        }
         continue;
       }
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      await pipeline(await zip.openReadStreamPromise(entry), fs.createWriteStream(target));
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        await pipeline(await zip.openReadStreamPromise(entry), fs.createWriteStream(target));
+      } catch (err) {
+        if (!NAME_ERRORS.has(err.code)) throw err;
+        try {
+          fs.rmSync(target, { force: true });
+        } catch {
+          /* it was never written */
+        }
+        item.files_left_out.push(m[2]);
+        continue;
+      }
       keepRunnable(target, entry);
       try {
         const date = entry.getLastModDate();
@@ -588,11 +620,104 @@ async function restoreFiles(file, targets, problems) {
       }
       item.files++;
     }
+    return null;
   } catch (err) {
     problems.push(`Not all project files could be restored${current ? ` (stopped at "${current.name}")` : ''}: ${err.message}`);
+    return err.message;
   } finally {
     zip.close();
   }
+}
+
+/**
+ * The start of the name of a restore's own folder for the project files: hidden, next to the project folders (on the
+ * same drive, so moving the files in takes no time and no extra room).
+ */
+const STAGING_PREFIX = '.restore-files-';
+/** The whole name of such a folder (stagingFolder): only those are cleaned up, never a project's folder of a similar name. */
+const STAGING_NAME = /^\.restore-files-[0-9a-f]{16}$/;
+const UPLOAD_PREFIX = 'backup-upload-';
+
+/**
+ * Moves everything in `from` into the folder `to` (new and empty), also across drives. Nothing in it waits, so the app
+ * cannot stop halfway between moving the files and adding their project. Windows may hold a file that was just
+ * written for a moment (a virus scanner): that is tried again a few times.
+ */
+function moveInto(from, to) {
+  for (const name of fs.readdirSync(from)) {
+    const source = path.join(from, name);
+    const target = path.join(to, name);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        fs.renameSync(source, target);
+        break;
+      } catch (err) {
+        if (err.code === 'EXDEV') {
+          fs.cpSync(source, target, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
+          try {
+            fs.rmSync(source, { recursive: true, force: true, maxRetries: 3 });
+          } catch {
+            /* the copy is complete; the restore's own folder goes at the end anyway */
+          }
+          break;
+        }
+        if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200 * attempt);
+      }
+    }
+  }
+}
+
+/** The mark of a running restore ({ pid, staging }), or null. src/cli.js reads it too. */
+function readMark() {
+  try {
+    const mark = JSON.parse(fs.readFileSync(RESTORE_MARK, 'utf8'));
+    return mark && typeof mark === 'object' ? mark : null;
+  } catch {
+    return null;
+  }
+}
+
+function processRuns(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+/**
+ * At the start of the app: what a restore that was cut off left behind (the uploaded file, the project files not added
+ * yet, its mark). No restore of this copy of the app runs before it has started, so all of it is left over; but when
+ * the mark names another copy of the app that still runs on this computer, that one may be restoring: nothing is
+ * touched then.
+ */
+export function cleanUpAfterRestore() {
+  const mark = readMark();
+  if (Number.isInteger(mark?.pid) && mark.pid !== process.pid && processRuns(mark.pid)) return;
+  const folders = listProjects().map((p) => p.folder);
+  const isStaging = (target) => STAGING_NAME.test(path.basename(target)) && !folders.some((f) => samePath(f, target) || isInside(f, target));
+  const remove = (target) => {
+    try {
+      fs.rmSync(target, { recursive: true, force: true, maxRetries: 3 });
+    } catch (err) {
+      console.error(`Could not remove ${target}, which a restore left there: ${err.message}`);
+    }
+  };
+  if (typeof mark?.staging === 'string' && path.isAbsolute(mark.staging) && isStaging(mark.staging)) remove(mark.staging);
+  for (const dir of [TMP_DIR, PROJECTS_DIR]) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (isStaging(path.join(dir, name)) || (dir === TMP_DIR && name.startsWith(UPLOAD_PREFIX) && name.endsWith('.zip'))) remove(path.join(dir, name));
+    }
+  }
+  remove(RESTORE_MARK);
 }
 
 const removeIfEmpty = (folder) => {
@@ -628,22 +753,26 @@ function numberNote(oldId, newId, { last, holders, twice }) {
   return `Numbers up to ${last} were already given out here, and a number is never given out twice, so it got number ${newId}.`;
 }
 
+/** A new name for the restore's own folder for the project files, in `base` (where the project folders go). */
+const stagingFolder = (base) => path.join(base, `${STAGING_PREFIX}${crypto.randomBytes(8).toString('hex')}`);
+
 /**
  * Restores a backup file (see readBackup for the checks). `folderFor(name)` gives the new, empty folder for a project
- * (and throws a plain message when there is none). `folderByApp`: those folders are the app's own, as for a project made in
- * the app, so deleting such a project may delete its files too (src/projects.js deletableFolder). Returns the report: imported, skipped, settings_changed, set_again
- * and problems.
+ * (and throws a plain message when there is none). `folderByApp`: those folders are the app's own, as for a project
+ * made in the app, so deleting such a project may delete its files too (src/projects.js deletableFolder). `staging`:
+ * the restore's own folder for the project files until their project is added, on the same drive as the project
+ * folders. Returns the report: imported, skipped, settings_changed, set_again and problems.
  */
-export async function restoreBackup(file, { folderFor, folderByApp = false }) {
+export async function restoreBackup(file, { folderFor, folderByApp = false, staging = stagingFolder(TMP_DIR) }) {
   const backup = await readBackup(file);
   try {
-    return await restoreFrom(backup, file, folderFor, folderByApp);
+    return await restoreFrom(backup, file, { folderFor, folderByApp, staging });
   } finally {
     backup.close();
   }
 }
 
-async function restoreFrom(backup, file, folderFor, folderByApp) {
+async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
   const report = {
     from: {
       app_version: backup.manifest.app_version ?? null,
@@ -665,7 +794,7 @@ async function restoreFrom(backup, file, folderFor, folderByApp) {
   const planned = [];
   for (const record of backup.projects.map(cleanRecord)) {
     if (!record.data) report.skipped.push({ old_id: record.old_id, name: record.name, reason: record.reason });
-    else if (names.has(nameKey(record.name))) report.skipped.push({ old_id: record.old_id, name: record.name, reason: 'A project with this name is already here, so it was left as it is.' });
+    else if (names.has(nameKey(record.name)) || names.has(nameKey(record.full_name))) report.skipped.push({ old_id: record.old_id, name: record.name, reason: 'A project with this name is already here, so it was left as it is.' });
     else planned.push(record);
   }
 
@@ -681,41 +810,111 @@ async function restoreFrom(backup, file, folderFor, folderByApp) {
   }
   const order = [...planned.filter((r) => r.keep).sort((a, b) => a.old_id - b.old_id), ...planned.filter((r) => !r.keep)];
 
+  // The project files are written first, into the restore's own folder, and the projects are added only when all their
+  // files are there. So a restore that is cut off (the app stopped, for example for an update) or that stops early (a
+  // full disk) adds no project: restoring again brings everything whole, with the same numbers. What a cut-off restore
+  // left goes at the next start (cleanUpAfterRestore).
+  const staged = new Map();
   for (const record of order) {
-    const { data } = record;
-    let project = null;
-    let folder = null;
-    try {
-      folder = await folderFor(data.name);
-      // Every schedule comes in switched off: the owner turns them on himself.
-      project = createProject({ ...data, folder, folder_by_app: folderByApp, enabled: false }, { id: record.keep ? record.old_id : null });
-      updateProject(project.id, { turn_limit: data.turn_limit, budget_usd: data.budget_usd, max_minutes: data.max_minutes });
-      setProjectFields(project.id, { created_at: data.created_at });
-      const memory = restoreMemory(project.id, await backup.memory(record.old_id));
-      ensureStandardEntries(project.id);
-      const line = {
-        old_id: record.old_id,
-        id: project.id,
-        name: data.name,
-        agent: data.agent,
-        folder: getProject(project.id).folder,
-        memory_entries: memory.count,
-        files: report.from.includes_files || backup.files.has(record.old_id) ? 0 : null,
-        files_left_out: [],
-        schedule_was_on: data.schedule_was_on,
-      };
-      if (!record.keep) line.number_note = numberNote(record.old_id, project.id, { last, holders, twice: record.twice });
-      if (memory.left_out) report.problems.push(`"${data.name}": ${memory.left_out} memory entr${memory.left_out === 1 ? 'y' : 'ies'} could not be read and ${memory.left_out === 1 ? 'was' : 'were'} left out.`);
-      report.imported.push(line);
-    } catch (err) {
-      if (project) deleteProject(project.id);
-      removeIfEmpty(folder);
-      report.skipped.push({ old_id: record.old_id, name: data.name, reason: `It could not be restored: ${err.message}` });
+    if (backup.files.has(record.old_id) && !staged.has(record.old_id)) {
+      staged.set(record.old_id, { name: record.data.name, folder: path.join(staging, String(record.old_id)), files: 0, files_left_out: [] });
     }
   }
+  const restoredIds = new Set();
+  try {
+    for (const item of staged.values()) fs.mkdirSync(item.folder, { recursive: true });
+    const stopped = staged.size ? await restoreFiles(file, staged, report.problems) : null;
+    // Some projects without their files would take numbers (and names) that the ones left behind need: none is added.
+    const short = [...staged.entries()].find(([oldId, item]) => item.files + item.files_left_out.length < backup.files.get(oldId));
+    const held = Boolean(stopped || short);
+    const queue = held ? [] : [...order];
+    if (held) {
+      const why = stopped ?? `the files of "${short[1].name}" stopped arriving`;
+      for (const record of order) {
+        report.skipped.push({
+          old_id: record.old_id,
+          name: record.data.name,
+          reason: `Not added: the project files could not all be restored (${why}). Restore this backup again once that is solved: then everything comes in whole.`,
+        });
+      }
+    }
 
-  const targets = new Map(report.imported.filter((p) => backup.files.has(p.old_id)).map((p) => [p.old_id, p]));
-  if (targets.size) await restoreFiles(file, targets, report.problems);
+    for (const record of queue) {
+      const { data } = record;
+      // The files of one number in the backup go to one project only: the first with that number, or the one waiting for them.
+      const item = staged.get(record.old_id);
+      const files = item && !item.used && (!item.owner || item.owner === record) ? item : null;
+      let project = null;
+      let folder = null;
+      let filled = false;
+      try {
+        folder = await folderFor(data.name);
+        const entries = await backup.memory(record.old_id);
+        // From here on nothing waits: whether the name and the number are still free, the files and the project, in
+        // one go. Someone may have added a project while the files were written.
+        // (Every project with this name that was here before was skipped when the restore was planned.)
+        if (listProjects().some((p) => !restoredIds.has(p.id) && nameKey(p.name) === nameKey(data.name))) {
+          removeIfEmpty(folder);
+          report.skipped.push({ old_id: record.old_id, name: data.name, reason: 'A project with this name was added or renamed here while the backup was restored, so it was left as it is.' });
+          continue;
+        }
+        if (record.keep && record.old_id <= lastProjectNumber()) {
+          // Its number was given to a project made here meanwhile: it gets a new number after the other kept ones are
+          // in, so that it never takes one of theirs.
+          removeIfEmpty(folder);
+          record.keep = false;
+          record.taken = true;
+          if (item) item.owner = record;
+          queue.push(record);
+          continue;
+        }
+        if (files) {
+          files.used = true;
+          filled = true;
+          moveInto(files.folder, folder);
+        }
+        // Every schedule comes in switched off: the owner turns them on himself.
+        project = createProject({ ...data, folder, folder_by_app: folderByApp, enabled: false }, { id: record.keep ? record.old_id : null });
+        restoredIds.add(project.id);
+        updateProject(project.id, { turn_limit: data.turn_limit, budget_usd: data.budget_usd, max_minutes: data.max_minutes });
+        setProjectFields(project.id, { created_at: data.created_at });
+        const memory = restoreMemory(project.id, entries);
+        ensureStandardEntries(project.id);
+        const line = {
+          old_id: record.old_id,
+          id: project.id,
+          name: data.name,
+          agent: data.agent,
+          folder: getProject(project.id).folder,
+          memory_entries: memory.count,
+          files: files ? files.files : report.from.includes_files ? 0 : null,
+          files_left_out: files ? files.files_left_out : [],
+          schedule_was_on: data.schedule_was_on,
+        };
+        if (record.taken) line.number_note = `Number ${record.old_id} was given to a project made here while the backup was restored, so it got number ${project.id}.`;
+        else if (!record.keep) line.number_note = numberNote(record.old_id, project.id, { last, holders, twice: record.twice });
+        if (memory.left_out) report.problems.push(`"${data.name}": ${memory.left_out} memory entr${memory.left_out === 1 ? 'y' : 'ies'} could not be read and ${memory.left_out === 1 ? 'was' : 'were'} left out.`);
+        report.imported.push(line);
+      } catch (err) {
+        try {
+          if (project) deleteProject(project.id);
+        } catch {
+          /* it is named in the report as not restored */
+        }
+        try {
+          // The folder was new and empty (folderFor): what is in it now came from this backup.
+          if (filled) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+          else removeIfEmpty(folder);
+        } catch (rmErr) {
+          report.problems.push(`"${data.name}": its folder ${folder} could not be removed again (${rmErr.code ?? rmErr.message}). Delete that folder yourself.`);
+        }
+        report.skipped.push({ old_id: record.old_id, name: data.name, reason: `It could not be restored: ${err.message}` });
+      }
+    }
+  } finally {
+    await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+
   for (const p of report.imported) {
     const whenMade = backup.manifest.files_left_out.get(p.old_id);
     if (whenMade) {
@@ -767,17 +966,28 @@ let restoring = false;
 
 /**
  * Receives an uploaded backup (the request body) and restores it. One restore at a time. Returns the report.
- * `options`: `folderFor` and `folderByApp` (see restoreBackup) and `liftTimeLimit` (see receiveUpload).
+ * `options`: `folderFor` and `folderByApp` (see restoreBackup), `liftTimeLimit` (see receiveUpload) and `stagingBase`:
+ * the folder the project folders go in (the restore's own folder for the files is made there).
  */
-export async function importBackup(req, { liftTimeLimit, ...options }) {
+export async function importBackup(req, { liftTimeLimit, stagingBase = TMP_DIR, ...options }) {
   if (restoring) throw new BackupError('A backup is being restored right now. Wait until it has finished.', 409);
   restoring = true;
   let file = null;
+  const staging = stagingFolder(stagingBase);
   try {
+    // A mark that is still here was left over (one restore at a time, one copy of the app per data folder), for
+    // example when its clean-up at the start was skipped: the files it names go now.
+    const old = readMark();
+    if (typeof old?.staging === 'string' && path.isAbsolute(old.staging) && STAGING_NAME.test(path.basename(old.staging))) {
+      fs.rmSync(old.staging, { recursive: true, force: true, maxRetries: 3 });
+    }
+    // The mark says that a restore runs, and where its files are until their projects are added.
+    fs.writeFileSync(RESTORE_MARK, JSON.stringify({ pid: process.pid, staging }));
     file = await receiveUpload(req, liftTimeLimit);
-    return await restoreBackup(file, options);
+    return await restoreBackup(file, { ...options, staging });
   } finally {
     restoring = false;
     if (file) fs.rmSync(file, { force: true });
+    fs.rmSync(RESTORE_MARK, { force: true });
   }
 }

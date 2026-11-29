@@ -51,36 +51,63 @@ export async function desktopDir() {
   return dir;
 }
 
-const cleanName = (name) =>
-  String(name || 'My project').replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '') || 'My project';
+// A folder name is at most 255 bytes on Linux and macOS: a long project name is cut (at a whole letter), leaving room
+// for " 2" and the like.
+const FOLDER_NAME_BYTES = 120;
+/** How many names uniqueFolder tries ("My site", "My site 2", …) before it gives up. */
+const MAX_TRIES = 1000;
 
-/** True when `p` is anything but a missing path or an empty folder: files left there, or a file of that name. */
+export function cleanName(name) {
+  let clean = String(name || 'My project').replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (Buffer.byteLength(clean) > FOLDER_NAME_BYTES) {
+    let cut = '';
+    for (const letter of clean) {
+      if (Buffer.byteLength(cut + letter) > FOLDER_NAME_BYTES) break;
+      cut += letter;
+    }
+    clean = cut;
+  }
+  clean = clean.trim().replace(/[. ]+$/, '') || 'My project';
+  // Windows keeps these names for devices: no program can work in a folder called "nul" or "con.txt".
+  return /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i.test(clean) ? `${clean} project` : clean;
+}
+
+/**
+ * True when `p` holds something: files left there, a file of that name, or a folder the app may not look into. A path
+ * that cannot even be looked at (a name too long, a "folder" that is a file) counts as free, so the search ends there:
+ * creating the folder then gives the plain error.
+ */
 function taken(p) {
   try {
     return fs.readdirSync(p).length > 0;
   } catch (err) {
-    return err.code !== 'ENOENT';
+    if (err.code === 'ENOENT') return false;
+    try {
+      fs.lstatSync(p);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
 /**
  * A folder path in `base` named after `name` that does not exist yet or is empty ("My site", "My site 2", …). So a new
- * project never starts in the files a deleted project left behind.
+ * project never starts in the files a deleted project left behind. `inUse(path)`: true for a path that counts as taken
+ * too (another project's folder, for example).
  */
-export function uniqueFolder(base, name) {
+export function uniqueFolder(base, name, inUse = () => false) {
   const clean = cleanName(name);
   let candidate = path.join(base, clean);
-  for (let i = 2; taken(candidate); i++) candidate = path.join(base, `${clean} ${i}`);
+  for (let i = 2; taken(candidate) || inUse(candidate); i++) {
+    if (i > MAX_TRIES) {
+      throw Object.assign(new Error(`Every folder name from "${clean}" to "${clean} ${MAX_TRIES}" is taken in ${base}. Give the project another name.`), { status: 400 });
+    }
+    candidate = path.join(base, `${clean} ${i}`);
+  }
   return candidate;
 }
 
-/**
- * Suggests a new folder for a project inside the app's "projects" folder, so the project moves along
- * when the app folder is copied to another computer.
- */
-export async function suggestProjectFolder(name) {
-  return uniqueFolder(PROJECTS_DIR, name);
-}
 
 /** Moves a folder (also across drives). Returns the new path. */
 export function moveFolder(from, to) {

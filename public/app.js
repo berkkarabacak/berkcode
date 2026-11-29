@@ -610,7 +610,7 @@ async function renderNewProject() {
     <p class="muted">Set this up once. The agent you choose then works on the project when you chat with it, and by itself on your schedule, one step at a time.</p>
     <form id="new-form" class="panel">
       <label>1. Project name</label>
-      <input type="text" name="name" placeholder="For example: My website" required autofocus/>
+      <input type="text" name="name" placeholder="For example: My website" maxlength="200" required autofocus/>
 
       <label>2. Who should do the work? <span class="hint">You choose this once. It cannot be changed later.</span></label>
       <div class="agent-choices">
@@ -745,7 +745,7 @@ async function renderSetupTab(el) {
   el.innerHTML = `
     <form id="setup-form" class="panel">
       <label>Project name</label>
-      <input type="text" name="name" value="${esc(p.name)}"/>
+      <input type="text" name="name" value="${esc(p.name)}" maxlength="200"/>
 
       <label>Agent</label>
       <div class="hint-box">${agentBadge(p.agent)} <b>${esc(p.agent_long)}</b><br/>

@@ -76,6 +76,28 @@ test('restore point is skipped (not failed) above the size limit', async () => {
   assert.match(ref.warning, /backup limit/);
 });
 
+test('a long project name gets a folder name every system can store, and the search for a free name always ends', async () => {
+  const { uniqueFolder, cleanName } = await import('../src/system.js');
+  const base = path.join(tmp, 'names');
+  fs.mkdirSync(base, { recursive: true });
+  // 200 Turkish letters are 400 bytes: more than Linux and macOS allow for a folder name (255).
+  const long = 'ş'.repeat(200);
+  const folder = uniqueFolder(base, long);
+  assert.equal(path.basename(folder), 'ş'.repeat(60), 'cut at a whole letter, at most 120 bytes');
+  write(folder, 'left.txt', 'files a deleted project left behind');
+  assert.equal(path.basename(uniqueFolder(base, long)), `${'ş'.repeat(60)} 2`, 'the number comes after the cut');
+  // A "folder" that is a file: every name fails, and the search still ends (creating the folder then says why).
+  const file = path.join(base, 'a file');
+  fs.writeFileSync(file, '');
+  assert.equal(uniqueFolder(file, 'x'), path.join(file, 'x'));
+  assert.equal(path.basename(uniqueFolder(base, 'a file')), 'a file 2', 'a file of that name is taken');
+  // Every name taken: a plain answer, never a search without end.
+  assert.throws(() => uniqueFolder(base, 'busy', () => true), (err) => err.status === 400 && /from "busy" to "busy 1000" is taken/.test(err.message));
+  assert.equal(cleanName('  a/b:c.  '), 'a b c');
+  // Names Windows keeps for devices: no program could work in such a folder.
+  assert.deepEqual(['nul', 'CON.txt', 'lpt1 ', 'console'].map(cleanName), ['nul project', 'CON.txt project', 'lpt1 project', 'console']);
+});
+
 test('API key extraction from a key file', () => {
   const key = 'sk-ant-test-AbC_dEf-000000000fake';
   assert.equal(extractKey(key), key);

@@ -71,7 +71,7 @@ async function startServer(name, extraEnv = {}) {
       setTimeout(() => resolve(null), 30_000).unref();
     });
     if (up) {
-      const server = { name, dir, port: up, web: extraEnv.RUNNER_SERVER === '1', cookie: null, output: () => output };
+      const server = { name, dir, port: up, web: extraEnv.RUNNER_SERVER === '1', cookie: null, output: () => output, child };
       if (server.web) server.cookie = await signIn(server);
       return server;
     }
@@ -294,7 +294,7 @@ before(async () => {
 
 after(async () => {
   for (const child of children) {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise((r) => child.once('exit', r));
       child.kill();
       await exited;
@@ -434,6 +434,7 @@ test('project files come along only when asked; on a computer they go into the f
   assert.equal(fs.readFileSync(path.join(family.folder, 'index.html'), 'utf8'), '<h1>Hello family</h1>');
   assert.ok(fs.readFileSync(path.join(family.folder, 'photos', 'big.bin')).equals(big));
   for (const p of report.imported.filter((x) => x.name !== 'Family site')) assert.deepEqual(filesUnder(p.folder), [], `${p.name}: an empty folder`);
+  assert.deepEqual(fs.readdirSync(chosen).filter((n) => n.startsWith('.')), [], "the restore's own folder there is gone");
   // A folder the owner chose for the restore is not the app's own: deleting such a project never deletes its files.
   assert.ok(Object.values(foldersByApp(other)).every((byApp) => !byApp));
 
@@ -493,6 +494,207 @@ test('an upload that stops arriving is ended, and the next restore can start', a
 
   const after = await ok(other, 'POST', '/api/backup/import', { raw: await craftedBackup([{ id: 31, name: 'After a stalled upload', agent: 'claude' }]) });
   assert.deepEqual(after.imported.map((p) => p.name), ['After a stalled upload'], 'no restore is still "running"');
+});
+
+test('a restore that is cut off leaves nothing half done: what it left goes at the next start, and updates wait for it', async () => {
+  let server = await startServer('cut-off');
+  const dataDir = path.join(server.dir, 'data');
+  const tmpDir = path.join(dataDir, 'tmp');
+  const projectsDir = path.join(server.dir, 'projects');
+  const leftOvers = () => [
+    ...fs.readdirSync(tmpDir).filter((n) => /^(backup-upload-|restore-running)/.test(n)),
+    ...fs.readdirSync(projectsDir).filter((n) => n.startsWith('.restore-files-')),
+  ].sort();
+  // src/cli.js busy, as deploy/auto-deploy.sh runs it before an update.
+  const busy = () => new Promise((resolve, reject) => {
+    const env = { ...process.env, RUNNER_DATA_DIR: dataDir, RUNNER_PROJECTS_DIR: path.join(server.dir, 'projects'), RUNNER_SERVER: '' };
+    const c = spawn(process.execPath, [path.join(ROOT, 'src', 'cli.js'), 'busy'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    c.stdout.on('data', (d) => (out += d));
+    c.stderr.on('data', (d) => (out += d));
+    c.once('exit', (code) => (code === 0 ? resolve(out.trim()) : reject(new Error(out))));
+  });
+  assert.equal(await busy(), '0');
+
+  // A backup on its way: a restore runs, and an update waits for it.
+  const req = http.request({
+    host: '127.0.0.1',
+    port: server.port,
+    method: 'POST',
+    path: '/api/backup/import',
+    headers: { Host: '127.0.0.1', 'Content-Type': 'application/octet-stream', 'Content-Length': 100_000 },
+  });
+  req.on('error', () => {});
+  req.write(Buffer.alloc(1000));
+  for (let i = 0; i < 50 && leftOvers().length < 2; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await busy(), '1');
+
+  // The app stops at once (a crash, or an update that did not wait), with the upload and project files half there.
+  write(path.join(projectsDir, '.restore-files-0123456789abcdef', '7'), 'half.txt', 'half');
+  const gone = new Promise((resolve) => server.child.once('exit', resolve));
+  server.child.kill('SIGKILL');
+  await gone;
+  req.destroy();
+  assert.equal(leftOvers().length, 3, leftOvers().join(', '));
+  assert.equal(await busy(), '0', 'the mark of an app that has stopped holds nothing up');
+
+  server = await startServer('cut-off');
+  assert.deepEqual(leftOvers(), [], 'what the cut-off restore left is gone');
+  const report = await ok(server, 'POST', '/api/backup/import', { raw: await craftedBackup([{ id: 7, name: 'After a cut', agent: 'claude' }], { 'files/7/a.txt': 'A', 'files/7/sub/b.txt': 'B' }) });
+  assert.deepEqual(report.imported.map((p) => [p.name, p.files]), [['After a cut', 2]]);
+  assert.deepEqual(filesUnder(report.imported[0].folder), ['a.txt', 'sub/b.txt']);
+  assert.deepEqual(leftOvers(), [], 'a restore leaves nothing in the temporary folder');
+  assert.equal(await busy(), '0');
+});
+
+test('a restored project is added only together with all its files', async () => {
+  const { restoreBackup } = await import('../src/backup.js');
+  const { listProjects, getProject } = await import('../src/projects.js');
+  const unitTmp = path.join(tmp, 'unit', 'data', 'tmp');
+  const file = path.join(tmp, 'unit', 'in-order.zip');
+  fs.writeFileSync(file, await craftedBackup(
+    [{ id: 501, name: 'In order A', agent: 'claude' }, { id: 502, name: 'In order B', agent: 'kimi' }, { id: 503, name: 'In order C', agent: 'kimi' }],
+    { 'files/501/a.txt': 'A', 'files/502/sub/b.txt': 'B' },
+  ));
+  const staged = () => fs.readdirSync(unitTmp).filter((n) => n.startsWith('.restore-files-')).flatMap((n) => filesUnder(path.join(unitTmp, n)));
+  const seen = [];
+  const base = path.join(tmp, 'unit', 'in-order');
+  const report = await restoreBackup(file, {
+    folderByApp: true,
+    folderFor: async (name) => {
+      seen.push([name, listProjects().map((p) => p.name).filter((n) => n.startsWith('In order')), staged()]);
+      const folder = path.join(base, name);
+      fs.mkdirSync(folder, { recursive: true });
+      return folder;
+    },
+  });
+  assert.deepEqual(seen, [
+    ['In order A', [], ['501/a.txt', '502/sub/b.txt']],
+    ['In order B', ['In order A'], ['502/sub/b.txt']],
+    ['In order C', ['In order A', 'In order B'], []],
+  ], 'every file is written before the first project is added, and a project comes with its files');
+  assert.deepEqual(report.imported.map((p) => [p.name, p.files]), [['In order A', 1], ['In order B', 1], ['In order C', 0]]);
+  assert.deepEqual(filesUnder(path.join(base, 'In order B')), ['sub/b.txt']);
+  assert.ok(report.imported.every((p) => getProject(p.id).folder_by_app));
+  assert.deepEqual(fs.readdirSync(unitTmp).filter((n) => n.startsWith('.restore-files-')), [], 'its temporary folder is gone');
+});
+
+test('a restore that stops early adds no project; restored again it comes whole, and a number or name taken meanwhile is respected', async () => {
+  const { restoreBackup } = await import('../src/backup.js');
+  const { createProject, updateProject, lastProjectNumber } = await import('../src/projects.js');
+  const base = path.join(tmp, 'unit', 'stops');
+  const folderFor = async (name) => {
+    const folder = path.join(base, name);
+    fs.mkdirSync(folder, { recursive: true });
+    return folder;
+  };
+  // Too long for one name on every computer (260 letters, 520 bytes).
+  const longName = `${'ğ'.repeat(256)}.txt`;
+  const projects = [
+    { id: 810, name: 'Long name', agent: 'kimi' },
+    { id: 811, name: 'Stops C', agent: 'kimi' },
+    { id: 818, name: 'Stops B', agent: 'kimi' },
+    { id: 819, name: 'Stops A', agent: 'claude' },
+  ];
+  const files = {
+    [`files/810/${longName}`]: 'x',
+    'files/810/ok.txt': 'ok',
+    // "a" is a file, and then a folder too: only that one file is left out.
+    'files/810/a': 'a file',
+    'files/810/a/b.txt': 'B',
+    'files/819/a.txt': 'A',
+    'files/819/b.txt': 'B',
+    'files/818/c.txt': 'C',
+  };
+  const good = await craftedBackup(projects, files);
+  // The same backup with one file damaged: writing the files stops there (as on a full disk).
+  const damaged = Buffer.from(good);
+  damaged[damaged.indexOf(Buffer.from('files/819/b.txt')) - 30] = 0;
+  const first = path.join(tmp, 'unit', 'stops-1.zip');
+  fs.writeFileSync(first, damaged);
+  const numberBefore = lastProjectNumber();
+  const report = await restoreBackup(first, { folderFor, folderByApp: true });
+  assert.deepEqual(report.imported, []);
+  assert.deepEqual(report.skipped.map((p) => p.name).sort(), ['Long name', 'Stops A', 'Stops B', 'Stops C']);
+  for (const p of report.skipped) assert.match(p.reason, /^Not added: the project files could not all be restored \(.+\)\. Restore this backup again once that is solved/);
+  assert.ok(report.problems.some((p) => p.includes('stopped at "Stops A"')), report.problems.join('\n'));
+  assert.equal(lastProjectNumber(), numberBefore, 'no number was given out');
+  assert.ok(!fs.existsSync(base) || fs.readdirSync(base).length === 0, 'no project folder was made');
+
+  // Restored again, whole. Meanwhile somebody makes a project that takes the first kept number, and renames a project
+  // that was here to the name of one in the backup.
+  const old = createProject({ name: 'Old name', agent: 'kimi', folder: path.join(base, 'old') });
+  const fixed = path.join(tmp, 'unit', 'stops-2.zip');
+  fs.writeFileSync(fixed, good);
+  let meanwhile = false;
+  const again = await restoreBackup(fixed, {
+    folderByApp: true,
+    folderFor: async (name) => {
+      if (!meanwhile) {
+        meanwhile = true;
+        createProject({ name: 'Made meanwhile', agent: 'kimi', folder: path.join(base, 'meanwhile') }, { id: 810 });
+        updateProject(old.id, { name: 'Stops B' });
+      }
+      return folderFor(name);
+    },
+  });
+  const byName = Object.fromEntries(again.imported.map((p) => [p.name, p]));
+  assert.deepEqual(Object.keys(byName).sort(), ['Long name', 'Stops A', 'Stops C'], JSON.stringify(again));
+  assert.equal(byName['Stops C'].id, 811, 'the other kept numbers stay');
+  assert.equal(byName['Stops A'].id, 819);
+  assert.ok(byName['Long name'].id > 819);
+  assert.equal(byName['Long name'].number_note, `Number 810 was given to a project made here while the backup was restored, so it got number ${byName['Long name'].id}.`);
+  assert.deepEqual(filesUnder(byName['Long name'].folder), ['a', 'ok.txt'], 'its files came along after the wait');
+  assert.deepEqual(filesUnder(byName['Stops A'].folder), ['a.txt', 'b.txt']);
+  assert.ok(again.problems.some((p) => p.startsWith('"Long name": 2 file(s) with names this computer cannot store were left out')), again.problems.join('\n'));
+  assert.match(again.skipped.find((p) => p.name === 'Stops B').reason, /was added or renamed here while the backup was restored/);
+  assert.ok(!fs.existsSync(path.join(base, 'Stops B')), 'its new folder went again');
+});
+
+test('the clean-up at the start leaves alone what another copy of the app that still runs is restoring, and every project folder', async () => {
+  const { cleanUpAfterRestore } = await import('../src/backup.js');
+  const { createProject } = await import('../src/projects.js');
+  const unitTmp = path.join(tmp, 'unit', 'data', 'tmp');
+  const unitProjects = path.join(tmp, 'unit', 'projects');
+  const mark = path.join(unitTmp, 'restore-running');
+  fs.mkdirSync(unitTmp, { recursive: true });
+  const staging = path.join(unitProjects, '.restore-files-feedfacefeedface');
+  write(staging, '9/x.txt', 'x');
+  const upload = path.join(unitTmp, 'backup-upload-feedfacefeedface.zip');
+  fs.writeFileSync(upload, 'PK');
+  // Folders with names like that, but not a restore's: a project's own, and one that only starts the same way.
+  const own = path.join(unitProjects, '.restore-files-0000000000000000');
+  write(own, 'keep.txt', 'mine');
+  createProject({ name: 'Looks like a restore', agent: 'kimi', folder: own });
+  write(path.join(unitProjects, '.restore-files-notes'), 'keep.txt', 'mine');
+  fs.writeFileSync(mark, JSON.stringify({ pid: source.child.pid, staging }));
+  cleanUpAfterRestore();
+  assert.ok(fs.existsSync(staging) && fs.existsSync(upload) && fs.existsSync(mark), 'another copy that runs may be restoring');
+  fs.writeFileSync(mark, JSON.stringify({ pid: process.pid, staging }));
+  cleanUpAfterRestore();
+  assert.deepEqual([fs.existsSync(staging), fs.existsSync(upload), fs.existsSync(mark)], [false, false, false]);
+  assert.deepEqual([filesUnder(own), filesUnder(path.join(unitProjects, '.restore-files-notes'))], [['keep.txt'], ['keep.txt']]);
+});
+
+test('on a computer, a restore into the app\'s own projects folder (the one the page suggests) works', async () => {
+  // As installed: the projects folder is inside the app folder.
+  const inside = path.join(ROOT, 'projects', `.backup-test-${crypto.randomBytes(4).toString('hex')}`);
+  const desk = await startServer('desktop-inside', { RUNNER_PROJECTS_DIR: inside });
+  try {
+    const info = await ok(desk, 'GET', '/api/backup/info');
+    assert.equal(path.resolve(info.projects_folder), path.resolve(inside));
+    const report = await ok(desk, 'POST', `/api/backup/import?folder=${encodeURIComponent(info.projects_folder)}`, {
+      raw: await craftedBackup([{ id: 40, name: 'Into the projects folder', agent: 'claude' }], { 'files/40/a.txt': 'A' }),
+    });
+    assert.deepEqual(report.imported.map((p) => [p.name, p.files]), [['Into the projects folder', 1]], JSON.stringify(report));
+    assert.equal(path.dirname(report.imported[0].folder), path.resolve(inside));
+    const appFolder = await call(desk, 'POST', `/api/backup/import?folder=${encodeURIComponent(ROOT)}`, { raw: await craftedBackup([{ id: 41, name: 'Into the app folder', agent: 'claude' }]) });
+    assert.equal(appFolder.status, 400, 'the app folder itself is still refused');
+  } finally {
+    desk.child.kill();
+    await new Promise((r) => desk.child.once('exit', r));
+    fs.rmSync(inside, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 test('the web version puts restored projects in its own projects folder, never in a folder that has files', async () => {

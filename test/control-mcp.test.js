@@ -538,6 +538,15 @@ test('delete_project: only with the exact name, never while the agent works or m
   const lookup = await callTool('get_project', { project: made.id });
   assert.ok(lookup.isError);
   assert.match(lookup.text, /There is no project/);
+  // A number is only ever an id: the number of a deleted project never leads to a project whose name holds its digits.
+  const lookalike = await tool('create_project', { name: `Order ${made.id}`, agent: 'kimi', brief: 'Its name holds the number of a deleted project.' });
+  for (const project of [made.id, String(made.id)]) {
+    const stale = await callTool('send_message', { project, message: '[fake:echo] for the deleted project', wait_seconds: 0 });
+    assert.ok(stale.isError, JSON.stringify(stale));
+    assert.match(stale.text, new RegExp(`There is no project ${made.id}: it was deleted, or it got a new number`));
+  }
+  assert.equal((await tool('get_project', { project: `Order ${made.id}` })).id, lookalike.id, 'its name still finds it');
+  assert.equal((await tool('delete_project', { project: lookalike.id, confirm_name: `Order ${made.id}`, delete_files: true })).deleted, true);
 });
 
 test('delete_project never deletes a folder that was chosen for the project, nor what a link leads to', async () => {

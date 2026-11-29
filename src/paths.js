@@ -24,6 +24,8 @@ export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 export const DB_BACKUP_DIR = path.join(DATA_DIR, 'db-backups');
 export const LOG_DIR = path.join(DATA_DIR, 'logs');
 export const TMP_DIR = path.join(DATA_DIR, 'tmp');
+/** Holds the number of the app's process while a backup is restored (src/backup.js; src/cli.js busy waits for it). */
+export const RESTORE_MARK = path.join(TMP_DIR, 'restore-running');
 /** Claude Code's own config and session transcripts, kept apart from any personal Claude Code install. */
 export const AGENT_HOME = path.join(DATA_DIR, 'agent');
 export const RUNTIME_DIR = path.join(APP_ROOT, 'runtime');

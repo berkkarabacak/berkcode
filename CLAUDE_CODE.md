@@ -119,7 +119,9 @@ are slower and use more of the subscription's limits.
 ## 4. The tools
 
 `project` is a project's id, or its name (a unique part of the name works too). When two projects share a name, use the
-id.
+id. A number is a project's id (or the exact name of a project called just that); it never matches part of a name, so
+a number that no project has any more gives "There is no project". After the app was moved to another computer (a
+backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|

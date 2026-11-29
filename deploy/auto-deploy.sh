@@ -80,7 +80,7 @@ busy_count() {
 status_it() {
   echo "Running: $(git -C "$APP_DIR" log -1 --format='%h %ad %s' --date=short 2>/dev/null || echo unknown)"
   echo "Last update from GitHub: $(cat "$STATE/deployed" 2>/dev/null || echo none yet)"
-  echo "Agent sessions working now: $(busy_count)"
+  echo "Agent sessions working now (plus 1 while a backup is restored): $(busy_count)"
   echo "Last entries of $LOG:"
   tail -n 8 "$LOG" 2>/dev/null || true
 }
@@ -107,7 +107,7 @@ update_to() {
   for ((m = 0; m < WAIT_MINUTES; m++)); do
     busy="$(busy_count)"
     [ "$busy" -eq 0 ] && break
-    if [ "$m" -eq 0 ]; then echo "Waiting until the agents are done: $busy session(s) working (at most $WAIT_MINUTES minutes)."; fi
+    if [ "$m" -eq 0 ]; then echo "Waiting until the agents are done (and any restore of a backup): $busy at work (at most $WAIT_MINUTES minutes)."; fi
     sleep 60
   done
   git -C "$APP_DIR" checkout --quiet -B main "$commit"

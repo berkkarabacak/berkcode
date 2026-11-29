@@ -13,8 +13,8 @@ import { bus, emit } from './events.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
-import { backupInfo, makeBackup, importBackup, backupFileName } from './backup.js';
-import { listProjects, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription } from './projects.js';
+import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
+import { listProjects, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -36,7 +36,7 @@ import { trayStatus } from './status.js';
 import { initTray, startTray, trayAvailable, trayCheckedIn, trayShuttingDown } from './tray.js';
 import { BRIEF_TEMPLATE, DEFAULT_TASK_PROMPT, buildBrief } from './templates.js';
 import {
-  pickFolder, suggestProjectFolder, openPath, showInFolder, diagnostics, documentsDir, desktopDir, uniqueFolder, moveFolder, openPowerShellWindow,
+  pickFolder, openPath, showInFolder, diagnostics, documentsDir, desktopDir, uniqueFolder, moveFolder, openPowerShellWindow,
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
 
@@ -215,7 +215,12 @@ async function validateFolder(folder, { create = false } = {}) {
     }
   }
   if (!fs.statSync(resolved).isDirectory()) return { ok: false, message: 'This path is a file, not a folder.' };
-  const items = fs.readdirSync(resolved);
+  let items;
+  try {
+    items = fs.readdirSync(resolved);
+  } catch (err) {
+    return { ok: false, message: `The folder cannot be opened (${err.code ?? err.message}). Choose another one.` };
+  }
   return {
     ok: true,
     folder: resolved,
@@ -377,7 +382,8 @@ app.post('/api/validate-folder', wrap((req) => {
   return validateFolder(req.body?.folder, { create: Boolean(req.body?.create) });
 }));
 
-app.get('/api/suggest-folder', wrap(async (req) => ({ folder: await suggestProjectFolder(String(req.query.name ?? '')) })));
+// Never another project's folder, also when it is still empty.
+app.get('/api/suggest-folder', wrap(async (req) => ({ folder: newProjectFolder(String(req.query.name ?? '')) })));
 
 app.post('/api/pick-folder', wrap(async (req) => {
   desktopOnly();
@@ -424,12 +430,14 @@ function checkAgentOptions(agent, body) {
   if (isSubscription(agent) && body.budget_usd) delete body.budget_usd;
 }
 
+function checkNameLength(name) {
+  if (String(name).trim().length > MAX_NAME_LENGTH) throw httpError(400, `A project name can be at most ${MAX_NAME_LENGTH} letters long.`);
+}
+
 /** A new folder in `base` (the app's projects folder) for a project named `name`: empty, and not another project's folder. */
 function newProjectFolder(name, base = PROJECTS_DIR) {
   const used = new Set(listProjects().map((p) => path.resolve(p.folder).toLowerCase()));
-  let folder = uniqueFolder(base, name);
-  for (let i = 2; used.has(path.resolve(folder).toLowerCase()); i++) folder = uniqueFolder(base, `${name} ${i}`);
-  return folder;
+  return uniqueFolder(base, name, (folder) => used.has(path.resolve(folder).toLowerCase()));
 }
 
 /**
@@ -439,6 +447,7 @@ function newProjectFolder(name, base = PROJECTS_DIR) {
 async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner' } = {}) {
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
+  checkNameLength(body.name);
   if (!AGENTS[body.agent]) throw httpError(400, 'Choose which agent should work on this project (Claude, Kimi or ChatGPT).');
   checkAgentOptions(body.agent, body);
   checkSchedule(body);
@@ -486,6 +495,8 @@ async function updateProjectFromBody(current, input) {
     delete body.folder;
   }
   if ('name' in body && !String(body.name).trim()) throw httpError(400, 'The project needs a name.');
+  // A name from before the limit stays as it is until it is changed.
+  if ('name' in body && String(body.name).trim() !== String(current.name).trim()) checkNameLength(body.name);
   const p = updateProject(current.id, body);
   refreshSchedule(p.id);
   emit('projects-changed', {});
@@ -654,9 +665,10 @@ app.post('/api/projects/:id/move-into-app', wrap((req) => {
   if (activeRunId(p.id)) throw httpError(409, 'Stop the active run before moving the folder.');
   if (isInside(p.folder, PROJECTS_DIR)) throw httpError(400, 'This project folder is already inside the app folder.');
   if (!fs.existsSync(p.folder)) throw httpError(400, 'The project folder cannot be found on this computer. Choose its new location in Setup first.');
-  const target = uniqueFolder(PROJECTS_DIR, path.basename(p.folder));
-  if (fs.existsSync(target)) fs.rmdirSync(target);
+  const target = newProjectFolder(path.basename(p.folder));
   try {
+    // An empty folder of that name that no project uses.
+    if (fs.existsSync(target)) fs.rmdirSync(target);
     moveFolder(p.folder, target);
   } catch (err) {
     throw httpError(400, err.message);
@@ -861,8 +873,17 @@ app.get('/api/backup', wrap(async (req, res) => {
 app.post('/api/backup/import', wrap(async (req) => {
   const base = SERVER_MODE ? '' : String(req.query.folder ?? '').trim().replace(/^"(.*)"$/, '$1');
   if (base && !path.isAbsolute(base)) throw httpError(400, `Use a full path for the folder, for example ${PROJECTS_DIR}, or press "Browse…".`);
+  if (base) {
+    // The folder that holds the restored projects, each in a folder of its own: judged as such a folder will be (so the
+    // app's projects folder, Documents or a whole drive are fine places for them), before anything is written there.
+    const resolved = path.resolve(base);
+    const unsafe = await checkFolderSafety(path.join(resolved, 'Restored project'));
+    if (unsafe) throw httpError(400, unsafe);
+    if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) throw httpError(400, 'This path is a file, not a folder.');
+  }
   const report = await importBackup(req, {
     liftTimeLimit: () => liftBodyTimeLimit(req),
+    stagingBase: base ? path.resolve(base) : PROJECTS_DIR,
     // In the app's projects folder (always in the web version) the folders are the app's own, as for a new project.
     folderByApp: !base,
     folderFor: async (name) => {
@@ -1067,6 +1088,8 @@ if (result.alreadyRunning) {
   console.log(`The app is already running at http://127.0.0.1:${result.port}`);
   process.exit(EXIT_ALREADY_RUNNING);
 }
+// This is the only copy of the app on this data folder now, and no restore has started yet.
+cleanUpAfterRestore();
 
 const url = `http://127.0.0.1:${result.port}`;
 setServerPort(result.port);

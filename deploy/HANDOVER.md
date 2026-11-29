@@ -156,7 +156,7 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 
 - It builds the new version, stops the old container gracefully and starts the new one with the same settings. Agent
   work that is running is stopped and recorded, waiting chat messages are kept, and the data stays.
-- If you can, release while no agent is working (`docker exec agent-runner node src/cli.js busy` shows `0`).
+- If you can, release while no agent is working and no backup is being restored (`docker exec agent-runner node src/cli.js busy` shows `0`).
 
 **Automatic updates from GitHub** (when Berk wants them): every change of the `main` branch that passed GitHub's
 checks (the "CI" workflow) is brought to this server by itself.

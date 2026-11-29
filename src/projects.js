@@ -112,6 +112,8 @@ export function lastProjectNumber() {
  * number beyond 2^53 could not be read back, and every list of projects would then fail.
  */
 export const MAX_PROJECT_NUMBER = 1_000_000_000;
+/** The longest project name, counted as the browser counts it (a restore cuts a longer one to this). */
+export const MAX_NAME_LENGTH = 200;
 
 /** `id`: the number to give the project (restoring a backup); it must be above lastProjectNumber() and at most MAX_PROJECT_NUMBER. */
 export function createProject(data, { id = null } = {}) {

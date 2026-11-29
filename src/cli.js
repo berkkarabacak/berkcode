@@ -3,11 +3,14 @@
 //   docker exec agent-runner node src/cli.js new-password       makes a new easy-to-say password and saves it in
 //                                                               data/initial-password.txt (never printed)
 // Both sign everybody out. The running app keeps working; it reads the password from the shared database.
-//   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now (updates
-//                                                               wait for 0: deploy/auto-deploy.sh)
+//   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now, plus 1
+//                                                               while a backup is restored (updates wait for 0:
+//                                                               deploy/auto-deploy.sh)
+import fs from 'node:fs';
 import readline from 'node:readline';
 import { setPassword, newPassword, MIN_PASSWORD_LENGTH } from './auth.js';
 import { db } from './db.js';
+import { RESTORE_MARK } from './paths.js';
 
 function askHidden(question) {
   return new Promise((resolve) => {
@@ -27,6 +30,18 @@ async function readStdin() {
   let text = '';
   for await (const chunk of process.stdin) text += chunk;
   return text.replace(/\r?\n$/, '');
+}
+
+/** True while the app (another process) restores a backup: its mark holds the number of a process that still runs. */
+function restoreRunning() {
+  try {
+    const { pid } = JSON.parse(fs.readFileSync(RESTORE_MARK, 'utf8'));
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
 }
 
 async function main() {
@@ -52,7 +67,7 @@ async function main() {
     return 0;
   }
   if (command === 'busy') {
-    console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n);
+    console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n + (restoreRunning() ? 1 : 0));
     return 0;
   }
   console.log('Usage: node src/cli.js set-password | new-password | busy');

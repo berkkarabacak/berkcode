@@ -196,6 +196,20 @@ test('signed in: the app works; folders are chosen by the app; the website previ
   assert.equal(zip.buffer.subarray(0, 2).toString(), 'PK');
 });
 
+test('the web version: a long project name still gets a folder; a name that is too long gets a plain answer', async () => {
+  const cookie = await signIn();
+  const long = await call(web, 'POST', '/api/projects', { cookie, body: { name: 'ğ'.repeat(200), agent: 'kimi', brief: 'A project with a very long name.' } });
+  assert.equal(long.status, 200, long.text);
+  assert.equal(path.basename(long.json.folder), 'ğ'.repeat(60));
+  assert.ok(fs.existsSync(long.json.folder));
+  const tooLong = await call(web, 'POST', '/api/projects', { cookie, body: { name: 'x'.repeat(201), agent: 'kimi' } });
+  assert.equal(tooLong.status, 400);
+  assert.match(tooLong.json.error, /at most 200 letters/);
+  const renamed = await call(web, 'PUT', `/api/projects/${long.json.id}`, { cookie, body: { name: 'y'.repeat(201) } });
+  assert.equal(renamed.status, 400);
+  assert.equal((await call(web, 'DELETE', `/api/projects/${long.json.id}`, { cookie, headers: { Origin: ORIGIN } })).status, 200);
+});
+
 test('features for one computer are switched off in the web version', async () => {
   const cookie = await signIn('203.0.113.5');
   for (const [url, body] of [['/api/open', { what: 'data' }], ['/api/pick-folder', {}], ['/api/shutdown', {}], ['/api/validate-folder', { folder: 'C:\\' }], ['/api/share-copy', {}]]) {
