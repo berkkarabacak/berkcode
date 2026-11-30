@@ -7,6 +7,7 @@ import {
 } from './js/util.js';
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
+import { makeSortable } from './js/sortable.js';
 
 const view = $('#view');
 /** A limit as the forms show it: 0 means no limit. */
@@ -163,21 +164,37 @@ async function offerStartWithWindows() {
 // ---------------- sidebar: projects and their conversations ----------------
 
 const sidebar = {
-  conversations: new Map(), // projectId -> conversations, newest first
+  conversations: new Map(), // projectId -> conversations, in the owner's order (new ones first)
   collapsed: new Set(JSON.parse(localStorage.getItem('collapsedProjects') || '[]')),
   showAll: new Set(),
+  // What the sidebar shows now, by number (a drag moves these): the projects, and each project's chats.
+  drawnProjects: [],
+  drawnChats: new Map(),
+  redraw: false, // new data came while an item was dragged: drawn once it is let go
+  moves: 0, // the owner's moves so far, and the ones still being saved: data loaded meanwhile may be older
+  saving: 0,
 };
 const SIDEBAR_CHATS = 6;
+/** This page, so that it can tell its own changes from other pages' (the sidebar's order). */
+const PAGE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 /** Loads the projects and the conversations of the expanded ones, then redraws the sidebar. */
 async function refreshSidebar() {
+  const moves = sidebar.moves;
+  const conversations = new Map();
   const projects = await api('GET', '/api/projects');
-  state.projects = projects;
   await Promise.all(
     projects
       .filter((p) => !sidebar.collapsed.has(p.id))
-      .map(async (p) => sidebar.conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => [])))
+      .map(async (p) => conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => [])))
   );
+  // The owner moved something while this was loading, or a move is still being saved: this may show the old order.
+  if (moves !== sidebar.moves || sidebar.saving) {
+    refreshSidebarSoon();
+    return;
+  }
+  state.projects = projects;
+  for (const [id, list] of conversations) sidebar.conversations.set(id, list);
   renderSidebar();
   if (state.route?.name === 'project') renderProjectHeader();
 }
@@ -190,12 +207,83 @@ function refreshSidebarSoon() {
 
 const needsAttention = (p) => !p.folder_exists || (!p.enabled && p.consecutive_failures >= 3 && p.paused_reason);
 
+// Projects and chats are dragged to another place in the sidebar (js/sortable.js): a project by its name, a chat
+// within its project.
+const sorting = makeSortable($('#side-projects'), sortableFor, { onIdle: () => sidebar.redraw && renderSidebar() });
+
+/** What a pressed or focused element in the sidebar may be dragged as: a project, or a chat within its project. */
+function sortableFor(el) {
+  const chat = el.closest?.('.side-chat[data-chat]');
+  if (chat) {
+    const group = chat.closest('.side-project');
+    const projectId = Number(group.dataset.project);
+    return { item: chat, items: $$('.side-chat[data-chat]', group), done: (from, to, how) => moveChat(projectId, from, to, how) };
+  }
+  const head = el.closest?.('.side-project-head');
+  if (head) return { item: head.parentElement, items: $$('#side-projects > .side-project'), done: moveProject };
+  return null;
+}
+
+/** `list` with its item at `from` moved to `to`. */
+const moved = (list, from, to) => {
+  const copy = [...list];
+  copy.splice(to, 0, ...copy.splice(from, 1));
+  return copy;
+};
+/** `list` in the order of `ids`; the ones not in it (new since the sidebar was drawn) first, as the app shows them. */
+const inOrder = (list, ids) => {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  return [...list].sort((a, b) => (at.get(a.id) ?? -1) - (at.get(b.id) ?? -1));
+};
+
+/** A project was dragged (or moved with Alt+arrow) to another place: shown at once, then saved. */
+function moveProject(from, to, how) {
+  const ids = moved(sidebar.drawnProjects, from, to);
+  state.projects = inOrder(state.projects, ids);
+  renderSidebar();
+  if (how === 'key') $(`.side-project[data-project="${ids[to]}"] .side-project-name`)?.focus();
+  saveOrder('/api/order/projects', ids);
+}
+
+/** A chat was moved within its project. Its chats past the ones shown (before "Show all") keep their places. */
+function moveChat(projectId, from, to, how) {
+  const ids = moved(sidebar.drawnChats.get(projectId) ?? [], from, to);
+  sidebar.conversations.set(projectId, inOrder(sidebar.conversations.get(projectId) ?? [], ids));
+  renderSidebar();
+  if (how === 'key') $(`.side-chat[data-chat="${ids[to]}"]`)?.focus();
+  saveOrder(`/api/order/projects/${projectId}/conversations`, ids);
+}
+
+async function saveOrder(url, ids) {
+  sidebar.moves++;
+  sidebar.saving++;
+  try {
+    await api('PUT', url, { ids, page: PAGE_ID });
+  } catch (err) {
+    toast(`The new order could not be saved: ${err.message}`, 'error');
+    refreshSidebarSoon();
+  } finally {
+    sidebar.saving--;
+  }
+}
+
 function renderSidebar() {
+  // Not under an item that is being dragged: once it is let go.
+  if (sorting.busy()) {
+    sidebar.redraw = true;
+    return;
+  }
+  sidebar.redraw = false;
+  sidebar.drawnProjects = state.projects.map((p) => p.id);
+  sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map((c) => c.id)]));
   const r = state.route ?? {};
   const box = $('#side-projects');
+  const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
   box.innerHTML = state.projects.length
     ? state.projects.map((p) => projectGroupHtml(p, r)).join('')
     : '<div class="side-empty">No projects yet.</div>';
+  // Keyboard focus stays on the same project or chat when the sidebar is drawn anew (new data, or a move).
+  if (focused) $(focused, box)?.focus({ preventScroll: true });
   $$('[data-toggle-project]', box).forEach((b) =>
     b.addEventListener('click', () => {
       const id = Number(b.dataset.toggleProject);
@@ -217,6 +305,18 @@ function renderSidebar() {
   $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name));
 }
 
+/** Where a focused element of the sidebar is found again after the sidebar is drawn anew. */
+function focusTarget(el) {
+  const project = el.closest('.side-project')?.dataset.project;
+  if (el.dataset.chat) return `.side-chat[data-chat="${el.dataset.chat}"]`;
+  if (el.dataset.toggleProject) return `[data-toggle-project="${el.dataset.toggleProject}"]`;
+  if (el.dataset.more) return `[data-more="${el.dataset.more}"]`;
+  if (!project) return null;
+  if (el.classList.contains('side-project-name')) return `.side-project[data-project="${project}"] .side-project-name`;
+  if (el.classList.contains('new')) return `.side-project[data-project="${project}"] .side-chat.new`;
+  return null;
+}
+
 function projectGroupHtml(p, r) {
   const open = !sidebar.collapsed.has(p.id);
   const here = r.name === 'project' && r.id === p.id;
@@ -227,15 +327,15 @@ function projectGroupHtml(p, r) {
     : needsAttention(p)
       ? '<span class="side-dot attention" title="Needs your attention"></span>'
       : '';
-  return `<div class="side-project ${open ? 'open' : ''} ${here ? 'here' : ''}">
+  return `<div class="side-project ${open ? 'open' : ''} ${here ? 'here' : ''}" data-project="${p.id}">
       <div class="side-project-head">
         <button class="side-toggle" data-toggle-project="${p.id}" aria-label="${open ? 'Collapse' : 'Expand'} ${esc(p.name)}" aria-expanded="${open}">${icon('chevron', 14)}</button>
-        <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}">${esc(p.name)}</a>${dot}
+        <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">${esc(p.name)}</a>${dot}
         <span class="side-agent ${p.agent}">${agentLabel(p.agent)}</span>
       </div>
       ${open ? `<div class="side-chats">
         <a class="side-chat new ${here && r.chat === 'new' ? 'active' : ''}" href="#/project/${p.id}/chat/new">${icon('plus', 14)}<span>New chat</span></a>
-        ${shown.map((c) => `<a class="side-chat ${here && r.tab === 'chat' && r.chat === String(c.id) ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}">
+        ${shown.map((c) => `<a class="side-chat ${here && r.tab === 'chat' && r.chat === String(c.id) ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat="${c.id}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
             <span class="side-chat-title">${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}${esc(c.title)}</span>
             <span class="side-chat-when">${esc(shortAgo(c.last_active))}</span></a>`).join('')}
         ${chats.length > SIDEBAR_CHATS ? `<button class="side-more" data-more="${p.id}">${sidebar.showAll.has(p.id) ? 'Show fewer' : `Show all ${chats.length}`}</button>` : ''}
@@ -1970,6 +2070,9 @@ function onServerEvent(ev) {
   } else if (['projects-changed', 'budget-paused', 'chat-queued'].includes(ev.type)) {
     if (ev.type === 'chat-queued') chatOnQueue(ev.data);
     refreshCurrent();
+  } else if (ev.type === 'sidebar-changed') {
+    // Another page changed the order; this page already shows its own changes.
+    if (ev.data?.by !== PAGE_ID) refreshSidebarSoon();
   } else if (ev.type === 'memory-changed' && state.route?.tab === 'memory' && !state.editing) {
     loadMemory().then(renderMemorySection);
   }

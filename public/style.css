@@ -101,6 +101,13 @@ pre { white-space: pre-wrap; word-break: break-word; }
 .side-backdrop { display: none; }
 @keyframes pulse { 50% { opacity: .35; } }
 
+/* Drag to reorder (js/sortable.js): the others make room, the dragged one is lifted. */
+.side-projects { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.sorting .side-project, .sorting .side-chat { transition: transform .15s ease; }
+.side-project.sort-dragging, .side-chat.sort-dragging { position: relative; z-index: 2; transition: none; background: var(--panel); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .16), 0 0 0 1px var(--border); }
+body.sorting, body.sorting * { cursor: grabbing !important; }
+@media (prefers-reduced-motion: reduce) { .sorting .side-project, .sorting .side-chat { transition: none; } }
+
 /* ---------- Project header ---------- */
 
 .project-top { border-bottom: 1px solid var(--border); background: var(--bg); padding: 10px 20px; }

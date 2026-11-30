@@ -240,6 +240,15 @@ function backfillConversations() {
   }
 }
 db.exec('CREATE INDEX IF NOT EXISTS runs_conversation ON runs(conversation_id)');
+// The order the owner gave the projects and the chats in the sidebar by dragging them: 0 at the top. Empty for the
+// ones never placed (new ones): they come first (see listProjects and listConversations).
+addColumnIfMissing('projects', 'position', 'INTEGER');
+db.exec(`CREATE TABLE IF NOT EXISTS conversation_meta (
+  conversation_id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  position INTEGER
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS conversation_meta_project ON conversation_meta(project_id)');
 // The "Resume schedule" button became the switch under Scheduled tasks.
 db.exec(`UPDATE projects SET paused_reason = REPLACE(paused_reason, 'then press "Resume schedule".', 'then turn the schedule on again under Scheduled tasks.')
   WHERE paused_reason LIKE '%then press "Resume schedule".%'`);
