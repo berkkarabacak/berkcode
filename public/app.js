@@ -137,6 +137,7 @@ function renderBanner() {
       <a class="btn small" href="#/settings">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
   }
   b.innerHTML = parts.join('');
+  $$('.banner > span', b).forEach((span) => { span.title = span.textContent; });
   $('#resume-budget')?.addEventListener('click', () => attempt(() => api('POST', '/api/budget/resume'), 'Schedules resumed').then(refreshState));
   $('#db-recovered-ok')?.addEventListener('click', () => attempt(() => api('PUT', '/api/settings', { db_recovered: '' })).then(refreshState));
 }
@@ -1084,7 +1085,7 @@ function projectGroupHtml(p, r) {
           const selected = sidebar.selection?.kind === 'chats' && sidebar.selection.ids.has(selectionKey('chats', p.id, c.id));
           return `<div class="side-chat-row ${active ? 'active' : ''} ${selected ? 'selected' : ''}" data-chat="${c.id}" data-pinned="${c.pinned ? 1 : 0}">
             <a class="side-chat ${active ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat-link="${c.id}" draggable="false" ${selecting ? `role="button" aria-pressed="${selected}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}>
-              ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-chat-title">${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}${esc(c.title)}</span>
+              ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-chat-title">${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}<span class="side-chat-text">${esc(c.title)}</span></span>
               <span class="side-chat-when">${esc(shortAgo(c.last_active))}</span></a>
             <button class="side-menu-btn" data-chat-menu="${c.id}" aria-label="Select, rename, pin or delete chat ${esc(c.title)}" title="Select, rename, pin or delete">${icon('dots', 16)}</button>
           </div>`;
@@ -1230,14 +1231,14 @@ function renderProjectHeader() {
     <div class="top-row">
       <button class="icon-btn side-open-btn" id="side-open" aria-label="Show projects">${icon('menu', 18)}</button>
       <div class="top-title">
-        <div class="top-project"><a href="#/project/${p.id}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? '<span class="status running">working</span>' : ''}</div>
-        <div class="top-sub">${chatTitle ? `<span class="top-chat">${esc(chatTitle)}</span><span class="sep">·</span>` : ''}<a href="#/schedules" title="Scheduled tasks">${icon('clock', 12)} ${esc(p.schedule_text)}${p.enabled ? (p.next_run ? ` · next ${esc(fmtTime(p.next_run, p.timezone))}` : '') : ' · paused'}</a></div>
+        <div class="top-project"><a href="#/project/${p.id}" title="${esc(p.name)}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? '<span class="status running">working</span>' : ''}</div>
+        <div class="top-sub">${chatTitle ? `<span class="top-chat" title="${esc(chatTitle)}">${esc(chatTitle)}</span><span class="sep">·</span>` : ''}<a href="#/schedules" title="Scheduled tasks">${icon('clock', 12)} <span class="top-schedule">${esc(p.schedule_text)}${p.enabled ? (p.next_run ? ` · next ${esc(fmtTime(p.next_run, p.timezone))}` : '') : ' · paused'}</span></a></div>
       </div>
-      <nav class="top-tabs" aria-label="Project">${PROJECT_TABS.map(([k, l, ic]) => `<a href="#/project/${p.id}/${k}" class="${r.tab === k ? 'active' : ''}">${icon(ic, 14)}<span>${l}</span></a>`).join('')}</nav>
+      <nav class="top-tabs" aria-label="Project">${PROJECT_TABS.map(([k, l, ic]) => `<a href="#/project/${p.id}/${k}" class="${r.tab === k ? 'active' : ''}" aria-label="${l}" title="${l}" ${r.tab === k ? 'aria-current="page"' : ''}>${icon(ic, 14)}<span>${l}</span></a>`).join('')}</nav>
       <div class="top-actions">
         ${p.active_run_id ? '' : `<button class="ghost" id="hdr-run" title="Start a session on the standing task now">${icon('play', 13)} Run now</button>`}
-        <button class="icon-btn" id="hdr-folder" title="${state.serverMode ? 'Download the project files (ZIP)' : 'Open the project folder'}">${icon('folder', 16)}</button>
-        ${p.has_index_html ? `<button class="icon-btn" id="hdr-index" title="Open the website (index.html)">${icon('globe', 16)}</button>` : ''}
+        <button class="icon-btn" id="hdr-folder" title="${state.serverMode ? 'Download the project files (ZIP)' : 'Open the project folder'}" aria-label="${state.serverMode ? 'Download the project files (ZIP)' : 'Open the project folder'}">${icon('folder', 16)}</button>
+        ${p.has_index_html ? `<button class="icon-btn" id="hdr-index" title="Open the website (index.html)" aria-label="Open the website (index.html)">${icon('globe', 16)}</button>` : ''}
       </div>
     </div>
     ${p.folder_exists ? '' : `<div class="top-note bad">The project folder was not found on this computer. Choose where it is in <a href="#/project/${p.id}/setup">Setup</a>.</div>`}
@@ -1765,11 +1766,20 @@ function taskHtml(p) {
       ? ` · next run ${esc(fmtTime(p.next_run, p.timezone))}`
       : state.budgetPaused && p.billing === 'api' ? ' · held by the monthly budget cap' : ''
     : '';
+  const lastRun = p.last_run;
+  const last = lastRun
+    ? [
+        lastRun.started_at ? `Last session ${esc(timeAgo(lastRun.started_at))}:` : 'Last session:',
+        statusChip(lastRun.status),
+        isSubscription(p.agent) || lastRun.cost_usd != null ? esc(runCost(p.agent, lastRun.cost_usd)) : '',
+      ].filter(Boolean).join(' ')
+    : 'No sessions yet';
+  const month = !isSubscription(p.agent) && p.month_cost != null ? `this month ${fmtCost(p.month_cost)}` : '';
   return `<div class="task ${p.enabled ? 'on' : 'off'}">
       <div class="task-main">
         <div class="task-title"><a href="#/project/${p.id}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? statusChip('running') : ''}</div>
         <div class="task-when">${icon('clock', 14)} ${esc(p.schedule_text)}${when}</div>
-        <div class="task-last">${p.last_run ? `Last session ${esc(timeAgo(p.last_run.started_at))}: ${statusChip(p.last_run.status)} ${runCost(p.agent, p.last_run.cost_usd)}` : 'No sessions yet'}${isSubscription(p.agent) ? '' : ` · this month ${fmtCost(p.month_cost)}`}</div>
+        <div class="task-last">${[last, month].filter(Boolean).join(' · ')}</div>
         ${p.paused_reason && !p.enabled ? `<div class="task-note">${esc(p.paused_reason)}</div>` : ''}
         ${p.folder_exists ? '' : '<div class="task-note bad">The project folder was not found on this computer.</div>'}
       </div>
@@ -1804,6 +1814,23 @@ function editScheduleModal(p) {
 
 // ---- Runs tab: every session, newest first; a row opens it in its conversation
 
+function runCardHtml(r, p, how) {
+  const agent = r.agent ?? p.agent;
+  const facts = [
+    r.duration_ms != null ? `<span>Duration ${esc(fmtDuration(r.duration_ms))}</span>` : '',
+    r.turns != null ? `<span>Steps ${esc(r.turns)}</span>` : '',
+    r.status !== 'skipped' && (isSubscription(agent) || r.cost_usd != null) ? `<span>Cost ${esc(runCost(agent, r.cost_usd))}</span>` : '',
+    r.changed_count != null ? `<span>Files changed ${esc(r.changed_count)}</span>` : '',
+  ].filter(Boolean).join('');
+  const content = `
+    <div class="run-card-top"><span class="run-card-started">${esc(fmtTime(r.started_at))}</span>${statusChip(r.status)}</div>
+    <div class="run-card-details"><span>${how[r.trigger] ?? esc(r.trigger)}</span>${facts ? `<span class="run-card-facts">${facts}</span>` : ''}</div>
+    ${r.status === 'skipped' && r.error ? `<div class="run-card-error muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}`;
+  return r.conversation_id
+    ? `<a class="run-card clickable" href="#/project/${p.id}/chat/${r.conversation_id}/run/${r.id}" data-run="${r.id}">${content}</a>`
+    : `<div class="run-card" data-run="${r.id}">${content}</div>`;
+}
+
 async function renderRunsTab(el) {
   const p = state.project;
   const runs = await api('GET', `/api/projects/${p.id}/runs`);
@@ -1817,16 +1844,23 @@ async function renderRunsTab(el) {
       <thead><tr><th>#</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
       <tbody>${runs
         .map(
-          (r) => `<tr class="${r.conversation_id ? 'clickable' : ''}" data-run="${r.id}" data-conversation="${r.conversation_id ?? ''}">
+          (r) => `<tr class="${r.conversation_id ? 'clickable' : ''}" data-run="${r.id}" data-conversation="${r.conversation_id ?? ''}" ${r.conversation_id ? 'tabindex="0" role="link"' : ''}>
             <td>${r.id}</td><td>${esc(fmtTime(r.started_at))}</td><td>${how[r.trigger] ?? esc(r.trigger)}</td>
             <td>${statusChip(r.status)}${r.status === 'skipped' && r.error ? `<div class="muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}</td>
             <td>${fmtDuration(r.duration_ms)}</td><td>${r.turns ?? '—'}</td><td>${r.status === 'skipped' ? '—' : runCost(r.agent ?? p.agent, r.cost_usd)}</td><td>${r.changed_count ?? '—'}</td></tr>`
         )
         .join('')}</tbody>
-    </table>`;
+    </table>
+    <div class="runs-cards">${runs.map((r) => runCardHtml(r, p, how)).join('')}</div>`;
   $$('tr[data-conversation]', el).forEach((tr) => {
     if (!tr.dataset.conversation) return;
-    tr.addEventListener('click', () => (location.hash = `#/project/${p.id}/chat/${tr.dataset.conversation}/run/${tr.dataset.run}`));
+    const open = () => (location.hash = `#/project/${p.id}/chat/${tr.dataset.conversation}/run/${tr.dataset.run}`);
+    tr.addEventListener('click', open);
+    tr.addEventListener('keydown', (e) => {
+      if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      open();
+    });
   });
 }
 
