@@ -1,20 +1,28 @@
-// Drag to reorder, for the projects and the chats in the sidebar: with the mouse or a pen (press and move), with a
-// long press on a touch screen, or with Alt+Up / Alt+Down on the focused item. The other items make room while the
-// dragged one passes them, and it settles into its new place when it is let go. Plain pointer events, no library.
+// Drag to reorder, for the folders, the projects and the chats in the sidebar: with the mouse or a pen (press and
+// move), with a long press on a touch screen, or with Alt+Up / Alt+Down on the focused item. The other items make room
+// while the dragged one passes them, and it settles into its new place when it is let go. A list may also let its
+// items be dropped elsewhere (a project into another folder): then the place under the pointer is marked instead.
+// Plain pointer events, no library.
 
 const START_PX = 5; // a press that moves less than this is a click
 const HOLD_MS = 350; // touch: a press held this long picks the item up; moving sooner scrolls the list
 const SWIPE_PX = 10; // touch: moving this far before that is a swipe
 const EDGE_PX = 40; // dragged near the top or bottom of the scrolling list, it scrolls
 const SETTLE_MS = 160;
+const MARKS = ['drop-into', 'drop-before', 'drop-after'];
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 /**
  * Lets the owner reorder lists inside the scrolling element `box`. `listFor(element)` says what a pressed or focused
- * element belongs to: { item, items, done(from, to, how) }, where `items` are the list's elements in order and `item`
- * is one of them; or null. `done` is called once the item was let go at another place (how: 'drag'), or moved with
- * the keyboard (how: 'key'). `onIdle` is called after a drag that changed nothing.
+ * element belongs to, or null:
+ *   { item, items, done(from, to, how), dropAt?, drop?, start?, finish? }
+ * `items` are the list's elements in order and `item` is one of them. `done` is called once the item was let go at
+ * another place in its list (how: 'drag'), or moved with the keyboard (how: 'key').
+ * A list whose items may go elsewhere too gives `dropAt(x, y)`: the place outside the list under the pointer, as
+ * { el, kind: 'into' | 'before' | 'after', ... } (el is marked with the class drop-<kind>), or null within the list.
+ * Let go there, `drop(target, rect)` is called instead of `done`, with where the item was on the screen (settleFrom).
+ * `start` and `finish` are called when a drag begins and ends. `onIdle` is called after a drag that changed nothing.
  * Returns { busy() }: true while an item is dragged or settles, so that the list is not drawn anew under it.
  */
 export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
@@ -29,13 +37,14 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     // Ctrl, Cmd and Shift clicks keep their meaning (a new tab; choosing several, later).
     if (s || settling || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     const list = listFor(e.target);
-    if (!list || list.items.length < 2 || !list.items.includes(list.item)) return;
-    s = { ...list, pointer: e.pointerId, touch: e.pointerType === 'touch', x: e.clientX, y: e.clientY, lastY: e.clientY, dragging: false };
+    if (!list || !list.items.includes(list.item) || (list.items.length < 2 && !list.dropAt)) return;
+    s = { ...list, pointer: e.pointerId, touch: e.pointerType === 'touch', x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, dragging: false };
     if (s.touch) s.timer = setTimeout(() => s && !s.dragging && begin(), HOLD_MS);
   });
 
   window.addEventListener('pointermove', (e) => {
     if (!s || e.pointerId !== s.pointer) return;
+    s.lastX = e.clientX;
     s.lastY = e.clientY;
     if (!s.dragging) {
       const moved = Math.hypot(e.clientX - s.x, e.clientY - s.y);
@@ -118,6 +127,7 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
       slot: rects[from].height + parseFloat(style.marginTop) + parseFloat(style.marginBottom),
       scroll: box.scrollTop,
       dy: 0,
+      target: null,
     });
     try {
       box.setPointerCapture(s.pointer);
@@ -128,23 +138,31 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     box.classList.add('sorting');
     document.body.classList.add('sorting');
     if (s.touch) navigator.vibrate?.(8);
+    s.start?.();
     s.frame = requestAnimationFrame(autoScroll);
   }
 
-  /** Moves the dragged item with the pointer (within its list), and the others out of its way. */
+  /** Moves the dragged item with the pointer, and the others out of its way (or marks where it would be dropped). */
   function follow() {
     const { rects, from, slot } = s;
     const own = rects[from];
-    // How far it moved, counting how far the list scrolled meanwhile.
-    const dy = Math.max(rects[0].top - own.top, Math.min(rects[rects.length - 1].bottom - own.bottom, s.lastY - s.y + box.scrollTop - s.scroll));
+    // How far it moved, counting how far the list scrolled meanwhile. Within its list only, unless it may go elsewhere.
+    const moved = s.lastY - s.y + box.scrollTop - s.scroll;
+    const dy = s.dropAt ? moved : Math.max(rects[0].top - own.top, Math.min(rects[rects.length - 1].bottom - own.bottom, moved));
     s.dy = dy;
     s.item.style.transform = `translateY(${dy}px)`;
-    // Its middle reaching another item's middle takes that item's place (at the very top or bottom of the list, where
-    // it stops, the middles meet).
-    const middle = own.top + own.height / 2 + dy;
+    const target = s.dropAt?.(s.lastX, s.lastY) ?? null;
+    mark(target);
+    // Its leading edge (its top going up, its bottom going down) passing another item's middle takes that item's place.
+    // So a tall item (an open project with its chats) passes a short one too, also where the list ends and it stops.
+    // Over a place outside its list, the others go back to theirs.
+    const top = own.top + dy;
+    const bottom = own.bottom + dy;
     let to = from;
-    for (let i = from + 1; i < rects.length && middle >= rects[i].top + rects[i].height / 2; i++) to = i;
-    for (let i = from - 1; i >= 0 && middle <= rects[i].top + rects[i].height / 2; i--) to = i;
+    if (!target) {
+      for (let i = from + 1; i < rects.length && bottom >= rects[i].top + rects[i].height / 2; i++) to = i;
+      for (let i = from - 1; i >= 0 && top <= rects[i].top + rects[i].height / 2; i--) to = i;
+    }
     if (to === s.to) return;
     s.to = to;
     s.items.forEach((el, i) => {
@@ -152,6 +170,20 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
       const shift = i > from && i <= to ? -slot : i < from && i >= to ? slot : 0;
       el.style.transform = shift ? `translateY(${shift}px)` : '';
     });
+  }
+
+  /** Marks the place outside the list the item would be dropped on (none: null). */
+  function mark(target) {
+    const old = s.target;
+    if (old?.el === target?.el && old?.kind === target?.kind) {
+      s.target = target;
+      return;
+    }
+    old?.el.classList.remove(...MARKS);
+    target?.el.classList.add(`drop-${target.kind}`);
+    // See-through while over another place, so that the marked place shows under it.
+    s.item.classList.toggle('sort-away', Boolean(target));
+    s.target = target;
   }
 
   function autoScroll() {
@@ -167,6 +199,18 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     s.frame = requestAnimationFrame(autoScroll);
   }
 
+  function clear(d) {
+    for (const el of d.items) {
+      el.style.transform = '';
+      el.style.transition = '';
+    }
+    d.target?.el.classList.remove(...MARKS);
+    d.item.classList.remove('sort-dragging', 'sort-away');
+    box.classList.remove('sorting');
+    document.body.classList.remove('sorting');
+    d.finish?.();
+  }
+
   function end(keep) {
     const d = s;
     release();
@@ -175,6 +219,13 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     // The click that follows the pointer's release (if any) belongs to the drag.
     swallowClick = true;
     setTimeout(() => (swallowClick = false), 0);
+    // Let go on a place outside its list: it goes there (the page draws it there, coming from where it was let go).
+    if (keep && d.target) {
+      const rect = d.item.getBoundingClientRect();
+      clear(d);
+      d.drop(d.target, rect);
+      return;
+    }
     const moved = keep && d.to !== d.from;
     // It settles into its new place (or back into its old one); then the list is drawn anew in its order.
     const { rects, from, to } = d;
@@ -185,13 +236,7 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     d.item.style.transform = `translateY(${target}px)`;
     if (!moved) d.items.forEach((el) => el !== d.item && (el.style.transform = ''));
     setTimeout(() => {
-      for (const el of d.items) {
-        el.style.transform = '';
-        el.style.transition = '';
-      }
-      d.item.classList.remove('sort-dragging');
-      box.classList.remove('sorting');
-      document.body.classList.remove('sorting');
+      clear(d);
       settling = false;
       if (moved) d.done(from, to, 'drag');
       else onIdle();
@@ -199,4 +244,18 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
   }
 
   return { busy: () => Boolean(s?.dragging) || settling };
+}
+
+/** An item that was let go at `rect` on the screen and is now drawn in its new place glides there from `rect`. */
+export function settleFrom(el, rect) {
+  if (!el || !rect || reducedMotion()) return;
+  const now = el.getBoundingClientRect();
+  const dy = rect.top - now.top;
+  if (Math.abs(dy) < 1) return;
+  el.style.transition = 'none';
+  el.style.transform = `translateY(${dy}px)`;
+  el.getBoundingClientRect(); // the browser takes the starting place before it glides
+  el.style.transition = `transform ${SETTLE_MS}ms ease`;
+  el.style.transform = '';
+  setTimeout(() => (el.style.transition = ''), SETTLE_MS);
 }

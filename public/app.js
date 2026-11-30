@@ -7,7 +7,8 @@ import {
 } from './js/util.js';
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
-import { makeSortable } from './js/sortable.js';
+import { makeSortable, settleFrom } from './js/sortable.js';
+import { openMenu, menuOpen } from './js/menu.js';
 
 const view = $('#view');
 /** A limit as the forms show it: 0 means no limit. */
@@ -161,31 +162,66 @@ async function offerStartWithWindows() {
   }
 }
 
-// ---------------- sidebar: projects and their conversations ----------------
+// ---------------- sidebar: folders, projects and their conversations ----------------
+
+/** A set of numbers kept in this browser (what is folded shut). */
+function storedSet(key) {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(key) || '[]'));
+  } catch {
+    return new Set();
+  }
+}
+const storeSet = (key, set) => {
+  try {
+    localStorage.setItem(key, JSON.stringify([...set]));
+  } catch {
+    /* not kept: folded shut until the page is opened again */
+  }
+};
 
 const sidebar = {
   conversations: new Map(), // projectId -> conversations, in the owner's order (new ones first)
-  collapsed: new Set(JSON.parse(localStorage.getItem('collapsedProjects') || '[]')),
+  collapsed: storedSet('collapsedProjects'),
+  collapsedFolders: storedSet('collapsedFolders'),
   showAll: new Set(),
-  // What the sidebar shows now, by number (a drag moves these): the projects, and each project's chats.
-  drawnProjects: [],
+  // What the sidebar shows now, by number (a drag moves these): the folders, the projects of each list (by folder; 0
+  // for the projects in none), and each project's chats.
+  drawnFolders: [],
+  drawnLists: new Map(),
   drawnChats: new Map(),
-  redraw: false, // new data came while an item was dragged: drawn once it is let go
+  redraw: false, // new data came while an item was dragged or a menu was open: drawn once that is over
   moves: 0, // the owner's moves so far, and the ones still being saved: data loaded meanwhile may be older
   saving: 0,
 };
+state.folders = [];
 const SIDEBAR_CHATS = 6;
 /** This page, so that it can tell its own changes from other pages' (the sidebar's order). */
 const PAGE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
-/** Loads the projects and the conversations of the expanded ones, then redraws the sidebar. */
+/** The folder a project is shown in: 0 for none (also for a folder that is gone). */
+const listOf = (p) => (p.sidebar_folder_id && state.folders.some((f) => f.id === p.sidebar_folder_id) ? p.sidebar_folder_id : 0);
+/** Shut: the project's folder is folded shut, so its chats are not shown. */
+const inShutFolder = (p) => listOf(p) !== 0 && sidebar.collapsedFolders.has(listOf(p));
+
+/** The projects of each list in the sidebar, in its order: folder -> projects, the folders in theirs, then 0 (in none). */
+function projectLists() {
+  const lists = new Map([...state.folders.map((f) => [f.id, []]), [0, []]]);
+  for (const p of state.projects) lists.get(listOf(p)).push(p);
+  return lists;
+}
+/** Every project's number, in the sidebar's order: the order the app keeps (a folder shows its projects in it too). */
+const allInOrder = (lists) => [...lists.values()].flat().map((p) => p.id);
+
+/** Loads the folders, the projects and the conversations of the ones shown open, then redraws the sidebar. */
 async function refreshSidebar() {
   const moves = sidebar.moves;
   const conversations = new Map();
-  const projects = await api('GET', '/api/projects');
+  const [projects, folders] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/sidebar-folders').catch(() => state.folders)]);
+  const shut = new Set(folders.filter((f) => sidebar.collapsedFolders.has(f.id)).map((f) => f.id));
   await Promise.all(
     projects
-      .filter((p) => !sidebar.collapsed.has(p.id))
+      .filter((p) => !sidebar.collapsed.has(p.id) && !shut.has(p.sidebar_folder_id))
       .map(async (p) => conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => [])))
   );
   // The owner moved something while this was loading, or a move is still being saved: this may show the old order.
@@ -194,6 +230,7 @@ async function refreshSidebar() {
     return;
   }
   state.projects = projects;
+  state.folders = folders;
   for (const [id, list] of conversations) sidebar.conversations.set(id, list);
   renderSidebar();
   if (state.route?.name === 'project') renderProjectHeader();
@@ -207,12 +244,13 @@ function refreshSidebarSoon() {
 
 const needsAttention = (p) => !p.folder_exists || (!p.enabled && p.consecutive_failures >= 3 && p.paused_reason);
 
-// Projects and chats are dragged to another place in the sidebar (js/sortable.js): a project by its name, a chat
-// within its project.
+// Folders, projects and chats are dragged to another place in the sidebar (js/sortable.js): a folder by its name, a
+// project by its name (also into another folder, or out of its folder), a chat within its project.
 const sorting = makeSortable($('#side-projects'), sortableFor, { onIdle: () => sidebar.redraw && renderSidebar() });
 
-/** What a pressed or focused element in the sidebar may be dragged as: a project, or a chat within its project. */
+/** What a pressed or focused element in the sidebar may be dragged as: a folder, a project, or a chat within its project. */
 function sortableFor(el) {
+  if (el.closest?.('.side-menu-btn')) return null; // the ⋯ button opens its menu
   const chat = el.closest?.('.side-chat[data-chat]');
   if (chat) {
     const group = chat.closest('.side-project');
@@ -220,9 +258,50 @@ function sortableFor(el) {
     return { item: chat, items: $$('.side-chat[data-chat]', group), done: (from, to, how) => moveChat(projectId, from, to, how) };
   }
   const head = el.closest?.('.side-project-head');
-  if (head) return { item: head.parentElement, items: $$('#side-projects > .side-project'), done: moveProject };
+  if (head) {
+    const item = head.parentElement;
+    const list = item.parentElement;
+    const key = Number(list.dataset.list);
+    const projectId = Number(item.dataset.project);
+    const box = $('#side-projects');
+    return {
+      item,
+      items: $$(':scope > .side-project', list),
+      done: (from, to, how) => moveProject(key, from, to, how),
+      dropAt: projectDropAt(key),
+      drop: (target, rect) => putProject(projectId, target, rect),
+      // Out of its folder: the place at the bottom to drop it on shows while it is dragged.
+      start: () => key && box.classList.add('dragging-from-folder'),
+      finish: () => box.classList.remove('dragging-from-folder'),
+    };
+  }
+  const folderHead = el.closest?.('.side-folder-head');
+  if (folderHead) return { item: folderHead.parentElement, items: $$('#side-projects > .side-folder'), done: moveFolder };
   return null;
 }
+
+/**
+ * Where a project dragged out of its list (`key`: its folder, 0 for none) would go: next to a project of another
+ * list, into another folder (its name, or the empty folder), or out of its folder (the place at the bottom).
+ */
+const projectDropAt = (key) => (x, y) => {
+  const box = $('#side-projects');
+  const el = document.elementFromPoint(x, y);
+  if (!el || !box.contains(el)) return null;
+  const out = el.closest('.side-drop-out');
+  if (out) return { el: out, kind: 'into', folder: 0, end: true };
+  const other = el.closest('.side-project');
+  if (other) {
+    const list = Number(other.parentElement.dataset.list);
+    if (list === key) return null; // in its own list it simply moves
+    const head = $('.side-project-head', other).getBoundingClientRect();
+    return { el: other, kind: y < head.top + head.height / 2 ? 'before' : 'after', folder: list, project: Number(other.dataset.project) };
+  }
+  const folder = el.closest('.side-folder');
+  const id = Number(folder?.dataset.folder);
+  if (!folder || id === key) return null;
+  return { el: $('.side-folder-head', folder), kind: 'into', folder: id };
+};
 
 /** `list` with its item at `from` moved to `to`. */
 const moved = (list, from, to) => {
@@ -236,13 +315,54 @@ const inOrder = (list, ids) => {
   return [...list].sort((a, b) => (at.get(a.id) ?? -1) - (at.get(b.id) ?? -1));
 };
 
-/** A project was dragged (or moved with Alt+arrow) to another place: shown at once, then saved. */
-function moveProject(from, to, how) {
-  const ids = moved(sidebar.drawnProjects, from, to);
-  state.projects = inOrder(state.projects, ids);
+/** A project was dragged (or moved with Alt+arrow) to another place in its list: shown at once, then saved. */
+function moveProject(key, from, to, how) {
+  const lists = projectLists();
+  const ids = moved(sidebar.drawnLists.get(key) ?? [], from, to);
+  lists.set(key, inOrder(lists.get(key) ?? [], ids));
+  const all = allInOrder(lists);
+  state.projects = inOrder(state.projects, all);
   renderSidebar();
   if (how === 'key') $(`.side-project[data-project="${ids[to]}"] .side-project-name`)?.focus();
-  saveOrder('/api/order/projects', ids);
+  saveOrder('/api/order/projects', all);
+}
+
+/**
+ * A project goes into another list: next to a project there (target.kind 'before' or 'after' target.project), or
+ * into folder target.folder (0: none), at its top (at its end with target.end). Dropped there by dragging, it glides
+ * there from `rect`, where it was let go; moved with its menu, it keeps the keyboard's place.
+ */
+function putProject(projectId, target, rect = null) {
+  const p = state.projects.find((x) => x.id === projectId);
+  if (!p) return;
+  const lists = projectLists();
+  for (const list of lists.values()) {
+    const i = list.indexOf(p);
+    if (i >= 0) list.splice(i, 1);
+  }
+  const folder = lists.has(target.folder) ? target.folder : 0;
+  const list = lists.get(folder);
+  const next = list.findIndex((x) => x.id === target.project);
+  const at = target.kind === 'before' && next >= 0 ? next : target.kind === 'after' && next >= 0 ? next + 1 : target.end ? list.length : 0;
+  list.splice(at, 0, p);
+  p.sidebar_folder_id = folder || null;
+  const all = allInOrder(lists);
+  state.projects = inOrder(state.projects, all);
+  if (!sidebar.collapsed.has(p.id) && !sidebar.conversations.has(p.id) && !inShutFolder(p)) refreshSidebarSoon(); // its chats
+  renderSidebar();
+  const placed = $(`.side-project[data-project="${projectId}"]`);
+  if (placed) {
+    settleFrom(placed, rect);
+    if (!rect) $('.side-project-name', placed).focus({ preventScroll: true });
+    placed.scrollIntoView({ block: 'nearest' });
+  } else {
+    // Into a folder folded shut: the folder shows that it took it.
+    const head = $(`.side-folder[data-folder="${folder}"] .side-folder-head`);
+    head?.classList.add('drop-flash');
+    head?.addEventListener('animationend', () => head.classList.remove('drop-flash'), { once: true });
+    if (!rect) $('.side-folder-name', head)?.focus({ preventScroll: true });
+  }
+  saveOrder('/api/order/projects', all, { move: { project: projectId, folder: folder || null } });
 }
 
 /** A chat was moved within its project. Its chats past the ones shown (before "Show all") keep their places. */
@@ -254,11 +374,19 @@ function moveChat(projectId, from, to, how) {
   saveOrder(`/api/order/projects/${projectId}/conversations`, ids);
 }
 
-async function saveOrder(url, ids) {
+function moveFolder(from, to, how) {
+  const ids = moved(sidebar.drawnFolders, from, to);
+  state.folders = inOrder(state.folders, ids);
+  renderSidebar();
+  if (how === 'key') $(`.side-folder[data-folder="${ids[to]}"] .side-folder-name`)?.focus();
+  saveOrder('/api/order/sidebar-folders', ids);
+}
+
+async function saveOrder(url, ids, extra = {}) {
   sidebar.moves++;
   sidebar.saving++;
   try {
-    await api('PUT', url, { ids, page: PAGE_ID });
+    await api('PUT', url, { ids, page: PAGE_ID, ...extra });
   } catch (err) {
     toast(`The new order could not be saved: ${err.message}`, 'error');
     refreshSidebarSoon();
@@ -267,29 +395,169 @@ async function saveOrder(url, ids) {
   }
 }
 
+/**
+ * Asks for a folder's name in a small dialog and hands it to `save` (which may refuse it: its message is shown and the
+ * dialog stays). Resolves with what `save` returned, or null when the owner cancels.
+ */
+function askFolderName(title, value, okLabel, save) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    modal(
+      `<h2>${esc(title)}</h2>
+       <form id="folder-form" novalidate>
+         <label for="folder-name">Name</label>
+         <input id="folder-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" value="${esc(value)}" />
+         <p class="form-error" id="folder-error" role="alert"></p>
+         <div class="row" style="justify-content:flex-end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${esc(okLabel)}</button></div>
+       </form>`,
+      (el, close) => {
+        el.classList.add('modal-small');
+        const input = $('#folder-name', el);
+        const error = $('#folder-error', el);
+        input.focus();
+        input.select();
+        $('[data-close]', el).addEventListener('click', () => finish(null));
+        el.parentElement.addEventListener('click', (e) => e.target === el.parentElement && finish(null));
+        el.addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape') return;
+          e.preventDefault();
+          close();
+          finish(null);
+        });
+        $('#folder-form', el).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const name = input.value.trim();
+          if (!name) {
+            error.textContent = 'Give the folder a name.';
+            input.focus();
+            return;
+          }
+          const ok = $('button[type="submit"]', el);
+          ok.disabled = true;
+          try {
+            const result = await save(name);
+            close();
+            finish(result);
+          } catch (err) {
+            error.textContent = err.message;
+            input.focus();
+          } finally {
+            ok.disabled = false;
+          }
+        });
+      }
+    );
+  });
+}
+
+/** A new folder (from the button by "Projects", or from a project's menu: `projectId` then goes into it). */
+async function newFolder(projectId = null) {
+  const folder = await askFolderName('New folder', '', 'Create folder', (name) => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID }));
+  if (!folder) return;
+  sidebar.collapsedFolders.delete(folder.id);
+  await refreshSidebar().catch(() => {});
+  if (!state.folders.some((f) => f.id === folder.id)) state.folders = [folder, ...state.folders];
+  if (projectId) putProject(projectId, { kind: 'into', folder: folder.id });
+  else {
+    renderSidebar();
+    $(`.side-folder[data-folder="${folder.id}"] .side-folder-name`)?.focus();
+  }
+}
+
+async function renameSidebarFolder(f) {
+  const renamed = await askFolderName('Rename folder', f.name, 'Rename', (name) => api('PUT', `/api/sidebar-folders/${f.id}`, { name, page: PAGE_ID }));
+  if (!renamed) return;
+  state.folders = state.folders.map((x) => (x.id === f.id ? { ...x, name: renamed.name } : x));
+  renderSidebar();
+  $(`.side-folder[data-folder="${f.id}"] .side-folder-name`)?.focus();
+}
+
+async function deleteSidebarFolder(f) {
+  const count = state.projects.filter((p) => listOf(p) === f.id).length;
+  const yes = await confirmModal(
+    `Delete the folder "${f.name}"?`,
+    count
+      ? `Its ${count === 1 ? 'project stays' : `${count} projects stay`}: ${count === 1 ? 'it moves' : 'they move'} out of the folder. Nothing in ${count === 1 ? 'it' : 'them'} is deleted.`
+      : 'The folder is empty.',
+    'Delete folder'
+  );
+  if (!yes || !(await attempt(() => api('DELETE', `/api/sidebar-folders/${f.id}`, { page: PAGE_ID })))) return;
+  state.folders = state.folders.filter((x) => x.id !== f.id);
+  for (const p of state.projects) if (p.sidebar_folder_id === f.id) p.sidebar_folder_id = null;
+  sidebar.collapsedFolders.delete(f.id);
+  storeSet('collapsedFolders', sidebar.collapsedFolders);
+  renderSidebar();
+  refreshSidebarSoon(); // the chats of its projects, if they were not loaded while it was shut
+}
+
+function folderMenu(button, f) {
+  openMenu(
+    button,
+    [
+      { label: 'Rename…', icon: 'edit', run: () => renameSidebarFolder(f) },
+      { label: 'Delete folder…', icon: 'trash', danger: true, run: () => deleteSidebarFolder(f) },
+    ],
+    { onClose: menuClosed }
+  );
+}
+
+function projectMenu(button, p) {
+  const here = listOf(p);
+  const others = state.folders.filter((f) => f.id !== here);
+  const items = [];
+  if (others.length) items.push({ heading: 'Move to folder' }, ...others.map((f) => ({ label: f.name, icon: 'folder', run: () => putProject(p.id, { kind: 'into', folder: f.id }) })));
+  items.push({ label: others.length ? 'New folder…' : 'Put in a new folder…', icon: 'folder-plus', run: () => newFolder(p.id) });
+  if (here) items.push({ label: 'Take out of the folder', icon: 'folder-minus', run: () => putProject(p.id, { kind: 'into', folder: 0 }) });
+  openMenu(button, items, { onClose: menuClosed });
+}
+
+/** Data that came while a menu was open is shown once it closes. */
+const menuClosed = () => sidebar.redraw && renderSidebar();
+
 function renderSidebar() {
-  // Not under an item that is being dragged: once it is let go.
-  if (sorting.busy()) {
+  // Not under an item that is being dragged, or under an open menu: once that is over.
+  if (sorting.busy() || menuOpen()) {
     sidebar.redraw = true;
     return;
   }
   sidebar.redraw = false;
-  sidebar.drawnProjects = state.projects.map((p) => p.id);
+  const lists = projectLists();
+  sidebar.drawnFolders = state.folders.map((f) => f.id);
+  sidebar.drawnLists = new Map([...lists].map(([key, list]) => [key, list.map((p) => p.id)]));
   sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map((c) => c.id)]));
   const r = state.route ?? {};
   const box = $('#side-projects');
   const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
-  box.innerHTML = state.projects.length
-    ? state.projects.map((p) => projectGroupHtml(p, r)).join('')
-    : '<div class="side-empty">No projects yet.</div>';
-  // Keyboard focus stays on the same project or chat when the sidebar is drawn anew (new data, or a move).
+  const loose = lists.get(0);
+  box.innerHTML =
+    state.projects.length || state.folders.length
+      ? `${state.folders.map((f) => folderHtml(f, lists.get(f.id), r)).join('')}
+         <div class="side-loose" data-list="0">${loose.map((p) => projectGroupHtml(p, r)).join('')}
+           <div class="side-drop-out">Drop here to take it out of its folder</div></div>`
+      : '<div class="side-empty">No projects yet.</div>';
+  // Keyboard focus stays on the same folder, project or chat when the sidebar is drawn anew (new data, or a move).
   if (focused) $(focused, box)?.focus({ preventScroll: true });
+  $$('[data-toggle-folder]', box).forEach((b) =>
+    b.addEventListener('click', () => {
+      const id = Number(b.dataset.toggleFolder);
+      if (sidebar.collapsedFolders.has(id)) sidebar.collapsedFolders.delete(id);
+      else sidebar.collapsedFolders.add(id);
+      storeSet('collapsedFolders', sidebar.collapsedFolders);
+      renderSidebar();
+      if (!sidebar.collapsedFolders.has(id)) refreshSidebar().catch(() => {});
+    })
+  );
   $$('[data-toggle-project]', box).forEach((b) =>
     b.addEventListener('click', () => {
       const id = Number(b.dataset.toggleProject);
       if (sidebar.collapsed.has(id)) sidebar.collapsed.delete(id);
       else sidebar.collapsed.add(id);
-      localStorage.setItem('collapsedProjects', JSON.stringify([...sidebar.collapsed]));
+      storeSet('collapsedProjects', sidebar.collapsed);
       renderSidebar();
       if (!sidebar.collapsed.has(id)) refreshSidebar().catch(() => {});
     })
@@ -302,19 +570,53 @@ function renderSidebar() {
       renderSidebar();
     })
   );
+  $$('[data-folder-menu]', box).forEach((b) =>
+    b.addEventListener('click', () => {
+      const f = state.folders.find((x) => x.id === Number(b.dataset.folderMenu));
+      if (f) folderMenu(b, f);
+    })
+  );
+  $$('[data-project-menu]', box).forEach((b) =>
+    b.addEventListener('click', () => {
+      const p = state.projects.find((x) => x.id === Number(b.dataset.projectMenu));
+      if (p) projectMenu(b, p);
+    })
+  );
   $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name));
 }
 
 /** Where a focused element of the sidebar is found again after the sidebar is drawn anew. */
 function focusTarget(el) {
   const project = el.closest('.side-project')?.dataset.project;
-  if (el.dataset.chat) return `.side-chat[data-chat="${el.dataset.chat}"]`;
-  if (el.dataset.toggleProject) return `[data-toggle-project="${el.dataset.toggleProject}"]`;
-  if (el.dataset.more) return `[data-more="${el.dataset.more}"]`;
+  for (const key of ['chat', 'toggleProject', 'toggleFolder', 'folderMenu', 'projectMenu', 'more']) {
+    if (el.dataset[key]) return `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${el.dataset[key]}"]`;
+  }
   if (!project) return null;
   if (el.classList.contains('side-project-name')) return `.side-project[data-project="${project}"] .side-project-name`;
   if (el.classList.contains('new')) return `.side-project[data-project="${project}"] .side-chat.new`;
   return null;
+}
+
+function folderHtml(f, list, r) {
+  const open = !sidebar.collapsedFolders.has(f.id);
+  const count = list.length;
+  // Folded shut, it shows what its projects would: one working, one needing attention, the one open on the right.
+  const here = !open && r.name === 'project' && list.some((p) => p.id === r.id);
+  const dot = open
+    ? ''
+    : list.some((p) => p.active_run_id)
+      ? '<span class="side-dot working" title="Working now"></span>'
+      : list.some(needsAttention)
+        ? '<span class="side-dot attention" title="Needs your attention"></span>'
+        : '';
+  return `<div class="side-folder ${open ? 'open' : ''} ${here ? 'here' : ''}" data-folder="${f.id}">
+      <div class="side-folder-head">
+        <button class="side-folder-name" data-toggle-folder="${f.id}" aria-expanded="${open}" title="${esc(f.name)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">${icon('chevron', 14)}${icon('folder', 15)}<span class="side-folder-label">${esc(f.name)}</span></button>${dot}
+        <span class="side-folder-count" title="${count} project${count === 1 ? '' : 's'}">${count}</span>
+        <button class="side-menu-btn" data-folder-menu="${f.id}" aria-label="Rename or delete the folder ${esc(f.name)}" title="Rename or delete">${icon('dots', 16)}</button>
+      </div>
+      ${open ? `<div class="side-folder-body" data-list="${f.id}">${count ? list.map((p) => projectGroupHtml(p, r)).join('') : '<div class="side-folder-empty">Empty. Drag a project here.</div>'}</div>` : ''}
+    </div>`;
 }
 
 function projectGroupHtml(p, r) {
@@ -332,6 +634,7 @@ function projectGroupHtml(p, r) {
         <button class="side-toggle" data-toggle-project="${p.id}" aria-label="${open ? 'Collapse' : 'Expand'} ${esc(p.name)}" aria-expanded="${open}">${icon('chevron', 14)}</button>
         <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">${esc(p.name)}</a>${dot}
         <span class="side-agent ${p.agent}">${agentLabel(p.agent)}</span>
+        <button class="side-menu-btn" data-project-menu="${p.id}" aria-label="Move ${esc(p.name)} to a folder" title="Move to a folder">${icon('dots', 16)}</button>
       </div>
       ${open ? `<div class="side-chats">
         <a class="side-chat new ${here && r.chat === 'new' ? 'active' : ''}" href="#/project/${p.id}/chat/new">${icon('plus', 14)}<span>New chat</span></a>
@@ -342,6 +645,8 @@ function projectGroupHtml(p, r) {
       </div>` : ''}
     </div>`;
 }
+
+$('#side-new-folder').addEventListener('click', () => newFolder());
 
 // ---------------- router ----------------
 

@@ -66,10 +66,12 @@ pre { white-space: pre-wrap; word-break: break-word; }
 .side-new-project { display: flex; align-items: center; gap: 8px; margin: 0 4px 14px; padding: 8px 12px; border-radius: 10px; text-decoration: none; color: var(--text); background: var(--panel); border: 1px solid var(--border); font-weight: 500; }
 .side-new-project:hover { border-color: var(--border-strong); }
 .side-new-project svg { color: var(--accent-dark); }
-.side-label { font-size: 12px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; padding: 0 12px 6px; }
+.side-label { font-size: 12px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; padding: 0 6px 4px 12px; display: flex; align-items: center; justify-content: space-between; min-height: 26px; }
+.side-label-btn { border: 0; background: transparent; padding: 4px; border-radius: 6px; color: var(--muted); display: flex; cursor: pointer; }
+.side-label-btn:hover { background: var(--side-hover); color: var(--text); border: 0; }
 .side-projects { flex: 1; overflow-y: auto; min-height: 0; padding-bottom: 8px; }
 .side-empty { color: var(--faint); font-size: 14px; padding: 6px 12px; }
-.side-project { margin-bottom: 4px; }
+.side-project { margin-bottom: 4px; position: relative; }
 .side-project-head { display: flex; align-items: center; gap: 4px; padding: 3px 6px 3px 2px; border-radius: 8px; }
 .side-project-head:hover { background: var(--side-hover); }
 .side-toggle { border: 0; background: transparent; padding: 4px; border-radius: 6px; color: var(--faint); display: flex; cursor: pointer; }
@@ -107,6 +109,52 @@ pre { white-space: pre-wrap; word-break: break-word; }
 .side-project.sort-dragging, .side-chat.sort-dragging { position: relative; z-index: 2; transition: none; background: var(--panel); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .16), 0 0 0 1px var(--border); }
 body.sorting, body.sorting * { cursor: grabbing !important; }
 @media (prefers-reduced-motion: reduce) { .sorting .side-project, .sorting .side-chat { transition: none; } }
+/* Folders in the sidebar, and the ⋯ menus of folders and projects */
+.side-folder { margin-bottom: 4px; }
+.side-folder-head { display: flex; align-items: center; gap: 4px; padding: 1px 6px 1px 2px; border-radius: 8px; }
+.side-folder-head:hover { background: var(--side-hover); }
+.side-folder.here > .side-folder-head { background: var(--side-active); }
+.side-folder-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 5px 4px; border-radius: 6px; font: inherit; font-size: 14px; font-weight: 600; color: var(--text); text-align: left; cursor: pointer; }
+.side-folder-name:hover { border: 0; }
+.side-folder-name .ic-chevron { color: var(--faint); transition: transform .15s; flex-shrink: 0; }
+.side-folder.open .side-folder-name .ic-chevron { transform: rotate(90deg); }
+.side-folder-name .ic-folder { color: var(--muted); flex-shrink: 0; }
+.side-folder-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-folder-count { font-size: 12px; color: var(--faint); min-width: 14px; text-align: right; }
+.side-folder-body { margin: 2px 0 4px 13px; padding-left: 3px; border-left: 1px solid var(--border); }
+.side-folder-empty { color: var(--faint); font-size: 13px; padding: 5px 10px; }
+.side-menu-btn { border: 0; background: transparent; padding: 3px; border-radius: 6px; color: var(--muted); display: none; cursor: pointer; flex-shrink: 0; }
+.side-menu-btn:hover, .side-menu-btn[aria-expanded="true"] { background: var(--side-active); color: var(--text); border: 0; }
+.side-project-head:hover .side-menu-btn, .side-project-head:focus-within .side-menu-btn, .side-folder-head:hover .side-menu-btn, .side-folder-head:focus-within .side-menu-btn, .side-menu-btn[aria-expanded="true"] { display: flex; }
+.side-project-head:hover .side-agent, .side-project-head:focus-within .side-agent, .side-project-head:has(.side-menu-btn[aria-expanded="true"]) .side-agent { display: none; }
+@media (hover: none) { .side-menu-btn { display: flex; } }
+body.sorting .side-menu-btn { display: none !important; }
+.sorting .side-folder { transition: transform .15s ease; }
+.side-folder.sort-dragging { position: relative; z-index: 2; transition: none; background: var(--panel); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .16), 0 0 0 1px var(--border); }
+.sort-dragging { pointer-events: none; }
+.sort-dragging.sort-away { opacity: .45; }
+/* Where a dragged project would go: into a folder, next to a project of another list, or out of its folder. Drawn
+   above the dragged project (z-index 2), which is see-through meanwhile. */
+.side-folder-head.drop-into { position: relative; z-index: 3; background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.side-project.drop-before::before, .side-project.drop-after::after { content: ""; position: absolute; left: 6px; right: 6px; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; z-index: 3; }
+.side-project.drop-before::before { top: -3px; }
+.side-project.drop-after::after { bottom: -3px; }
+.side-drop-out { display: none; margin: 6px 4px; padding: 10px; border: 1.5px dashed var(--border-strong); border-radius: 8px; color: var(--muted); font-size: 13px; text-align: center; }
+.side-projects.dragging-from-folder .side-drop-out { display: block; }
+.side-drop-out.drop-into { position: relative; z-index: 3; border-color: var(--accent); color: var(--accent-dark); background: var(--accent-soft); }
+@keyframes drop-flash { from { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); } to { background: transparent; box-shadow: inset 0 0 0 1.5px transparent; } }
+.side-folder-head.drop-flash { animation: drop-flash .9s ease-out; }
+.menu { position: fixed; z-index: 1000; min-width: 200px; max-width: 280px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(31, 30, 29, .16); padding: 5px; animation: menu-in .12s ease-out; }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-3px); } }
+.menu-heading { font-size: 12px; font-weight: 600; color: var(--faint); padding: 6px 10px 3px; }
+.menu-item { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: transparent; padding: 7px 10px; border-radius: 7px; font: inherit; font-size: 14px; color: var(--text); text-align: left; cursor: pointer; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--side-hover); border: 0; outline: none; }
+.menu-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-item .ic { flex-shrink: 0; color: var(--muted); }
+.menu-item.danger, .menu-item.danger .ic { color: var(--red); }
+.modal.modal-small { width: min(420px, 100%); }
+.form-error { color: var(--red); font-size: 13px; min-height: 18px; margin: 6px 0 8px; }
+@media (prefers-reduced-motion: reduce) { .sorting .side-folder, .side-folder-name .ic-chevron { transition: none; } .menu, .side-folder-head.drop-flash { animation: none; } }
 
 /* ---------- Project header ---------- */
 
