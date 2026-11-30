@@ -8,6 +8,7 @@ import {
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
+import { showAccountSettings } from './js/accounts.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 
@@ -2650,6 +2651,8 @@ async function renderSettings() {
       </div>
       <div class="panel">
         <h2 style="margin-top:0">App</h2>
+        <label class="inline-choice"><input type="checkbox" role="switch" name="switch_accounts_on_limit" aria-describedby="account-switch-warning" ${s.switch_accounts_on_limit ? 'checked' : ''}/> When an account reaches its usage limit, continue on the next signed-in account of the same agent</label>
+        <p class="muted small" id="account-switch-warning">Some vendors' terms do not allow moving to another account to get around a usage limit. Turning this on may put those accounts at risk.</p>
         <label class="inline-choice"><input type="checkbox" name="catch_up_missed" ${s.catch_up_missed ? 'checked' : ''}/> Run once at startup if a scheduled run was missed while the app was closed</label>
         <label class="inline-choice desktop-only"><input type="checkbox" name="start_with_windows" ${s.start_with_windows ? 'checked' : ''}/> Start the app automatically when I log in to Windows (runs in the background)</label>
         ${state.trayAvailable ? `<label class="inline-choice"><input type="checkbox" name="tray_icon" ${s.tray_icon ? 'checked' : ''}/> Show an icon next to the clock while the app runs (blue dot: working, red dot: needs your attention)</label>` : ''}
@@ -2665,12 +2668,14 @@ async function renderSettings() {
       <p class="muted small">Projects that use Kimi run on your Kimi subscription, through the Kimi Code CLI installed on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key. Checking does not use any of your quota.</p>
       <dl class="kv" id="kimi-info"><dt>Checking…</dt><dd></dd></dl>
       <div class="row" id="kimi-actions" style="margin-top:12px"></div>
+      <div id="kimi-accounts"></div>
     </div>
     <div class="panel" style="margin-top:24px">
       <div class="spread"><h2 style="margin-top:0">ChatGPT (Codex CLI)</h2><button id="codex-check">Check again</button></div>
       <p class="muted small">Projects that use ChatGPT run on your ChatGPT subscription, through OpenAI's Codex CLI on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key; your plan's Codex usage limits apply. The app signs Codex in separately from any Codex you use yourself, so your own Codex settings and history stay apart. Checking does not use any of your quota.</p>
       <dl class="kv" id="codex-info"><dt>Checking…</dt><dd></dd></dl>
       <div class="row" id="codex-actions" style="margin-top:12px"></div>
+      <div id="codex-accounts"></div>
     </div>
     <div class="panel server-only" style="margin-top:24px">
       <h2 style="margin-top:0">Share the app</h2>
@@ -2808,10 +2813,6 @@ async function renderSettings() {
     const actions = $('#kimi-actions');
     if (!actions) return;
     if (state.serverMode) {
-      // The web version cannot open windows on the server: its administrator logs Kimi in once.
-      actions.innerHTML = k.installed && k.loggedIn && k.hasK31
-        ? ''
-        : '<span class="muted small">On the server, Kimi is set up by its administrator, with: <span class="mono">docker exec -it agent-runner kimi login</span></span>';
       renderBanner();
       return;
     }
@@ -2856,10 +2857,6 @@ async function renderSettings() {
     const actions = $('#codex-actions');
     if (!actions) return;
     if (state.serverMode) {
-      // The web version cannot open windows on the server: its administrator signs ChatGPT in once, with a code.
-      actions.innerHTML = c.installed && c.loggedIn
-        ? ''
-        : '<span class="muted small">On the server, ChatGPT is signed in by its administrator, with: <span class="mono">docker exec -it agent-runner codex login --device-auth</span></span>';
       renderBanner();
       return;
     }
@@ -2885,6 +2882,8 @@ async function renderSettings() {
   };
   showCodex(false);
   $('#codex-check').addEventListener('click', () => showCodex(true));
+  showAccountSettings($('#kimi-accounts'), 'kimi', () => { agentsCache = null; showKimi(false); });
+  showAccountSettings($('#codex-accounts'), 'codex', () => { agentsCache = null; showCodex(false); });
   if (state.serverMode) wireAccessTokens();
   else wireCopyButtons($('#claude-code'));
   wireBackup();
@@ -2972,6 +2971,7 @@ async function renderSettings() {
       stuck_minutes: formNumber(form.stuck_minutes.value, 30),
       loop_repeats: formNumber(form.loop_repeats.value, 25),
       monthly_cap_usd: Number(form.monthly_cap_usd.value) || 100,
+      switch_accounts_on_limit: form.switch_accounts_on_limit.checked,
       catch_up_missed: form.catch_up_missed.checked,
       start_with_windows: form.start_with_windows.checked,
       backup_size_limit_mb: Number(form.backup_size_limit_mb.value) || 500,

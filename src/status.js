@@ -5,8 +5,9 @@ import { getSetting } from './settings.js';
 import { listProjects, budgetPaused } from './projects.js';
 import { activeRunId } from './runner.js';
 import { nextRunFor } from './scheduler.js';
-import { kimiStatus, peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
-import { codexStatus, peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
+import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
+import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
+import { accountsFor, extraAccountHome, subscriptionStatus } from './accounts.js';
 
 export const APP_NAME = 'Claude Agent Runner';
 /** Windows does not accept a longer text for a notification area icon. */
@@ -31,18 +32,19 @@ export function formatWhen(iso, now = new Date()) {
  * A subscription agent's readiness without making anyone wait: the last known state, refreshed in the background
  * now and then.
  */
-function readinessOf(check, peek, age) {
+function readinessOf(agent, peek, age) {
   let lastCheck = 0;
   return () => {
-    if (age() > 30 * 60_000 && Date.now() - lastCheck > 2 * 60_000) {
+    const homes = accountsFor(agent).map(extraAccountHome);
+    if (homes.every((home) => age(home) > 30 * 60_000) && Date.now() - lastCheck > 2 * 60_000) {
       lastCheck = Date.now();
-      check({ refresh: true }).catch(() => {});
+      subscriptionStatus(agent, { refresh: true }).catch(() => {});
     }
-    return peek();
+    return homes.map((home) => peek(home)).find((status) => status?.loggedIn) ?? peek();
   };
 }
-const kimiReadiness = readinessOf(kimiStatus, peekKimiStatus, kimiStatusAge);
-const codexReadiness = readinessOf(codexStatus, peekCodexStatus, codexStatusAge);
+const kimiReadiness = readinessOf('kimi', peekKimiStatus, kimiStatusAge);
+const codexReadiness = readinessOf('codex', peekCodexStatus, codexStatusAge);
 
 /**
  * The app's state: "attention" (the owner needs to do something), "working" (a session is running) or "idle",

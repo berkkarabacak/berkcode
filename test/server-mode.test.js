@@ -167,6 +167,57 @@ async function signIn(ip = '203.0.113.4', userAgent = '') {
   }));
 }
 
+test('subscription account routes require sign-in and manage only the selected agent', async () => {
+  const codex = '/api/agents/codex/accounts';
+  const kimi = '/api/agents/kimi/accounts';
+  for (const [method, url, body] of [
+    ['GET', codex],
+    ['POST', codex, { label: 'Work' }],
+    ['PUT', `${codex}/order`, { ids: [1] }],
+    ['DELETE', `${codex}/1`],
+    ['POST', `${codex}/1/check`, {}],
+  ]) {
+    const r = await call(web, method, url, { body });
+    assert.equal(r.status, 401, `${method} ${url}`);
+  }
+
+  const cookie = await signIn();
+  const request = (method, url, body) => call(web, method, url, { cookie, body });
+  assert.equal((await request('GET', '/api/settings')).json.switch_accounts_on_limit, false);
+  assert.equal((await request('PUT', '/api/settings', { switch_accounts_on_limit: true })).status, 200);
+  assert.equal((await request('GET', '/api/settings')).json.switch_accounts_on_limit, true);
+  assert.equal((await request('PUT', '/api/settings', { switch_accounts_on_limit: false })).status, 200);
+  assert.equal((await request('GET', '/api/agents/claude/accounts')).status, 404);
+  for (const endpoint of [codex, kimi]) {
+    const original = await request('GET', endpoint);
+    assert.equal(original.status, 200, original.text);
+    assert.deepEqual(original.json.map((row) => row.label), ['Main']);
+    const [main] = original.json;
+    assert.equal(main.state, 'ready');
+    assert.equal((await request('DELETE', `${endpoint}/${main.id}`)).status, 400);
+    const created = await request('POST', endpoint, { label: 'Work' });
+    assert.equal(created.status, 200, created.text);
+    const id = created.json.id;
+    assert.equal((await request('POST', endpoint, { label: 'work' })).status, 409);
+    assert.equal((await request('PUT', `${endpoint}/order`, { ids: [id, id] })).status, 400);
+    assert.equal((await request('PUT', `${endpoint}/order`, { ids: [id, main.id] })).status, 200);
+    assert.deepEqual((await request('GET', endpoint)).json.map((row) => row.label), ['Work', 'Main']);
+    const checked = await request('POST', `${endpoint}/${id}/check`, {});
+    assert.equal(checked.status, 200, checked.text);
+    assert.equal(checked.json.state, 'ready');
+    const agent = endpoint === codex ? 'codex' : 'kimi';
+    const variable = agent === 'codex' ? 'CODEX_HOME' : 'KIMI_CODE_HOME';
+    const home = path.join(web.dir, 'data', 'accounts', agent, String(id));
+    assert.ok(checked.json.login_command.startsWith(`docker exec -it -e ${variable}='${home}' agent-runner `));
+    assert.ok(checked.json.login_command.endsWith(agent === 'codex' ? 'login --device-auth' : 'kimi login'));
+    assert.ok(fs.existsSync(home));
+    assert.equal((await request('DELETE', `${endpoint === codex ? kimi : codex}/${id}`)).status, 404);
+    assert.equal((await request('DELETE', `${endpoint}/${id}`)).status, 200);
+    assert.deepEqual((await request('GET', endpoint)).json.map((row) => row.label), ['Main']);
+    assert.ok(fs.existsSync(home), 'removal leaves the login folder on disk');
+  }
+});
+
 test('signed in: the app works; folders are chosen by the app; the website preview runs in a sandbox', async () => {
   const cookie = await signIn();
   const state = await call(web, 'GET', '/api/state', { cookie });

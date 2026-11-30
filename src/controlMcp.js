@@ -28,8 +28,7 @@ import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { repeatLimit } from './stuck.js';
 import { listModels } from './anthropicApi.js';
-import { kimiStatus } from './agents/kimiInfo.js';
-import { codexStatus } from './agents/codexInfo.js';
+import { subscriptionStatus } from './accounts.js';
 import { MCP_PATH } from './auth.js';
 import { SERVER_MODE } from './serverMode.js';
 
@@ -406,7 +405,7 @@ async function knownModels(agent) {
     const r = await listModels().catch(() => null);
     return r?.source === 'api' ? r.models.map((m) => m.id) : null;
   }
-  const s = await (agent === 'codex' ? codexStatus() : kimiStatus()).catch(() => null);
+  const s = await subscriptionStatus(agent).catch(() => null);
   return s?.loggedIn && s.models?.length ? s.models.map((m) => m.id) : null;
 }
 
@@ -427,7 +426,7 @@ function buildServer(helpers) {
     "The app at a glance: whether Claude, Kimi and ChatGPT (codex) are ready and which models they offer, this month's Claude spending and cap, and which projects are working now.",
     {},
     async () => {
-      const [kimi, codex, claudeModels] = await Promise.all([kimiStatus().catch(() => null), codexStatus().catch(() => null), listModels().catch(() => null)]);
+      const [kimi, codex, claudeModels] = await Promise.all([subscriptionStatus('kimi').catch(() => null), subscriptionStatus('codex').catch(() => null), listModels().catch(() => null)]);
       const projects = listProjects();
       return {
         app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,

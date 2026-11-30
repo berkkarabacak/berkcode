@@ -5,6 +5,8 @@ let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
 const cost = (value) => (value == null ? '—' : esc(fmtCost(value)));
 const model = (row) => row.model || 'Model not recorded';
+const account = (row) => row.account_label ? ` · ${esc(row.account_label)}` : '';
+const agentAccount = (row) => esc(agentLabel(row.agent)) + account(row);
 const workingModel = (row) => row.model || 'Model chosen when the session starts';
 const sessionHref = (row) => row.conversation_id ? `#/project/${row.project_id}/chat/${row.conversation_id}/run/${row.id}` : null;
 
@@ -49,8 +51,8 @@ function peopleHtml(rows) {
 
 function agentsHtml(rows) {
   return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Claude cost'], rows,
-    (row) => [`${agentBadge(row.agent)}<div class="muted small">${esc(model(row))}</div>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd)],
-    (row) => `<div class="run-card">${cardTop(`<b>${esc(agentLabel(row.agent))}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Claude cost ${cost(row.cost_usd)}`])}</div>`);
+    (row) => [`${agentBadge(row.agent)}${account(row)}<div class="muted small">${esc(model(row))}</div>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd)],
+    (row) => `<div class="run-card">${cardTop(`<b>${agentAccount(row)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Claude cost ${cost(row.cost_usd)}`])}</div>`);
 }
 
 function projectsHtml(rows) {
@@ -74,7 +76,7 @@ function latestHtml(rows) {
         `<a href="#/project/${row.project_id}">${esc(row.project)}</a>`,
         href ? `<a href="${href}">${esc(chatTitle(row.chat))}</a>` : esc(chatTitle(row.chat)),
         esc(row.started_by_label),
-        `${esc(agentLabel(row.agent))}<div class="muted small">${esc(model(row))}</div>`,
+        `${agentAccount(row)}<div class="muted small">${esc(model(row))}</div>`,
         esc(usageDuration(row.duration_ms)),
         statusChip(row.status),
       ];
@@ -83,7 +85,7 @@ function latestHtml(rows) {
       const href = sessionHref(row);
       const content = `${cardTop(`<b>${esc(row.project)}</b>`, statusChip(row.status))}${cardDetails([
         esc(chatTitle(row.chat)), esc(fmtTime(row.started_at)), `Started by ${esc(row.started_by_label)}`,
-        `${esc(agentLabel(row.agent))} · ${esc(model(row))}`, `Duration ${esc(usageDuration(row.duration_ms))}`,
+        `${agentAccount(row)} · ${esc(model(row))}`, `Duration ${esc(usageDuration(row.duration_ms))}`,
       ])}`;
       return href ? `<a class="run-card clickable" href="${href}">${content}</a>` : `<div class="run-card">${content}</div>`;
     });

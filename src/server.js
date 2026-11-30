@@ -18,9 +18,9 @@ import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterResto
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
+import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
-import { kimiStatus } from './agents/kimiInfo.js';
-import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
+import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import {
@@ -345,13 +345,37 @@ app.post('/api/agents/codex/setup', wrap((req) => {
 /** Readiness of the agents, for the "Add project" page and Settings. Checking Kimi and ChatGPT uses no subscription quota. */
 app.get('/api/agents', wrap(async (req) => {
   const refresh = req.query.refresh === '1';
-  const [claudeModels, kimi, codex] = await Promise.all([listModels(), kimiStatus({ refresh }), codexStatus({ refresh })]);
+  const [claudeModels, kimi, codex] = await Promise.all([listModels(), subscriptionStatus('kimi', { refresh }), subscriptionStatus('codex', { refresh })]);
   return {
     claude: { ready: Boolean(getSetting('api_key')), models: claudeModels.models, default_model: getSetting('default_model') },
     kimi,
     codex,
   };
 }));
+
+function requireAccountAgent(req) {
+  const { agent } = req.params;
+  if (!isAccountAgent(agent)) throw httpError(404, 'This agent has no subscription accounts.');
+  return agent;
+}
+
+function requireAccount(req) {
+  const agent = requireAccountAgent(req);
+  const id = Number(req.params.id);
+  const account = Number.isSafeInteger(id) && getAccount(agent, id);
+  if (!account) throw httpError(404, 'Account not found.');
+  return account;
+}
+
+app.get('/api/agents/:agent/accounts', wrap((req) =>
+  Promise.all(accountsFor(requireAccountAgent(req)).map((account) => accountDetails(account)))));
+app.post('/api/agents/:agent/accounts', wrap((req) => {
+  const { id, label } = addAccount(requireAccountAgent(req), req.body?.label);
+  return { id, label };
+}));
+app.put('/api/agents/:agent/accounts/order', wrap((req) => orderAccounts(requireAccountAgent(req), req.body?.ids)));
+app.delete('/api/agents/:agent/accounts/:id', wrap((req) => removeAccount(requireAccount(req))));
+app.post('/api/agents/:agent/accounts/:id/check', wrap((req) => accountDetails(requireAccount(req), { refresh: true })));
 
 app.get('/api/templates', wrap(() => ({ brief: BRIEF_TEMPLATE, task_prompt: DEFAULT_TASK_PROMPT })));
 
@@ -574,17 +598,17 @@ app.delete('/api/projects/:id', wrap((req) => deleteProjectFromApp(requireProjec
 async function ensureAgentReady(p) {
   if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
   if (p.agent === 'kimi') {
-    const kimi = await kimiStatus();
+    const kimi = await subscriptionStatus('kimi');
     if (!kimi.installed || !kimi.loggedIn) {
-      const fresh = await kimiStatus({ refresh: true });
+      const fresh = await subscriptionStatus('kimi', { refresh: true });
       if (!fresh.installed) throw httpError(400, 'Kimi Code CLI is not installed on this computer. Open Settings and press "Install Kimi Code CLI".');
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
   if (p.agent === 'codex') {
-    const codex = await codexStatus();
+    const codex = await subscriptionStatus('codex');
     if (!codex.installed || !codex.loggedIn) {
-      const fresh = await codexStatus({ refresh: true });
+      const fresh = await subscriptionStatus('codex', { refresh: true });
       if (!fresh.installed || !fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }

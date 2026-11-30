@@ -311,6 +311,12 @@ tr.clickable:hover td { background: #faf7f1; }
 .usage-working-title a:hover { text-decoration: underline; }
 .usage-working-facts { display: flex; flex-wrap: wrap; gap: 3px 16px; margin-top: 6px; color: var(--muted); font-size: 13px; }
 .usage-working-facts > span { min-width: 0; overflow-wrap: anywhere; }
+.agent-account-list { display: grid; gap: 8px; }
+.agent-account { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.agent-account details { margin-top: 6px; }
+.agent-account-add { margin-top: 12px; }
+.agent-account-add label { margin: 0; }
+.agent-account-add input { flex: 1; min-width: 8rem; }
 
 .kv { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 6px 16px; }
 .kv dt { color: var(--muted); }

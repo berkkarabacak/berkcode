@@ -51,7 +51,7 @@ export const SECRET_SETTINGS = {
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [
   'api_key_source', 'port', 'start_with_windows', 'tray_icon', 'autostart_prompted', 'budget_paused_month', 'heartbeat',
-  'db_recovered', 'copy_settings_hash',
+  'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit',
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {

@@ -374,15 +374,15 @@ test('a lost sign-in, the usage limit and other Codex problems are explained pla
     delete process.env.FAKE_CODEX_EXEC_AUTH;
   }
 
-  const limited = newProject('codex-usage', { task: 'Work. [fake:usage-limit]' });
-  const run2 = await runAndWait(limited.id);
-  assert.equal(run2.status, 'failed');
-  assert.match(run2.error, /Codex usage limit is reached for now \(You've hit your usage limit/);
-
   const broken = newProject('codex-broken', { task: 'Work. [fake:fail]' });
   const run3 = await runAndWait(broken.id);
   assert.equal(run3.status, 'failed');
   assert.match(run3.error, /^Codex CLI reported a problem: The conversation is too long for the model\.$/);
+
+  const limited = newProject('codex-usage', { task: 'Work. [fake:usage-limit]' });
+  const run2 = await runAndWait(limited.id);
+  assert.equal(run2.status, 'limit_reached');
+  assert.match(run2.error, /ChatGPT account Main reached its usage limit\. (?:It resets at \d\d:\d\d\.|Reset time unknown\.)/);
 });
 
 test('the icon next to the clock says when ChatGPT needs the owner', async () => {

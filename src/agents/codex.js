@@ -5,6 +5,7 @@
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { codexUsageLimit } from './usageLimit.js';
 import { codexCommand, codexEnv, codexStatus, codexBaseArgs, explainCodexError, invalidateCodexStatus } from './codexInfo.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
@@ -73,20 +74,20 @@ function stderrProblem(stderr) {
 
 /**
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
- * { sessionId, resumed, resumeFailedReason, outcomes[], summary, turns, error, fatal, costTotal (null), model }.
+ * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '' }) {
+export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = codexCommand();
   if (!cmd) {
     out.fatal = true;
-    out.error = (await codexStatus().catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings and press "Install Codex CLI", then start the run again.';
+    out.error = (await codexStatus({ home }).catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings and press "Install Codex CLI", then start the run again.';
     out.outcomes.push('error');
     return out;
   }
 
-  let status = await codexStatus().catch(() => null);
-  if (status?.installed && !status.loggedIn) status = await codexStatus({ refresh: true }).catch(() => null);
+  let status = await codexStatus({ home }).catch(() => null);
+  if (status?.installed && !status.loggedIn) status = await codexStatus({ refresh: true, home }).catch(() => null);
   // Not signed in with ChatGPT (or signed in with an API key, which is billed per use): say so right away, instead of
   // after Codex has retried for half a minute. When the check itself did not get an answer, the run still tries.
   if (status?.installed && !status.loggedIn && !/did not respond/i.test(status.message ?? '')) {
@@ -113,7 +114,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
 
   const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
   const instructions = `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
-  const env = codexEnv();
+  const env = codexEnv(home);
 
   let current = null;
   let lastAssistant = '';
@@ -121,8 +122,8 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
   let announced = false;
   // The step limit counts the steps (commands, file changes, tool calls) of each piece of work: the first prompt and
   // every message from the owner. The short progress-note turn is exempt.
-  let limitActive = true;
-  let stepsThisTurn = 0;
+  let limitActive = initialTurnLimited;
+  let stepsThisTurn = initialTurnSteps;
   let forcedLimit = false;
 
   const step = () => {
@@ -270,10 +271,15 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
             break;
           case 'turn.failed':
             turn.failed = String(ev.error?.message ?? 'The turn failed.');
+            turn.failedLimit = codexUsageLimit(ev);
             break;
           case 'error':
             // "Reconnecting... 2/5" notices are retries, not the end; the last error before the end is.
-            if (!/^Reconnecting\b/i.test(String(ev.message ?? ''))) turn.lastError = String(ev.message ?? '');
+            if (!/^Reconnecting\b/i.test(String(ev.message ?? ''))) {
+              turn.lastError = String(ev.message ?? ev.error?.message ?? '');
+              const limit = codexUsageLimit(ev);
+              if (limit && (!turn.errorLimit || limit.resetAt)) turn.errorLimit = limit;
+            }
             break;
           default:
             break;
@@ -301,11 +307,20 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     });
 
   const problemOf = (turn) => turn.failed || turn.lastError || stderrProblem(turn.stderr) || `Codex CLI stopped (exit code ${turn.code ?? 'unknown'}).`;
-  const fail = (message) => {
+  const limitOf = (turn) => {
+    const limits = [turn.failedLimit, turn.errorLimit, codexUsageLimit(problemOf(turn))];
+    return limits.find((limit) => limit?.resetAt) ?? limits.find(Boolean);
+  };
+  const fail = (message, usageLimit) => {
+    if (usageLimit) {
+      out.usageLimit = usageLimit;
+      out.interruptedSteps = stepsThisTurn;
+      return;
+    }
     const e = explainCodexError(message, out.model);
     out.error = e.text;
     out.fatal = e.fatal;
-    if (e.code === 'auth') invalidateCodexStatus();
+    if (e.code === 'auth') invalidateCodexStatus(home);
   };
 
   ctx.conversation = { interrupt: () => current && stop(current) };
@@ -318,14 +333,14 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     let text = resumeId ? prompt : freshPrompt;
     let first = true;
     while (text && !ctx.stopReason) {
-      stepsThisTurn = 0;
       const turn = await runTurn(text, threadId);
+      const usageLimit = turn.completed ? null : limitOf(turn);
       if (first && threadId && (turn.switched || !turn.started) && !ctx.stopReason) {
         const reason = turn.switched ? `Codex opened a new session instead of ${threadId}` : problemOf(turn);
         const kind = turn.switched ? 'error' : explainCodexError(reason, out.model).code;
-        if (kind === 'auth' || kind === 'usage_limit') {
+        if (kind === 'auth' || usageLimit) {
           out.outcomes.push('error');
-          fail(reason);
+          fail(reason, usageLimit);
           break;
         }
         // The old thread could not be continued (for example its files are gone): start a fresh one.
@@ -348,12 +363,13 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
       log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · included in your ChatGPT subscription`);
       if (outcome === 'error') {
-        fail(problemOf(turn));
+        fail(problemOf(turn), usageLimit);
         break;
       }
       const next = outcome === 'success' ? onTurnEnd() : null;
       text = next == null ? null : typeof next === 'string' ? next : next.text;
       limitActive = Boolean(next && typeof next === 'object' && next.limited);
+      stepsThisTurn = 0;
     }
   } catch (err) {
     if (!out.outcomes.length) out.outcomes.push('error');

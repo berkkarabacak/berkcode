@@ -85,14 +85,14 @@ function byPerson(range) {
 
 function byAgent(range) {
   const rows = db.prepare(`
-    SELECT COALESCE(r.agent, p.agent, '') AS agent, COALESCE(r.model, '') AS model,
+    SELECT COALESCE(r.agent, p.agent, '') AS agent, COALESCE(r.model, '') AS model, r.account_label,
            COUNT(*) AS sessions, SUM(${elapsed}) AS total_ms, SUM(r.cost_usd) AS cost_usd
     FROM runs r JOIN projects p ON p.id = r.project_id
     WHERE ${inPeriod}
-    GROUP BY COALESCE(r.agent, p.agent, ''), COALESCE(r.model, '')
-    ORDER BY agent, model
+    GROUP BY COALESCE(r.agent, p.agent, ''), COALESCE(r.model, ''), r.account_label
+    ORDER BY agent, account_label, model
   `).all(range.end, range.start, range.end);
-  return rows.map((row) => ({ agent: row.agent || null, model: row.model || null, ...totals(row) }));
+  return rows.map((row) => ({ agent: row.agent || null, model: row.model || null, account_label: row.account_label, ...totals(row) }));
 }
 
 function byProject(range) {
@@ -109,7 +109,7 @@ function byProject(range) {
 
 function latestSessions(range) {
   const rows = db.prepare(`
-    SELECT r.id, r.started_at, r.status, r.conversation_id, COALESCE(r.agent, p.agent) AS agent, r.model,
+    SELECT r.id, r.started_at, r.status, r.conversation_id, COALESCE(r.agent, p.agent) AS agent, r.model, r.account_label,
            r.started_by_kind, r.started_by, r.started_by_id, ${elapsed} AS duration_ms,
            p.id AS project_id, p.name AS project,
            COALESCE(m.title, (
@@ -131,6 +131,7 @@ function latestSessions(range) {
     chat: row.chat,
     agent: row.agent,
     model: row.model,
+    account_label: row.account_label,
     duration_ms: Math.round(Number(row.duration_ms) || 0),
     status: row.status,
     ...withAttribution(row),

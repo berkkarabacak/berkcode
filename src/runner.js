@@ -16,6 +16,7 @@ import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
+import { accountsFor, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 
 const HARD_STOP_MS = 20_000;
 // A session that has still not ended this long after its agent was killed is let go of (unlessAbandoned).
@@ -196,6 +197,26 @@ function noteDelivery(id, runId, seq) {
 const insertRun = db.prepare(`INSERT INTO runs(project_id, trigger, started_at, status, ended_at, error, agent, model, started_by_kind, started_by, started_by_id)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 const insertLog = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
+const recordRunAccounts = db.prepare('UPDATE runs SET account_label = ? WHERE id = ?');
+const handoffMessages = db.prepare(`
+  SELECT l.type, SUBSTR(l.content, 1, 1000) AS content
+  FROM runs r JOIN run_logs l ON l.run_id = r.id
+  WHERE r.project_id = ? AND r.conversation_id = ?
+    AND l.type IN ('user', 'assistant') AND (r.id <> ? OR l.seq <> ?)
+  ORDER BY r.id DESC, l.seq DESC LIMIT 10
+`);
+
+function handoffContext(projectId, ctx, requestSeq) {
+  const recent = handoffMessages.all(projectId, ctx.conversationId, ctx.runId, requestSeq).reverse()
+    .map((entry) => `${entry.type === 'user' ? 'Owner' : 'Agent'}: ${entry.content}`).join('\n\n');
+  return '\n\n# Continuing with a new agent session\n\nFiles may already be changed. Look before repeating any work. The most recent request is above.\n' +
+    (recent ? `\nRecent messages for context:\n\n${recent}\n` : '');
+}
+
+function accountLimitMessage(agent, account, timezone) {
+  const when = account.reset_known ? sessionStamp(timezone, new Date(account.rest_until)).slice(11) : null;
+  return `${agent.label} account ${account.label} reached its usage limit. ${when ? `It resets at ${when}.` : 'Reset time unknown.'}`;
+}
 
 function recordSkipped(project, trigger, reason, by) {
   const ts = now();
@@ -347,6 +368,7 @@ async function executeRun(project, runId, ctx) {
   const agent = AGENTS[project.agent];
   const limits = effectiveLimits(project);
   const budget = sessionBudget(project, limits);
+  const subscription = isSubscription(project.agent);
   const chat = Boolean(ctx.message);
   const startedMs = Date.now();
   let seq = 0;
@@ -368,8 +390,10 @@ async function executeRun(project, runId, ctx) {
     }
     return entry;
   };
+  let inFlight = { message: ctx.message, seq: 0, limited: true };
   if (chat) {
     const entry = log('user', ctx.message);
+    inFlight.seq = entry.seq;
     if (ctx.queueId) noteDelivery(ctx.queueId, runId, entry.seq);
   }
 
@@ -381,10 +405,13 @@ async function executeRun(project, runId, ctx) {
   let cost = null;
   let lastTotalCost = null;
   let sessionId = null;
+  let sessionAccount = null;
+  let sessionWorked = false;
   let sessionMode = null;
   let model = limits.model;
   let before = null;
   let progressBefore = '';
+  let quotaMessage = null;
   const memoryWritten = new Set();
 
   // No time limit (0 in Settings): no timer.
@@ -423,6 +450,19 @@ async function executeRun(project, runId, ctx) {
     }
     if (!stat?.isDirectory()) throw new RunError(`The project folder does not exist any more: ${project.folder}. Check the folder in the Setup tab.`);
 
+    const attempted = new Set();
+    const pickAccount = () => unlessAbandoned(selectAccount(project.agent, { attempted, stopped: () => ctx.stopReason }), ctx);
+    let account = subscription ? await pickAccount() : null;
+    if (ctx.stopReason) throw new RunError('Stopped before the agent started.');
+    if (subscription && !account) {
+      const resting = accountsFor(project.agent).find((candidate) => isResting(candidate));
+      if (!resting) throw new RunError(`No ${agent.label} account is signed in. Open Settings to check your sign-in.`);
+      quotaMessage = `${accountLimitMessage(agent, resting, project.timezone)} All signed-in ${agent.label} accounts are resting.`;
+      status = 'limit_reached';
+      error = quotaMessage;
+      return;
+    }
+
     ensureStandardEntries(projectId);
     progressBefore = progressContent();
 
@@ -438,52 +478,90 @@ async function executeRun(project, runId, ctx) {
 
     const fresh = getProject(projectId);
     const freshReason = ctx.freshReason;
-    const resumeId = freshReason ? null : fresh.session_id;
+    const previousSession = freshReason ? null : fresh.session_id;
+    let accountChanged = Boolean(previousSession && account &&
+      (fresh.session_account_id == null ? !account.is_main : fresh.session_account_id !== account.id));
+    let resumeId = accountChanged ? null : previousSession;
     const baseline = resumeId ? fresh.session_cost_total || 0 : 0;
-    sessionMode = resumeId ? 'resumed' : 'fresh';
-    log('system', resumeId
-      ? `Continuing the previous ${agent.label} session (run ${fresh.runs_on_session + 1} on this session).`
-      : `Starting a fresh ${agent.label} session (${freshReason}). The agent relies on its memory.`);
 
     // Claude gets the standing rules through its system prompt and ChatGPT as developer instructions; Kimi has no such
     // channel, so they lead the first prompt of a session (and every scheduled prompt, as before).
     const systemAppend = chat ? CHAT_SYSTEM_APPEND : SYSTEM_APPEND;
     const kimiRules = `${systemAppend.trim()}\n${KIMI_RULES}\n\n`;
-    const freshBody = chat ? buildChatPrompt(fresh, ctx.message) : buildPrompt(fresh);
-    const freshPrompt = project.agent === 'kimi' ? kimiRules + freshBody : freshBody;
-    let prompt = freshPrompt;
-    if (resumeId && chat) prompt = chatTurnPrompt(fresh, ctx.message);
-    else if (resumeId) prompt = project.agent === 'kimi' ? kimiRules + buildPrompt(fresh) : buildPrompt(fresh);
-    log('prompt', prompt);
-
     let followUpSent = false;
     // Between turns: first hand over messages the owner typed meanwhile, then make sure progress was recorded.
     const onTurnEnd = () => {
       if (ctx.stopReason) return null;
       const queued = takeForPause(projectId);
       if (queued) {
-        noteDelivery(queued.id, runId, log('user', queued.text).seq);
+        const entry = log('user', queued.text);
+        noteDelivery(queued.id, runId, entry.seq);
+        inFlight = { message: queued.text, seq: entry.seq, limited: true };
         return { text: chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
       }
       if (followUpSent || progressWritten()) return null;
       if (chat && !filesChanged()) return null; // a question that changed nothing needs no progress note
       followUpSent = true;
       log('warning', 'The agent finished without writing a progress entry. Asking it to write one now.');
-      return { text: progressFollowUp(sessionStamp(project.timezone)), limited: false };
+      inFlight = { message: progressFollowUp(sessionStamp(project.timezone)), seq: 0, limited: false };
+      return { text: inFlight.message, limited: false };
     };
 
-    let r = await unlessAbandoned(ADAPTERS[project.agent]({
-      ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend,
-    }), ctx);
-    if (!r) {
-      log('warning', 'The agent had still not ended a minute after it was stopped, so the app let go of it.');
-      r = { sessionId: null, resumed: Boolean(resumeId), resumeFailedReason: null, outcomes: ['cancelled'], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model };
-    }
+    const usedLabels = [];
+    let initialTurnSteps = 0;
+    let r;
+    do {
+      sessionMode = resumeId ? 'resumed' : accountChanged ? 'fresh (account changed)' : 'fresh';
+      log('system', resumeId
+        ? `Continuing the previous ${agent.label} session (run ${fresh.runs_on_session + 1} on this session).`
+        : `Starting a fresh ${agent.label} session (${accountChanged ? `account ${account.label}` : freshReason}). The agent relies on its memory.`);
+      if (account) {
+        attempted.add(account.id);
+        usedLabels.push(account.label);
+        recordRunAccounts.run(usedLabels.join(' → '), runId);
+      }
+
+      const freshBody = inFlight.message ? buildChatPrompt(fresh, inFlight.message) : buildPrompt(fresh);
+      const handoff = accountChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
+      const freshPrompt = (project.agent === 'kimi' ? kimiRules : '') + freshBody + handoff;
+      const prompt = resumeId && chat ? chatTurnPrompt(fresh, ctx.message) : freshPrompt;
+      log('prompt', prompt);
+      r = await unlessAbandoned(ADAPTERS[project.agent]({
+        ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt,
+        resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend, home: account ? extraAccountHome(account) : undefined,
+        initialTurnSteps, initialTurnLimited: inFlight.limited,
+      }), ctx);
+      if (!r) {
+        log('warning', 'The agent had still not ended a minute after it was stopped, so the app let go of it.');
+        r = { sessionId: null, resumed: Boolean(resumeId), outcomes: ['cancelled'], turns: 0 };
+      }
+
+      sessionAccount = account;
+      turns += r.turns;
+      if (!account || !r.usageLimit || ctx.stopReason) break;
+      const resting = restAccount(account, r.usageLimit.resetAt);
+      quotaMessage = accountLimitMessage(agent, resting, project.timezone);
+      if (!getSetting('switch_accounts_on_limit')) break;
+
+      const next = await pickAccount();
+      if (ctx.stopReason || !getSetting('switch_accounts_on_limit')) break;
+      if (!next) {
+        quotaMessage += ` All signed-in ${agent.label} accounts are resting.`;
+        break;
+      }
+      log('warning', `${quotaMessage} Continuing with ${next.label}.`);
+      quotaMessage = null;
+      account = next;
+      accountChanged = true;
+      resumeId = null;
+      initialTurnSteps = r.interruptedSteps ?? 0;
+    } while (!ctx.stopReason);
+
     sessionId = r.sessionId;
-    turns = r.turns;
     replied = r.outcomes.includes('success');
+    sessionWorked = r.turns > 0 || replied;
     model = r.model ?? model;
-    if (resumeId && !r.resumed) {
+    if (resumeId && !r.resumed && !r.usageLimit) {
       sessionMode = 'fresh (resume failed)';
       // The old session could not be continued, so this run starts a new conversation.
       ctx.conversationId = runId;
@@ -502,6 +580,9 @@ async function executeRun(project, runId, ctx) {
     const main = r.outcomes[0];
     if (ctx.stopReason) {
       // status set in finally
+    } else if (quotaMessage) {
+      status = 'limit_reached';
+      error = quotaMessage;
     } else if (r.fatal) {
       throw new RunError(r.error);
     } else if (main === 'success') {
@@ -588,8 +669,9 @@ async function executeRun(project, runId, ctx) {
       const fields = {};
       // A session that did work or replied is continued next time. (Kimi counts only tool calls as steps, so a plain
       // answer has none; its session must still be kept, or the next message would forget the conversation.)
-      if (sessionId && (turns > 0 || replied)) {
+      if (sessionId && sessionWorked) {
         fields.session_id = sessionId;
+        if (sessionAccount) fields.session_account_id = sessionAccount.id;
         fields.session_folder = project.folder;
         fields.runs_on_session = sessionMode?.startsWith('fresh') ? 1 : latest.runs_on_session + 1;
         fields.fresh_pending = 0;
@@ -630,6 +712,7 @@ async function executeRun(project, runId, ctx) {
     if (firstWaiting.get(projectId)) {
       if (ctx.stopReason === 'stopped') holdQueued(projectId, HELD_STOPPED);
       else if (ctx.stopReason === 'shutdown') holdQueued(projectId, HELD_RESTART);
+      else if (quotaMessage) holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
       else if (status === 'failed') holdQueued(projectId, HELD_FAILED);
       else {
         setTimeout(() => {

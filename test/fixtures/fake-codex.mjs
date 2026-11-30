@@ -18,7 +18,10 @@ import readline from 'node:readline';
 const STATE = process.env.FAKE_CODEX_STATE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const emit = (ev) => process.stdout.write(`${JSON.stringify(ev)}\n`);
-const AUTH = process.env.FAKE_CODEX_AUTH ?? '1';
+const HOME = process.env.CODEX_HOME;
+const EXTRA = path.basename(path.dirname(HOME ?? '')) === 'codex' &&
+  path.basename(path.dirname(path.dirname(HOME ?? ''))) === 'accounts';
+const AUTH = (EXTRA ? process.env.FAKE_CODEX_EXTRA_AUTH : undefined) ?? process.env.FAKE_CODEX_AUTH ?? '1';
 
 // ---- Command line: -c key=value settings may come before or after the command.
 const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m']);
@@ -138,9 +141,9 @@ function command(line, output, exitCode = 0) {
 const message = (text) => emit({ type: 'item.completed', item: { id: nextId(), type: 'agent_message', text } });
 const completed = () => emit({ type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 80, reasoning_output_tokens: 20 } });
 
-function failTurn(text) {
+function failTurn(text, fields = {}) {
   emit({ type: 'error', message: text });
-  emit({ type: 'turn.failed', error: { message: text } });
+  emit({ type: 'turn.failed', error: { message: text, ...fields } });
   process.exitCode = 1;
 }
 
@@ -198,6 +201,19 @@ async function exec() {
 
   const wait = prompt.match(/\[fake:wait(?:=(\d+))?\]/);
   if (wait) await sleep(Number(wait[1] ?? 1500));
+
+  if ((!EXTRA && prompt.includes('[fake:main-quota]')) || prompt.includes('[fake:all-accounts-quota]')) {
+    fs.writeFileSync(path.join(cwd, 'partial.txt'), 'Partial work kept.\n');
+    emit({ type: 'item.completed', item: { id: nextId(), type: 'file_change', changes: [{ path: path.join(cwd, 'partial.txt'), kind: 'add' }], status: 'completed' } });
+    return failTurn('The turn was blocked.', { type: 'usage_limit_reached', resets_at: Math.floor(Date.now() / 1000) + 3600 });
+  }
+  if (prompt.includes('[fake:generic-429]')) return failTurn('HTTP 429: Too many requests.');
+  if (prompt.includes('[fake:overload]')) return failTurn('HTTP 429: server_is_overloaded.');
+  if (prompt.includes('[fake:recovered-quota]')) {
+    emit({ type: 'error', message: 'Reconnecting... 1/5 (usage_limit_reached)' });
+    message('The retry recovered.');
+    return completed();
+  }
 
   if (/without appending a new entry/.test(prompt)) {
     await writeProgress(cwd, 'Progress written after reminder');

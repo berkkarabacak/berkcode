@@ -1,9 +1,10 @@
 // Runs one Kimi session by driving Kimi Code CLI in ACP mode ("kimi acp"), using the owner's Kimi subscription.
 // The project memory is attached to the session as an MCP server over HTTP (see src/mcpHttp.js).
 import { spawn } from 'node:child_process';
+import { kimiUsageLimit } from './usageLimit.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import {
-  ACP_CLIENT_CAPABILITIES, kimiCommand, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
+  ACP_CLIENT_CAPABILITIES, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
 } from './kimiInfo.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
@@ -27,9 +28,6 @@ export function explainKimiError(err, model) {
   const msg = String(err?.message ?? err ?? 'unknown error');
   if (isAuthError(err)) {
     return { code: 'auth', fatal: true, text: 'Kimi Code CLI is not logged in on this computer. Open Settings and press "Log in to Kimi" (or run "kimi login" in PowerShell), then start the run again.' };
-  }
-  if (/quota|usage limit|rate.?limit|\b429\b|too many requests|insufficient|exhaust/i.test(msg)) {
-    return { code: 'usage_limit', fatal: false, text: 'Your Kimi subscription usage limit is reached for now. The next run will try again later.' };
   }
   if (model && /\b40[13]\b|not (available|allowed|permitted)|entitle|membership|plan/i.test(msg)) {
     return { code: 'model', fatal: true, text: `Your Kimi plan could not use the model "${model}". Choose another model in the project's Setup tab.` };
@@ -86,9 +84,9 @@ function toolResultText(update) {
 
 /**
  * Runs one Kimi session. Returns a result in the shape shared by all agents:
- * { sessionId, resumed, resumeFailedReason, outcomes[], summary, turns, error, fatal, costTotal (null), model }.
+ * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd }) {
+export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
   if (!cmd) {
@@ -100,8 +98,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
   const mcpServers = [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }];
   const env = {
-    ...process.env,
-    KIMI_CODE_NO_AUTO_UPDATE: '1',
+    ...kimiEnv(home),
     KIMI_DISABLE_CRON: '1',
     // Kimi's own step limit ends a turn silently (it reports a normal end), so the app enforces the limit itself.
     KIMI_LOOP_MAX_STEPS_PER_TURN: '0',
@@ -122,8 +119,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   let lastAssistant = '';
   // The step limit counts the steps (tool calls) of each piece of work: the first prompt and every message from
   // the owner. The short progress-note turn is exempt.
-  let limitActive = true;
-  let stepsThisTurn = 0;
+  let limitActive = initialTurnLimited;
+  let stepsThisTurn = initialTurnSteps;
   let forcedLimit = false;
   let planText = '';
   let lastActivity = Date.now();
@@ -242,11 +239,16 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   const onAbort = () => killTree(child);
   ctx.abort.signal.addEventListener('abort', onAbort);
 
-  const fail = (err) => {
+  const fail = (err, usageLimit = kimiUsageLimit(err)) => {
+    if (usageLimit) {
+      out.usageLimit = usageLimit;
+      out.interruptedSteps = stepsThisTurn;
+      return;
+    }
     const e = explainKimiError(err, out.model);
     out.error = e.text;
     out.fatal = e.fatal;
-    if (e.code === 'auth') invalidateKimiStatus();
+    if (e.code === 'auth') invalidateKimiStatus(home);
     const tail = stderrTail.join('').trim();
     if (e.code === 'error' && tail) out.error += `\n${redact(tail.split('\n').slice(-3).join('\n'))}`;
   };
@@ -263,7 +265,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
         out.resumed = true;
         configOptions = loaded?.configOptions ?? null;
       } catch (err) {
-        if (isAuthError(err)) throw err;
+        if (isAuthError(err) || kimiUsageLimit(err)) throw err;
         out.resumeFailedReason = err.message;
         log('warning', `The previous Kimi session could not be continued (${redact(err.message)}). Starting a fresh session instead; memory carries the project state.`);
       } finally {
@@ -304,14 +306,20 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     // A fresh session (also when continuing the old one failed) needs the full first prompt with the memory snapshot.
     let text = out.resumed ? prompt : freshPrompt;
     while (text && !ctx.stopReason) {
-      stepsThisTurn = 0;
       let response;
       try {
         response = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
       } catch (err) {
         flush();
+        out.outcomes.push(forcedLimit ? 'max_turns' : 'error');
+        if (!forcedLimit) fail(err);
+        break;
+      }
+      const usageLimit = kimiUsageLimit(response);
+      if (usageLimit && !forcedLimit && !ctx.stopReason) {
+        flush();
         out.outcomes.push('error');
-        fail(err);
+        fail(null, usageLimit);
         break;
       }
       // Kimi may carry on by itself in a new turn; only judge the session once it has gone quiet.
@@ -328,6 +336,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       const next = outcome === 'success' ? onTurnEnd() : null;
       text = next == null ? null : typeof next === 'string' ? next : next.text;
       limitActive = Boolean(next && typeof next === 'object' && next.limited);
+      stepsThisTurn = 0;
     }
   } catch (err) {
     flush();
@@ -340,13 +349,16 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     ctx.conversation = null;
     child.stdin.end();
     await new Promise((resolve) => {
-      if (child.exitCode !== null) return resolve();
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return resolve();
+      let giveUp = null;
       const timer = setTimeout(() => {
         killTree(child);
-        resolve();
+        // Should the process still not exit after being killed, stop waiting for it rather than hang the run.
+        giveUp = setTimeout(resolve, 5000);
       }, 4000);
       child.once('exit', () => {
         clearTimeout(timer);
+        clearTimeout(giveUp);
         resolve();
       });
     });
