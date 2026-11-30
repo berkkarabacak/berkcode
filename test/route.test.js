@@ -7,6 +7,7 @@ test('the pages of the app', () => {
   for (const hash of ['', '#', '#/', '#/nonsense']) assert.deepEqual(parseRoute(hash), { name: 'home' }, hash);
   assert.deepEqual(parseRoute('#/settings'), { name: 'settings' });
   assert.deepEqual(parseRoute('#/schedules'), { name: 'schedules' });
+  assert.deepEqual(parseRoute('#/usage'), { name: 'usage' });
   assert.deepEqual(parseRoute('#/new'), { name: 'new' });
 });
 

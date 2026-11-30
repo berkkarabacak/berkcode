@@ -17,6 +17,7 @@ export function parseRoute(hash) {
   if (!parts.length) return { name: 'home' };
   if (parts[0] === 'settings') return { name: 'settings' };
   if (parts[0] === 'schedules') return { name: 'schedules' };
+  if (parts[0] === 'usage') return { name: 'usage' };
   if (parts[0] === 'new') return { name: 'new' };
   if (parts[0] === 'project') {
     const id = Number(parts[1]);

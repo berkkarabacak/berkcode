@@ -195,7 +195,7 @@ function updateTurn(run) {
 
 function dividerHtml(run) {
   const label = run.trigger === 'schedule' ? 'Scheduled session' : run.trigger === 'manual' ? 'Session started with "Run now"' : 'Session';
-  return `<div class="turn-divider"><span>${icon('clock', 13)} ${label} · ${esc(fmtTime(run.started_at))}</span></div>`;
+  return `<div class="turn-divider"><span>${icon('clock', 13)} ${label} · ${esc(fmtTime(run.started_at))} · Started by ${esc(run.started_by_label ?? 'Not recorded')}</span></div>`;
 }
 
 function appendEntry(turn, e) {
@@ -289,8 +289,9 @@ function filesHtml(changed) {
 
 function renderTurnEnd(turn) {
   const r = turn.run;
+  const starter = r.user_message ? `<span class="end-started">Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>` : '';
   if (r.status === 'running') {
-    turn.end.innerHTML = '';
+    turn.end.innerHTML = starter ? `<div class="end-row running">${starter}</div>` : '';
     return;
   }
   const agent = r.agent ?? view.project.agent;
@@ -310,6 +311,7 @@ function renderTurnEnd(turn) {
   turn.end.innerHTML = `
     <div class="end-row ${esc(r.status)}">
       <span class="end-head">${head}</span>
+      ${starter}
       ${facts.length ? `<span class="end-facts">${facts.map(esc).join(' · ')}</span>` : ''}
       ${changed ? `<button type="button" class="linklike" data-files>${icon('file', 13)} ${changed} file${changed === 1 ? '' : 's'} changed</button>` : ''}
       ${canRestore && (changed || r.status !== 'success') ? `<button type="button" class="linklike" data-restore>${icon('undo', 13)} Undo: restore the folder to before this</button>` : ''}

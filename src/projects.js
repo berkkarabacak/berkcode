@@ -146,8 +146,8 @@ export function createProject(data, { id = null } = {}) {
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_at)
-       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, created_by_kind, created_by, created_by_id, created_at)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ...(id == null ? [] : [id]),
@@ -163,6 +163,9 @@ export function createProject(data, { id = null } = {}) {
       data.enabled ? 1 : 0,
       data.restore_mode === 'git' ? 'git' : 'zip',
       data.fresh_every ?? 10,
+      data.created_by_kind ?? null,
+      data.created_by ?? null,
+      data.created_by_id ?? null,
       now()
     );
   return getProject(Number(res.lastInsertRowid));

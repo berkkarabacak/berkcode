@@ -13,6 +13,8 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { db } from './db.js';
+import { attributionText, requestAttribution } from './attribution.js';
+import { workingNow } from './usage.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
 import { getSetting } from './settings.js';
@@ -176,11 +178,13 @@ const firstUserSeq = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_
 
 /** What a caller wants to know about a session (one run of an agent). */
 function sessionFacts(run, helpers) {
-  if (run.status === 'running') return { id: run.id, status: 'still running', conversation_id: run.conversation_id ?? undefined };
+  const by = { started_by: attributionText(run) };
+  if (run.status === 'running') return { id: run.id, status: 'still running', conversation_id: run.conversation_id ?? undefined, ...by };
   const row = helpers.runRow(run);
   return drop({
     id: run.id,
     status: outcome(run.status),
+    ...by,
     conversation_id: run.conversation_id,
     duration_seconds: row.duration_ms == null ? undefined : Math.round(row.duration_ms / 1000),
     steps: row.turns,
@@ -442,7 +446,12 @@ function buildServer(helpers) {
           same_step_times_in_a_row: repeatLimit() || 'off',
         },
         projects: projects.length,
-        working_now: projects.filter((p) => activeRunId(p.id)).map((p) => ({ id: p.id, name: p.name })),
+        working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
+          id: w.project_id,
+          name: w.project,
+          started_at: w.since,
+          started_by: w.started_by_label,
+        })),
       };
     },
     readOnly
@@ -529,7 +538,7 @@ function buildServer(helpers) {
       }
       let created = await helpers.createProjectFromBody(
         { name, agent, brief, folder, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on) },
-        { appFolder: true, changedBy: 'Claude Code' }
+        { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
       if (steps !== undefined || minutes !== undefined) {
         created = await helpers.updateProjectFromBody(getProject(created.id), drop({ turn_limit: steps, max_minutes: minutes }));
@@ -608,7 +617,7 @@ function buildServer(helpers) {
       if (!text) throw new Error('The message is empty.');
       // Starting the agent needs it to be ready; a message that only joins the queue does not.
       if (!activeRunId(p.id)) await helpers.ensureAgentReady(p);
-      const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat) });
+      const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), attribution: helpers.attribution });
       if (r.status === 'skipped') throw new Error(`The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
       console.log(`Claude Code sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);
       const t = newTicket(r.queued ? { kind: 'message', projectId: p.id, queueId: r.item.id } : { kind: 'message', projectId: p.id, runId: r.runId });
@@ -634,7 +643,7 @@ function buildServer(helpers) {
 
   tool(
     'get_conversation',
-    "The messages of a project's conversation (by default the current one), session by session: what was asked, everything the agent said (also while it worked), and each session's outcome, cost and changed files.",
+    "The messages of a project's conversation (by default the current one), session by session: what was asked, everything the agent said (also while it worked), and each session's starter, outcome, cost and changed files.",
     {
       project: projectRef,
       conversation_id: z.number().int().optional(),
@@ -656,7 +665,6 @@ function buildServer(helpers) {
           drop({
             ...sessionFacts(run, helpers),
             started_at: run.started_at,
-            started_by: { chat: 'a message', schedule: 'the schedule', manual: 'run now' }[run.trigger] ?? run.trigger,
             messages: runLogs
               .all(run.id)
               .filter((l) => l.type === 'user' || l.type === 'assistant')
@@ -688,7 +696,7 @@ function buildServer(helpers) {
       const p = resolveProject(project);
       if (activeRunId(p.id)) throw new Error(`The agent of "${p.name}" is already working. Wait for it with wait_for_reply (project ${p.id}), or stop it.`);
       await helpers.ensureAgentReady(p);
-      const r = startRun(p.id, 'manual');
+      const r = startRun(p.id, 'manual', { attribution: helpers.attribution });
       if (r.status === 'skipped') throw new Error(`Not started: ${r.reason.replace(/^skipped: /, '')}.`);
       console.log(`Claude Code started a session on the project "${p.name}".`);
       return waitFor(newTicket({ kind: 'run', projectId: p.id, runId: r.runId }), wait_seconds, extra, helpers);
@@ -836,7 +844,7 @@ function buildServer(helpers) {
 /** POST /api/mcp: the MCP server for Claude Code. Stateless: every request gets a fresh server. */
 export function mountControlMcp(app, helpers) {
   app.post(MCP_PATH, async (req, res) => {
-    const server = buildServer(helpers);
+    const server = buildServer({ ...helpers, attribution: requestAttribution(req) });
     // Streamed answers (not one JSON body at the end), so long waits do not run into the client's timeouts. The SDK
     // writes the keep-alive comment on the open answer, only between whole messages; it is set here and checked by the
     // tests, so an update of the SDK cannot drop it unnoticed.

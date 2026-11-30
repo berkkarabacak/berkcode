@@ -173,11 +173,17 @@ export function createAccessToken(name) {
   const token = `arc_${crypto.randomBytes(32).toString('base64url')}`;
   const at = now();
   const res = db.prepare('INSERT INTO access_tokens(name, token_hash, created_at) VALUES (?, ?, ?)').run(label, tokenHash(token), at);
-  return { id: Number(res.lastInsertRowid), name: label, created_at: at, last_used: null, token };
+  return { id: Number(res.lastInsertRowid), name: label, created_at: at, last_used: null, sessions: 0, token };
 }
 
 export function listAccessTokens() {
-  return db.prepare('SELECT id, name, created_at, last_used FROM access_tokens ORDER BY id').all().map((r) => ({ ...r }));
+  return db.prepare(`
+    SELECT t.id, t.name, t.created_at, t.last_used,
+           COUNT(CASE WHEN r.status != 'skipped' THEN r.id END) AS sessions
+    FROM access_tokens t
+    LEFT JOIN runs r ON r.started_by_kind = 'mcp' AND r.started_by_id = CAST(t.id AS TEXT)
+    GROUP BY t.id ORDER BY t.id
+  `).all().map((r) => ({ ...r, sessions: Number(r.sessions) }));
 }
 
 export function revokeAccessToken(id) {

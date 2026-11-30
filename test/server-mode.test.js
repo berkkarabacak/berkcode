@@ -126,6 +126,7 @@ test('the web version lets nobody in without the password', async () => {
   assert.equal(projects.status, 401);
   assert.equal(projects.json.sign_in, true);
   assert.equal((await call(web, 'GET', '/api/search?q=test')).status, 401);
+  assert.equal((await call(web, 'GET', '/api/usage?period=today')).status, 401);
   assert.equal((await call(web, 'GET', '/api/events')).status, 401);
   assert.equal((await call(web, 'GET', '/preview/1/')).status, 302);
 
@@ -156,11 +157,14 @@ test('signing in: wrong passwords are refused and held back; the right one gives
   assert.ok(!web.output().includes(password), 'the password never appears in the log');
 });
 
-async function signIn(ip = '203.0.113.4') {
+async function signIn(ip = '203.0.113.4', userAgent = '') {
   const password = fs.existsSync(path.join(web.dir, 'data', 'initial-password.txt'))
     ? fs.readFileSync(path.join(web.dir, 'data', 'initial-password.txt'), 'utf8').trim()
     : 'family password 2026';
-  return cookieOf(await call(web, 'POST', '/api/login', { body: { password }, headers: { 'X-Forwarded-For': ip } }));
+  return cookieOf(await call(web, 'POST', '/api/login', {
+    body: { password },
+    headers: { 'X-Forwarded-For': ip, ...(userAgent ? { 'User-Agent': userAgent } : {}) },
+  }));
 }
 
 test('signed in: the app works; folders are chosen by the app; the website preview runs in a sandbox', async () => {
@@ -195,6 +199,32 @@ test('signed in: the app works; folders are chosen by the app; the website previ
   assert.equal(zip.status, 200);
   assert.equal(zip.headers['content-type'], 'application/zip');
   assert.equal(zip.buffer.subarray(0, 2).toString(), 'PK');
+});
+
+test('web projects and runs keep the browser label and a short session hash, including in Usage and chat', async () => {
+  const cookie = await signIn('203.0.113.10', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36');
+  const created = await call(web, 'POST', '/api/projects', {
+    cookie,
+    body: { name: 'Browser attribution', agent: 'kimi', brief: 'A project used to check who started browser work.' },
+  });
+  assert.equal(created.status, 200, created.text);
+  assert.equal(created.json.created_by_kind, 'web');
+  assert.equal(created.json.created_by, 'Web page · Chrome on Windows');
+  assert.match(created.json.created_by_id, /^[0-9a-f]{8}$/);
+  assert.equal(created.json.created_by_label, `Web page · Chrome on Windows · #${created.json.created_by_id}`);
+
+  const started = await call(web, 'POST', `/api/projects/${created.json.id}/chat`, { cookie, body: { message: '[fake:echo] browser attribution' } });
+  assert.equal(started.status, 200, started.text);
+  const run = (await call(web, 'GET', `/api/runs/${started.json.runId}`, { cookie })).json;
+  assert.equal(run.started_by_kind, 'web');
+  assert.equal(run.started_by, 'Web page · Chrome on Windows');
+  assert.equal(run.started_by_id, created.json.created_by_id);
+  assert.equal(run.started_by_label, created.json.created_by_label);
+
+  const conversation = (await call(web, 'GET', `/api/projects/${created.json.id}/conversations/${started.json.conversationId}`, { cookie })).json;
+  assert.equal(conversation.runs.find((r) => r.id === run.id).started_by_label, run.started_by_label);
+  const usage = (await call(web, 'GET', '/api/usage?period=today', { cookie })).json;
+  assert.equal(usage.latest.find((r) => r.id === run.id).started_by_label, run.started_by_label);
 });
 
 test('the web version: a long project name still gets a folder; a name that is too long gets a plain answer', async () => {

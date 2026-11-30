@@ -7,6 +7,7 @@ import {
 } from './js/util.js';
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
+import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 
@@ -1368,6 +1369,7 @@ async function router() {
   routeSeq++;
   state.editing = false;
   closeChat();
+  closeUsage();
   state.route = parseRoute();
   const r = state.route;
   document.body.classList.remove('side-open');
@@ -1377,6 +1379,7 @@ async function router() {
     if (r.name === 'home') await renderHome();
     else if (r.name === 'settings') await renderSettings();
     else if (r.name === 'schedules') await renderSchedules();
+    else if (r.name === 'usage') await renderUsagePage();
     else if (r.name === 'new') await renderNewProject();
     else if (r.name === 'project') await renderProject();
   } catch (err) {
@@ -1944,6 +1947,19 @@ async function renderSetupTab(el) {
   });
 }
 
+// ---------------- usage ----------------
+
+async function renderUsagePage() {
+  const stale = routeGuard();
+  await renderUsageView(view, state.usagePeriod ?? 'today', {
+    stale,
+    onPeriod: (period) => {
+      state.usagePeriod = period;
+      return renderUsagePage();
+    },
+  });
+}
+
 // ---------------- scheduled tasks ----------------
 
 async function renderSchedules() {
@@ -2044,7 +2060,7 @@ function runCardHtml(r, p, how) {
   ].filter(Boolean).join('');
   const content = `
     <div class="run-card-top"><span class="run-card-started">${esc(fmtTime(r.started_at))}</span>${statusChip(r.status)}</div>
-    <div class="run-card-details"><span>${how[r.trigger] ?? esc(r.trigger)}</span>${facts ? `<span class="run-card-facts">${facts}</span>` : ''}</div>
+    <div class="run-card-details"><span>${how[r.trigger] ?? esc(r.trigger)}</span><span>Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>${facts ? `<span class="run-card-facts">${facts}</span>` : ''}</div>
     ${r.status === 'skipped' && r.error ? `<div class="run-card-error muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}`;
   return r.conversation_id
     ? `<a class="run-card clickable" href="#/project/${p.id}/chat/${r.conversation_id}/run/${r.id}" data-run="${r.id}">${content}</a>`
@@ -2065,7 +2081,7 @@ async function renderRunsTab(el) {
       <tbody>${runs
         .map(
           (r) => `<tr class="${r.conversation_id ? 'clickable' : ''}" data-run="${r.id}" data-conversation="${r.conversation_id ?? ''}" ${r.conversation_id ? 'tabindex="0" role="link"' : ''}>
-            <td>${r.id}</td><td>${esc(fmtTime(r.started_at))}</td><td>${how[r.trigger] ?? esc(r.trigger)}</td>
+            <td>${r.id}</td><td>${esc(fmtTime(r.started_at))}</td><td>${esc(r.started_by_label ?? 'Not recorded')}</td>
             <td>${statusChip(r.status)}${r.status === 'skipped' && r.error ? `<div class="muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}</td>
             <td>${fmtDuration(r.duration_ms)}</td><td>${r.turns ?? '—'}</td><td>${r.status === 'skipped' ? '—' : runCost(r.agent ?? p.agent, r.cost_usd)}</td><td>${r.changed_count ?? '—'}</td></tr>`
         )
@@ -2446,7 +2462,7 @@ function wireAccessTokens() {
       ? `<ul class="plain">${tokens
           .map(
             (t) => `<li class="row" style="justify-content:space-between"><span><b>${esc(t.name)}</b>
-              <span class="muted small">made ${esc(fmtTime(t.created_at))} · ${t.last_used ? `last used ${esc(timeAgo(t.last_used))}` : 'not used yet'}</span></span>
+              <span class="muted small">made ${esc(fmtTime(t.created_at))} · ${t.last_used ? `last used ${esc(timeAgo(t.last_used))}` : 'not used yet'} · ${t.sessions ?? 0} session${t.sessions === 1 ? '' : 's'} started</span></span>
               <button type="button" class="small" data-revoke="${t.id}">Remove</button></li>`
           )
           .join('')}</ul>`
@@ -2679,7 +2695,7 @@ async function renderSettings() {
       <h2 style="margin-top:0">Use from Claude Code</h2>
       <p class="muted small">Claude Code can give the agents here coding work, chat with them back and forth and check what they did. Their work is paid by this app: Claude through the API key above, Kimi through your Kimi subscription.</p>
       ${state.serverMode
-        ? `<p>Claude Code connects with an access token. Make one for each computer that runs Claude Code:</p>
+        ? `<p>Claude Code connects with an access token. Make one for each person or computer, and use a name that says whose it is, so Usage can show who started each session:</p>
            <div class="row"><input type="text" id="token-name" maxlength="60" placeholder="Name, for example: Berk's laptop" style="flex:1"/><button type="button" class="primary" id="token-make">Make an access token</button></div>
            <div id="token-result"></div>
            <div id="token-list"></div>
@@ -2987,6 +3003,7 @@ function refreshCurrent() {
       await refreshState();
       refreshSidebarSoon();
       if (r?.name === 'schedules') await renderSchedules();
+      else if (r?.name === 'usage') await renderUsagePage();
       else if (r?.name === 'project') {
         const before = state.project;
         state.project = await api('GET', `/api/projects/${r.id}`);

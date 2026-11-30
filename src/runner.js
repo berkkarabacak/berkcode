@@ -3,6 +3,7 @@
 // A run is started by the schedule, by "Run now", or by a message the owner types in the chat.
 import fs from 'node:fs';
 import { db, now, checkpoint } from './db.js';
+import { attributionFields, attributionFromRow, attributionText, defaultAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { emit } from './events.js';
 import { samePath } from './paths.js';
 import { getSetting, setSetting } from './settings.js';
@@ -57,7 +58,17 @@ export const HELD_RESTART = 'Not sent, because the app was closed before it was 
 const queueRows = db.prepare('SELECT * FROM chat_queue WHERE project_id = ? ORDER BY id');
 const firstWaiting = db.prepare('SELECT * FROM chat_queue WHERE project_id = ? AND held_reason IS NULL ORDER BY id LIMIT 1');
 const deleteQueued = db.prepare('DELETE FROM chat_queue WHERE id = ?');
-const queueItem = (r) => ({ id: r.id, text: r.text, at: r.created_at, new_conversation: Boolean(r.new_conversation), held_reason: r.held_reason ?? null });
+const queueItem = (r) => ({
+  id: r.id,
+  text: r.text,
+  at: r.created_at,
+  new_conversation: Boolean(r.new_conversation),
+  held_reason: r.held_reason ?? null,
+  started_by_kind: r.started_by_kind ?? null,
+  started_by: r.started_by ?? null,
+  started_by_id: r.started_by_id ?? null,
+  started_by_label: attributionText(r),
+});
 const queueChanged = (projectId, extra = {}) => emit('chat-queued', { projectId: Number(projectId), ...extra });
 
 export function queuedMessages(projectId) {
@@ -66,15 +77,16 @@ export function queuedMessages(projectId) {
 
 /**
  * Puts a message at the end of the queue. `newConversation`: it starts a new conversation. Messages for that new
- * chat written before it has started continue it, instead of starting yet another one.
+ * chat written before it has started continue it, instead of starting yet another one. `attribution` stays with the message.
  */
-export function queueMessage(projectId, text, { newConversation = false } = {}) {
+export function queueMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION } = {}) {
   projectId = Number(projectId);
   const startsNew =
     newConversation && !db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND new_conversation = 1 AND held_reason IS NULL').get(projectId);
+  const by = attributionFields(attribution);
   const res = db
-    .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation) VALUES (?, ?, ?, ?)')
-    .run(projectId, String(text), now(), startsNew ? 1 : 0);
+    .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(projectId, String(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id);
   queueChanged(projectId);
   return queueItem(db.prepare('SELECT * FROM chat_queue WHERE id = ?').get(Number(res.lastInsertRowid)));
 }
@@ -104,7 +116,12 @@ export function sendNextQueued(projectId) {
   if (!next) return null;
   let r;
   try {
-    r = startRun(projectId, 'chat', { message: next.text, newConversation: Boolean(next.new_conversation), queueId: next.id });
+    r = startRun(projectId, 'chat', {
+      message: next.text,
+      newConversation: Boolean(next.new_conversation),
+      queueId: next.id,
+      attribution: attributionFromRow(next),
+    });
   } catch (err) {
     holdQueued(projectId, `Not sent: ${err.message}`, next.id);
     return null;
@@ -122,14 +139,14 @@ export function sendNextQueued(projectId) {
  * A message from the owner: it starts the agent when the agent is free and nothing else waits, otherwise it joins
  * the queue. Returns the started run ({ runId, conversationId, status }) or { queued: true, item }.
  */
-export function sendMessage(projectId, text, { newConversation = false } = {}) {
+export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION } = {}) {
   projectId = Number(projectId);
   if (active.has(projectId) || firstWaiting.get(projectId)) {
-    const item = queueMessage(projectId, text, { newConversation });
+    const item = queueMessage(projectId, text, { newConversation, attribution });
     sendNextQueued(projectId);
     return { queued: true, item };
   }
-  return startRun(projectId, 'chat', { message: String(text), newConversation });
+  return startRun(projectId, 'chat', { message: String(text), newConversation, attribution });
 }
 
 /** "Send" for held messages (one, or all of them): they wait for their turn again; the agent starts if it is free. */
@@ -176,12 +193,13 @@ function noteDelivery(id, runId, seq) {
 
 // ---------- Starting and stopping ----------
 
-const insertRun = db.prepare('INSERT INTO runs(project_id, trigger, started_at, status, ended_at, error, agent) VALUES (?, ?, ?, ?, ?, ?, ?)');
+const insertRun = db.prepare(`INSERT INTO runs(project_id, trigger, started_at, status, ended_at, error, agent, model, started_by_kind, started_by, started_by_id)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 const insertLog = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
 
-function recordSkipped(project, trigger, reason) {
+function recordSkipped(project, trigger, reason, by) {
   const ts = now();
-  const res = insertRun.run(project.id, trigger, ts, 'skipped', ts, reason, project.agent);
+  const res = insertRun.run(project.id, trigger, ts, 'skipped', ts, reason, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
   const runId = Number(res.lastInsertRowid);
   emit('run-updated', { projectId: project.id, runId, status: 'skipped' });
   return { runId, status: 'skipped', reason };
@@ -251,22 +269,23 @@ function pickConversation(project, runId, freshReason, forceNew) {
 /**
  * Starts a run unless one is already active for the project. Returns immediately.
  * `message` (chat): the owner's message for the agent. `newConversation`: start a new conversation with it.
- * `queueId`: the queue item the message comes from.
+ * `queueId`: the queue item the message comes from. `attribution`: who originally asked for it (kept by queued messages).
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution } = {}) {
   projectId = Number(projectId);
   let project = getProject(projectId);
   if (!project) throw new Error('Project not found');
+  const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
 
-  if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active');
-  if (capReached(project)) return recordSkipped(project, trigger, 'skipped: monthly budget cap reached');
+  if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
+  if (capReached(project)) return recordSkipped(project, trigger, 'skipped: monthly budget cap reached', by);
 
   if (newConversation && (!project.fresh_pending || project.fresh_after_failure)) {
     setProjectFields(projectId, { fresh_pending: 1 });
     project = getProject(projectId);
   }
   const freshReason = freshSessionReason(project, undefined, { chat: Boolean(message) });
-  const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent);
+  const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
   const runId = Number(res.lastInsertRowid);
   const conversationId = pickConversation(project, runId, freshReason, newConversation);
   db.prepare('UPDATE runs SET conversation_id = ?, user_message = ? WHERE id = ?').run(conversationId, message ? String(message) : null, runId);

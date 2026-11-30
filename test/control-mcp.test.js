@@ -675,12 +675,47 @@ test('the web version: only an access token opens /api/mcp, and it opens nothing
   assert.equal(list.json.length, 1);
   assert.equal(list.json[0].name, "Berk's laptop");
   assert.ok(list.json[0].last_used, 'when it was last used');
+  assert.equal(list.json[0].sessions, 0, 'and how many agent sessions it started');
   assert.ok(!list.text.includes(made.json.token), 'the list never shows a token again');
   assert.ok(!web.output().includes(made.json.token), 'tokens never appear in the log');
 
   assert.equal((await call(web, 'DELETE', `/api/access-tokens/${made.json.id}`, { cookie })).status, 200);
   assert.equal((await rpc(auth)).status, 401, 'a removed token stops working');
   assert.equal((await call(web, 'GET', '/.well-known/oauth-protected-resource')).status, 404, 'no OAuth here: a plain "not found"');
+});
+
+test('web MCP work keeps the access token name and id, and MCP status and conversations show who started it', async () => {
+  const cookie = await signIn('198.51.100.23');
+  const made = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: "Ayse's workstation" } })).json;
+  const auth = { Authorization: `Bearer ${made.token}` };
+  const use = async (name, args) => {
+    const response = await rpc(auth, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });
+    const result = response.message?.result;
+    assert.ok(result && !result.isError, response.text);
+    return JSON.parse(result.content[0].text);
+  };
+
+  const created = await use('create_project', { name: 'Token attribution', agent: 'kimi', brief: 'A project used to check named access-token attribution.' });
+  const project = (await call(web, 'GET', `/api/projects/${created.id}`, { cookie })).json;
+  assert.equal(project.created_by_kind, 'mcp');
+  assert.equal(project.created_by, "Ayse's workstation");
+  assert.equal(project.created_by_id, String(made.id));
+
+  const started = await use('send_message', { project: created.id, message: '[fake:slow] token attribution', wait_seconds: 0 });
+  assert.equal(started.status, 'working');
+  const status = await use('status', {});
+  const working = status.working_now.find((row) => row.id === created.id);
+  assert.equal(working.started_by, "Ayse's workstation");
+  assert.ok(working.started_at);
+  const conversation = await use('get_conversation', { project: created.id });
+  const session = conversation.sessions.find((row) => row.id === started.session.id);
+  assert.equal(session.started_by, "Ayse's workstation");
+  const tokens = (await call(web, 'GET', '/api/access-tokens', { cookie })).json;
+  assert.equal(tokens.find((row) => row.id === made.id).sessions, 1);
+
+  assert.equal((await use('stop', { project: created.id })).stopped, true);
+  assert.equal((await use('wait_for_reply', { ticket: started.ticket, wait_seconds: 30 })).status, 'stopped');
+  assert.equal((await use('delete_project', { project: created.id, confirm_name: created.name, delete_files: true })).deleted, true);
 });
 
 test('the web version: a deleted project leaves its files unless asked, and a new project of the same name gets a fresh folder', async () => {

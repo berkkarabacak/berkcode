@@ -9,6 +9,7 @@ import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, PUBLIC_ORIGIN, LISTEN_HOST } from
 import { mountAuth, ensurePassword } from './auth.js';
 import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, appVersion, samePath, isInside } from './paths.js';
 import { db, backupDatabaseIfDue } from './db.js';
+import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { bus, emit } from './events.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
@@ -16,6 +17,7 @@ import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { searchAll } from './search.js';
+import { usageReport } from './usage.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
@@ -140,6 +142,7 @@ function runRow(r) {
   const restoreRef = parseJson(r.restore_ref, null);
   return {
     ...r,
+    started_by_label: attributionText(r),
     changed_files: changed,
     changed_count: changed ? changed.added.length + changed.changed.length + changed.removed.length : null,
     memory_written: parseJson(r.memory_written, []),
@@ -160,6 +163,7 @@ function projectSummary(p) {
   }
   return {
     ...p,
+    created_by_label: attributionText(p, 'created_by'),
     agent_label: AGENTS[p.agent].label,
     agent_long: AGENTS[p.agent].long,
     billing: AGENTS[p.agent].billing,
@@ -417,6 +421,8 @@ app.post('/api/schedule/preview', wrap((req) => {
 
 app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 
+app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
+
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 
 function checkSchedule(body) {
@@ -454,9 +460,9 @@ function newProjectFolder(name, base = PROJECTS_DIR) {
 
 /**
  * Creates a project (the "Add project" form, or Claude Code). `appFolder`: without a folder in `input`, use a new one in
- * the app's projects folder. `changedBy`: who wrote the brief, for the memory history.
+ * the app's projects folder. `changedBy`: who wrote the brief, for the memory history. `attribution`: who made the project.
  */
-async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner' } = {}) {
+async function createProjectFromBody(input, { appFolder = false, changedBy = 'owner', attribution = COMPUTER_ATTRIBUTION } = {}) {
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
@@ -473,6 +479,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
     folder: folder.folder,
     folder_by_app: ownFolder,
     task_prompt: String(body.task_prompt ?? '').trim() || DEFAULT_TASK_PROMPT,
+    ...attributionFields(attribution, 'created_by'),
   });
   ensureStandardEntries(project.id);
   if (String(body.brief ?? '').trim()) memoryStore(project.id, { changedBy }).save('/memories/brief.md', buildBrief(body.brief));
@@ -481,7 +488,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   return projectSummary(project);
 }
 
-app.post('/api/projects', wrap((req) => createProjectFromBody(req.body ?? {})));
+app.post('/api/projects', wrap((req) => createProjectFromBody(req.body ?? {}, { attribution: requestAttribution(req) })));
 
 app.get('/api/projects/:id', wrap(async (req) => {
   const p = requireProject(req.params.id);
@@ -586,7 +593,7 @@ async function ensureAgentReady(p) {
 app.post('/api/projects/:id/run', wrap(async (req) => {
   const p = requireProject(req.params.id);
   await ensureAgentReady(p);
-  return startRun(p.id, 'manual');
+  return startRun(p.id, 'manual', { attribution: requestAttribution(req) });
 }));
 
 /**
@@ -600,7 +607,7 @@ app.post('/api/projects/:id/chat', wrap(async (req) => {
   if (message.length > MAX_MESSAGE_LENGTH) throw httpError(400, `The message is too long (${message.length} characters, the limit is ${MAX_MESSAGE_LENGTH}).`);
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
   if (!activeRunId(p.id)) await ensureAgentReady(p);
-  const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation) });
+  const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   return r;
 }));
