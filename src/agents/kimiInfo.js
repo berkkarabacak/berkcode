@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { DATA_DIR } from '../paths.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
+import { statusCache } from './statusCache.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -83,12 +84,18 @@ export function isAuthError(err) {
 
 export { killTree };
 
-async function probe(cmd) {
-  const dir = path.join(DATA_DIR, 'kimi-check');
+export function kimiEnv(home) {
+  if (!home) return { ...process.env, KIMI_CODE_NO_AUTO_UPDATE: '1' };
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  return { ...process.env, KIMI_CODE_HOME: home, KIMI_CODE_NO_AUTO_UPDATE: '1' };
+}
+
+async function probe(cmd, home) {
+  const dir = home ? path.join(home, 'check') : path.join(DATA_DIR, 'kimi-check');
   fs.mkdirSync(dir, { recursive: true });
   const child = spawn(cmd.command, [...cmd.args, 'acp'], {
     cwd: dir,
-    env: { ...process.env, KIMI_CODE_NO_AUTO_UPDATE: '1' },
+    env: kimiEnv(home),
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
   });
@@ -112,74 +119,35 @@ async function probe(cmd) {
   }
 }
 
-let cache = null;
-let inflight = null;
+export const { status: kimiStatus, invalidate: invalidateKimiStatus, peek: peekKimiStatus, age: kimiStatusAge } = statusCache(check);
 
-export function invalidateKimiStatus() {
-  cache = null;
-}
-
-/** The last known Kimi status, without checking again (null when not known yet). */
-export function peekKimiStatus() {
-  return cache?.value ?? null;
-}
-
-/** How old the last known Kimi status is, in milliseconds (Infinity when there is none). */
-export function kimiStatusAge() {
-  return cache ? Date.now() - cache.at : Infinity;
-}
-
-/**
- * Returns { installed, path, version, loggedIn, models, preferredModel, hasK31, message }. The last known answer comes at
- * once, so no page waits for Kimi to start; one older than 10 minutes is checked again in the background. `refresh`
- * waits for a new check ("Check again").
- */
-export async function kimiStatus({ refresh = false } = {}) {
-  if (!refresh && cache) {
-    if (Date.now() - cache.at >= 10 * 60_000) check().catch(() => {});
-    return cache.value;
+async function check(home) {
+  const cmd = kimiCommand();
+  if (!cmd) {
+    return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. In Settings, press "Install Kimi Code CLI".' };
   }
-  return check();
-}
-
-/** Checks Kimi, one check at a time, and keeps the answer. */
-function check() {
-  inflight ??= (async () => {
-    const cmd = kimiCommand();
-    if (!cmd) {
-      return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. In Settings, press "Install Kimi Code CLI".' };
-    }
-    let version = null;
-    try {
-      const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true });
-      version = stdout.trim().split('\n')[0];
-    } catch {
-      /* still try the handshake */
-    }
-    try {
-      const result = await probe(cmd);
-      const ids = result.models.map((m) => m.id);
-      return {
-        installed: true,
-        path: cmd.command,
-        version,
-        loggedIn: result.loggedIn,
-        models: result.models,
-        currentModel: result.current ?? null,
-        preferredModel: pickKimiModel(ids),
-        hasK31: ids.includes('kimi-code/k3.1-pro'),
-        message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. In Settings, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
-      };
-    } catch (err) {
-      return { installed: true, path: cmd.command, version, loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };
-    }
-  })()
-    .then((value) => {
-      cache = { at: Date.now(), value };
-      return value;
-    })
-    .finally(() => {
-      inflight = null;
-    });
-  return inflight;
+  let version = null;
+  try {
+    const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true, env: home ? kimiEnv(home) : process.env });
+    version = stdout.trim().split('\n')[0];
+  } catch {
+    /* still try the handshake */
+  }
+  try {
+    const result = await probe(cmd, home);
+    const ids = result.models.map((m) => m.id);
+    return {
+      installed: true,
+      path: cmd.command,
+      version,
+      loggedIn: result.loggedIn,
+      models: result.models,
+      currentModel: result.current ?? null,
+      preferredModel: pickKimiModel(ids),
+      hasK31: ids.includes('kimi-code/k3.1-pro'),
+      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. In Settings, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
+    };
+  } catch (err) {
+    return { installed: true, path: cmd.command, version, loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };
+  }
 }

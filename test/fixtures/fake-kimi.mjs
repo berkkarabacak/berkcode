@@ -11,8 +11,14 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  process.stdout.write('2.8.1\n');
+  process.exit(0);
+}
 if (args[0] !== 'acp') process.exit(2);
-const stateFile = path.join(process.env.FAKE_KIMI_STATE, 'sessions.json');
+const home = process.env.KIMI_CODE_HOME;
+const extra = path.basename(path.dirname(home ?? '')) === 'kimi' && path.basename(path.dirname(path.dirname(home ?? ''))) === 'accounts';
+const stateFile = path.join(process.env.FAKE_KIMI_STATE, extra ? `sessions-${path.basename(home)}.json` : 'sessions.json');
 const loadState = () => (fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { sessions: {}, loads: 0, counter: 0 });
 const saveState = (s) => fs.writeFileSync(stateFile, JSON.stringify(s, null, 2));
 
@@ -74,7 +80,15 @@ async function prompt(params) {
   const text = params.prompt.map((p) => p.text ?? '').join('\n');
   const sid = params.sessionId;
   cancelled.delete(sid);
-  fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({ sessionId: sid, text })}\n`);
+  fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({
+    sessionId: sid, text, home: process.env.HOME, kimiHome: home ?? null,
+    noUpdate: process.env.KIMI_CODE_NO_AUTO_UPDATE, noCron: process.env.KIMI_DISABLE_CRON, steps: process.env.KIMI_LOOP_MAX_STEPS_PER_TURN,
+  })}\n`);
+  if (!extra && text.includes('[fake:main-quota]')) {
+    throw Object.assign(new Error('Authentication required'), { code: -32000, data: { code: 'exceeded_current_quota_error' } });
+  }
+  if (text.includes('[fake:generic-429]')) throw Object.assign(new Error('HTTP 429: Too many requests.'), { code: -32603 });
+  if (text.includes('[fake:overload]')) throw Object.assign(new Error('HTTP 429: The engine is currently overloaded.'), { code: -32603 });
   if (/without appending a new entry/.test(text)) {
     await writeProgress(session, sid, session.cwd, 'Progress written after reminder');
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Progress entry written.' } });
@@ -168,7 +182,7 @@ async function handle(msg) {
       return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version: '0.0.1' } };
     case 'session/new': {
       if (process.env.FAKE_KIMI_AUTH === '1') throw Object.assign(new Error('Authentication required'), { code: -32000 });
-      const id = `session_fake_${++state.counter}`;
+      const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;
       state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3', thinking: 'high', mode: 'default' };
       saveState(state);
       return { sessionId: id, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: configOptions(state.sessions[id]) };
@@ -211,6 +225,6 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (!msg.method) return;
   handle(msg).then(
     (result) => send({ id: msg.id, result }),
-    (err) => send({ id: msg.id, error: { code: err.code ?? -32603, message: err.message } })
+    (err) => send({ id: msg.id, error: { code: err.code ?? -32603, message: err.message, ...(err.data ? { data: err.data } : {}) } })
   );
 });

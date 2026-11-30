@@ -12,6 +12,7 @@ import { SERVER_MODE } from '../serverMode.js';
 import { redact } from '../redact.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
+import { statusCache } from './statusCache.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -64,14 +65,15 @@ export function codexHome() {
  * The environment for Codex: the app's Codex home, and never an OpenAI API key, with which Codex would bill per use
  * instead of using the ChatGPT subscription.
  */
-export function codexEnv() {
+export function codexEnv(home) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL|CODEX_HOME)$/i.test(k)) continue;
     env[k] = v;
   }
-  fs.mkdirSync(codexHome(), { recursive: true });
-  return { ...env, CODEX_HOME: codexHome(), NO_COLOR: '1' };
+  const dir = home ?? codexHome();
+  fs.mkdirSync(dir, { recursive: true, ...(home ? { mode: 0o700 } : {}) });
+  return { ...env, CODEX_HOME: dir, NO_COLOR: '1' };
 }
 
 const TARGETS = {
@@ -220,9 +222,6 @@ export function explainCodexError(message, model = null) {
   if (/\b401\b|unauthori[sz]ed|not logged in|please (log|sign) ?in|login again|sign in again|refresh token|token (has )?(expired|is invalid|was revoked)/i.test(msg)) {
     return { code: 'auth', fatal: true, text: `${MESSAGES.notLoggedIn} Then start the run again.` };
   }
-  if (/usage limit|rate.?limit|\b429\b|too many requests|quota|purchase more credits/i.test(msg)) {
-    return { code: 'usage_limit', fatal: false, text: `Your ChatGPT plan's Codex usage limit is reached for now (${redact(msg).slice(0, 300)}). The next run will try again later.` };
-  }
   if (model && /model\b.{0,80}\b(not (supported|available|found)|does not exist|unsupported|not have access)|unknown model|invalid model/i.test(msg)) {
     return { code: 'model', fatal: true, text: `Your ChatGPT plan cannot use the model "${model}". Choose another model in the project's Setup tab.` };
   }
@@ -238,8 +237,8 @@ const modelFrom = (m) => ({
 });
 
 /** Asks "codex app-server" who is signed in and which models there are. */
-async function probe(cmd) {
-  const child = spawn(cmd.command, [...cmd.args, ...codexBaseArgs(), 'app-server'], { env: codexEnv(), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+async function probe(cmd, env) {
+  const child = spawn(cmd.command, [...cmd.args, ...codexBaseArgs(), 'app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   const rpc = new JsonRpcConnection(child, { name: 'Codex CLI' });
   try {
     await rpc.request('initialize', { clientInfo: { name: 'claude-agent-runner', title: 'Claude Agent Runner', version: appVersion() } }, 45_000);
@@ -260,75 +259,37 @@ async function probe(cmd) {
 }
 
 /** "codex login status", for Codex versions without the app server: true, false, or null when it cannot tell. */
-async function loginStatus(cmd) {
+async function loginStatus(cmd, env) {
   try {
-    const { stdout, stderr } = await execFileAsync(cmd.command, [...cmd.args, ...codexBaseArgs(), 'login', 'status'], { timeout: 20_000, windowsHide: true, env: codexEnv() });
+    const { stdout, stderr } = await execFileAsync(cmd.command, [...cmd.args, ...codexBaseArgs(), 'login', 'status'], { timeout: 20_000, windowsHide: true, env });
     return /chatgpt/i.test(`${stdout}${stderr}`);
   } catch (err) {
     return /not logged in/i.test(`${err.stdout ?? ''}${err.stderr ?? ''}`) ? false : null;
   }
 }
 
-let cache = null;
-let inflight = null;
+export const { status: codexStatus, invalidate: invalidateCodexStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache(check);
 
-export function invalidateCodexStatus() {
-  cache = null;
-}
-
-/** The last known Codex status, without checking again (null when not known yet). */
-export function peekCodexStatus() {
-  return cache?.value ?? null;
-}
-
-/** How old the last known Codex status is, in milliseconds (Infinity when there is none). */
-export function codexStatusAge() {
-  return cache ? Date.now() - cache.at : Infinity;
-}
-
-/**
- * Returns { installed, path, version, loggedIn, plan, models, preferredModel, message }. The last known answer comes at
- * once, so no page waits for Codex to start; one older than 10 minutes is checked again in the background. `refresh`
- * waits for a new check ("Check again").
- */
-export async function codexStatus({ refresh = false } = {}) {
-  if (!refresh && cache) {
-    if (Date.now() - cache.at >= 10 * 60_000) check().catch(() => {});
-    return cache.value;
+async function check(home) {
+  const cmd = codexCommand();
+  if (!cmd) return { installed: false, loggedIn: false, models: [], preferredModel: null, message: MESSAGES.notInstalled };
+  const env = codexEnv(home);
+  let version = null;
+  try {
+    const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true, env });
+    version = stdout.trim().split('\n')[0].replace(/^codex(-cli)?\s+/i, '') || null;
+  } catch {
+    /* still try the handshake */
   }
-  return check();
-}
-
-/** Checks Codex, one check at a time, and keeps the answer. */
-function check() {
-  inflight ??= (async () => {
-    const cmd = codexCommand();
-    if (!cmd) return { installed: false, loggedIn: false, models: [], preferredModel: null, message: MESSAGES.notInstalled };
-    let version = null;
-    try {
-      const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true, env: codexEnv() });
-      version = stdout.trim().split('\n')[0].replace(/^codex(-cli)?\s+/i, '') || null;
-    } catch {
-      /* still try the handshake */
-    }
-    const base = { installed: true, path: [cmd.command, ...cmd.args].join(' '), version };
-    try {
-      const { account, models } = await probe(cmd);
-      const preferredModel = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
-      if (account?.type === 'chatgpt') return { ...base, loggedIn: true, plan: account.planType ?? null, models, preferredModel, message: 'Ready.' };
-      return { ...base, loggedIn: false, models, preferredModel, message: account?.type === 'apiKey' ? MESSAGES.apiKey : MESSAGES.notLoggedIn };
-    } catch (err) {
-      const signedIn = await loginStatus(cmd);
-      if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : MESSAGES.notLoggedIn };
-      return { ...base, loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
-    }
-  })()
-    .then((value) => {
-      cache = { at: Date.now(), value };
-      return value;
-    })
-    .finally(() => {
-      inflight = null;
-    });
-  return inflight;
+  const base = { installed: true, path: [cmd.command, ...cmd.args].join(' '), version };
+  try {
+    const { account, models } = await probe(cmd, env);
+    const preferredModel = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
+    if (account?.type === 'chatgpt') return { ...base, loggedIn: true, plan: account.planType ?? null, models, preferredModel, message: 'Ready.' };
+    return { ...base, loggedIn: false, models, preferredModel, message: account?.type === 'apiKey' ? MESSAGES.apiKey : MESSAGES.notLoggedIn };
+  } catch (err) {
+    const signedIn = await loginStatus(cmd, env);
+    if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : MESSAGES.notLoggedIn };
+    return { ...base, loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
+  }
 }

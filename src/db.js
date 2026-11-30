@@ -55,6 +55,17 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS agent_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent TEXT NOT NULL CHECK (agent IN ('codex', 'kimi')),
+  label TEXT NOT NULL COLLATE NOCASE,
+  is_main INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL,
+  rest_until INTEGER,
+  reset_known INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (agent, label)
+);
+
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -204,6 +215,14 @@ addColumnIfMissing('projects', 'effort', 'TEXT');
 addColumnIfMissing('runs', 'agent', 'TEXT');
 addColumnIfMissing('runs', 'model', 'TEXT');
 addColumnIfMissing('runs', 'effort', 'TEXT');
+addColumnIfMissing('runs', 'account_label', 'TEXT');
+addColumnIfMissing('projects', 'session_account_id', 'INTEGER');
+db.exec(`
+  INSERT INTO agent_accounts (agent, label, is_main, position)
+    SELECT 'codex', 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = 'codex' AND is_main = 1);
+  INSERT INTO agent_accounts (agent, label, is_main, position)
+    SELECT 'kimi', 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = 'kimi' AND is_main = 1);
+`);
 // Who started work stays with it, even if a token is renamed or removed. Null means the row predates this record.
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('runs', column, 'TEXT');
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('chat_queue', column, 'TEXT');

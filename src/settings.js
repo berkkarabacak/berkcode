@@ -16,6 +16,7 @@ export const DEFAULTS = {
   port: 4280,
   start_with_windows: false,
   catch_up_missed: true,
+  switch_accounts_on_limit: false,
   backup_size_limit_mb: 500,
   budget_paused_month: '',
   heartbeat: '',
@@ -44,7 +45,7 @@ const NUMERIC = {
   port: [1024, 65535],
   backup_size_limit_mb: [10, 100000],
 };
-const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'tray_icon', 'autostart_prompted']);
+const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted']);
 const PRIVATE = new Set(['api_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
 
 const getStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
