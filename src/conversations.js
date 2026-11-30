@@ -51,10 +51,18 @@ export function listConversations(projectId, activeConversationId = null) {
     runs: c.runs,
     started_at: c.started_at,
     last_active: c.last_active,
+    last_run: c.last_run,
     last_status: statusOf.get(c.last_run)?.status ?? null,
     running: c.id === activeConversationId,
     has_messages: c.messages > 0,
   }));
+}
+
+/** A project's most recently active conversations, newest first, whatever their order in the sidebar. */
+export function recentConversations(projectId, limit) {
+  return listConversations(projectId)
+    .sort((a, b) => b.last_run - a.last_run)
+    .slice(0, limit);
 }
 
 /**

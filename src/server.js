@@ -618,6 +618,9 @@ app.post('/api/projects/:id/queue/:qid/send', wrap(async (req) => {
   if (!releaseQueued(p.id, req.params.qid)) throw httpError(404, 'This message is no longer held: it was sent or removed.');
 }));
 
+/** Which page saved an order: it shows the change already, the others redraw their sidebar. */
+const savedBy = (body) => (typeof body?.page === 'string' ? body.page.slice(0, 64) : '');
+
 /** The order of a list the owner dragged in the sidebar: its numbers from the top. */
 function orderIds(body) {
   const ids = body?.ids;
@@ -630,14 +633,14 @@ function orderIds(body) {
 /** Dragging in the sidebar: the projects in their new order. Other open pages redraw their sidebar. */
 app.put('/api/order/projects', wrap((req) => {
   setProjectOrder(orderIds(req.body));
-  emit('sidebar-changed', {});
+  emit('sidebar-changed', { by: savedBy(req.body) });
 }));
 
 /** Dragging in the sidebar: a project's chats in their new order. */
 app.put('/api/order/projects/:id/conversations', wrap((req) => {
   const p = requireProject(req.params.id);
   setConversationOrder(p.id, orderIds(req.body));
-  emit('sidebar-changed', {});
+  emit('sidebar-changed', { by: savedBy(req.body) });
 }));
 
 app.get('/api/projects/:id/conversations', wrap((req) => {

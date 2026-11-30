@@ -45,6 +45,7 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
       }
       if (moved < START_PX) return;
       begin();
+      if (!s) return;
     }
     follow();
   });
@@ -99,6 +100,12 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
   }
 
   function begin() {
+    // The list was drawn anew since the press (new data came): what was pressed is no longer on the page, so this press
+    // is over; the next one picks up the new items.
+    if (!s.item.isConnected) {
+      release();
+      return;
+    }
     const from = s.items.indexOf(s.item);
     const rects = s.items.map((el) => el.getBoundingClientRect());
     const style = getComputedStyle(s.item);

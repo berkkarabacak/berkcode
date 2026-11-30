@@ -20,7 +20,7 @@ import { listProjects, getProject, monthCost, budgetPaused, isSubscription, KIMI
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue, queueDelivery, MAX_MESSAGE_LENGTH,
 } from './runner.js';
-import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
+import { listConversations, recentConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parsePlan } from './memory.js';
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
@@ -493,7 +493,7 @@ function buildServer(helpers) {
         plan: parsePlan(getEntry(p.id, '/memories/plan.md')?.content).map((x) => `[${x.status}] ${x.text}`),
         queue: s.queued.map(queueItem),
         current_conversation_id: p.conversation_id ?? undefined,
-        conversations: listConversations(p.id).slice(0, 8).map((c) => ({ id: c.id, title: c.title, sessions: c.runs, last_active: c.last_active })),
+        conversations: recentConversations(p.id, 8).map((c) => ({ id: c.id, title: c.title, sessions: c.runs, last_active: c.last_active })),
       });
     },
     readOnly

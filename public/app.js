@@ -175,6 +175,8 @@ const sidebar = {
   saving: 0,
 };
 const SIDEBAR_CHATS = 6;
+/** This page, so that it can tell its own changes from other pages' (the sidebar's order). */
+const PAGE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 /** Loads the projects and the conversations of the expanded ones, then redraws the sidebar. */
 async function refreshSidebar() {
@@ -256,7 +258,7 @@ async function saveOrder(url, ids) {
   sidebar.moves++;
   sidebar.saving++;
   try {
-    await api('PUT', url, { ids });
+    await api('PUT', url, { ids, page: PAGE_ID });
   } catch (err) {
     toast(`The new order could not be saved: ${err.message}`, 'error');
     refreshSidebarSoon();
@@ -276,9 +278,12 @@ function renderSidebar() {
   sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map((c) => c.id)]));
   const r = state.route ?? {};
   const box = $('#side-projects');
+  const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
   box.innerHTML = state.projects.length
     ? state.projects.map((p) => projectGroupHtml(p, r)).join('')
     : '<div class="side-empty">No projects yet.</div>';
+  // Keyboard focus stays on the same project or chat when the sidebar is drawn anew (new data, or a move).
+  if (focused) $(focused, box)?.focus({ preventScroll: true });
   $$('[data-toggle-project]', box).forEach((b) =>
     b.addEventListener('click', () => {
       const id = Number(b.dataset.toggleProject);
@@ -298,6 +303,18 @@ function renderSidebar() {
     })
   );
   $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name));
+}
+
+/** Where a focused element of the sidebar is found again after the sidebar is drawn anew. */
+function focusTarget(el) {
+  const project = el.closest('.side-project')?.dataset.project;
+  if (el.dataset.chat) return `.side-chat[data-chat="${el.dataset.chat}"]`;
+  if (el.dataset.toggleProject) return `[data-toggle-project="${el.dataset.toggleProject}"]`;
+  if (el.dataset.more) return `[data-more="${el.dataset.more}"]`;
+  if (!project) return null;
+  if (el.classList.contains('side-project-name')) return `.side-project[data-project="${project}"] .side-project-name`;
+  if (el.classList.contains('new')) return `.side-project[data-project="${project}"] .side-chat.new`;
+  return null;
 }
 
 function projectGroupHtml(p, r) {
@@ -2054,7 +2071,8 @@ function onServerEvent(ev) {
     if (ev.type === 'chat-queued') chatOnQueue(ev.data);
     refreshCurrent();
   } else if (ev.type === 'sidebar-changed') {
-    refreshSidebarSoon();
+    // Another page changed the order; this page already shows its own changes.
+    if (ev.data?.by !== PAGE_ID) refreshSidebarSoon();
   } else if (ev.type === 'memory-changed' && state.route?.tab === 'memory' && !state.editing) {
     loadMemory().then(renderMemorySection);
   }

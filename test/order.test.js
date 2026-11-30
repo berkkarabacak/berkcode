@@ -16,7 +16,7 @@ process.env.RUNNER_PROJECTS_DIR = path.join(tmp, 'projects');
 
 const { db, now } = await import('../src/db.js');
 const { createProject, listProjects, setProjectOrder, deleteProject } = await import('../src/projects.js');
-const { listConversations, setConversationOrder } = await import('../src/conversations.js');
+const { listConversations, recentConversations, setConversationOrder } = await import('../src/conversations.js');
 
 let child = null;
 after(() => {
@@ -78,6 +78,8 @@ test("a project's chats are newest first until the owner drags them; then in tha
   assert.deepEqual(chats(p.id), [two, four, one, three]);
   assert.deepEqual(chats(other.id), [elsewhere]);
   assert.equal(listConversations(p.id).find((c) => c.id === two).runs, 2, 'the chats themselves are unchanged');
+  // Claude Code's get_project still lists the chats worked in last, whatever the sidebar's order.
+  assert.deepEqual(recentConversations(p.id, 3).map((c) => c.id), [four, two, three]);
   // Deleting the project deletes its order too.
   deleteProject(p.id);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM conversation_meta WHERE project_id = ?').get(p.id).n, 0);
