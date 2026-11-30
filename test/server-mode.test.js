@@ -125,6 +125,7 @@ test('the web version lets nobody in without the password', async () => {
   const projects = await call(web, 'GET', '/api/projects');
   assert.equal(projects.status, 401);
   assert.equal(projects.json.sign_in, true);
+  assert.equal((await call(web, 'GET', '/api/search?q=test')).status, 401);
   assert.equal((await call(web, 'GET', '/api/events')).status, 401);
   assert.equal((await call(web, 'GET', '/preview/1/')).status, 302);
 

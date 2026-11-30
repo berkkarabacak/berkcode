@@ -15,6 +15,7 @@ import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
+import { searchAll } from './search.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
@@ -413,6 +414,8 @@ app.post('/api/schedule/preview', wrap((req) => {
 }));
 
 // ---------- Projects ----------
+
+app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 

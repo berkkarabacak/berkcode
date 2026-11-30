@@ -40,7 +40,7 @@ export function closeChat() {
 }
 
 /** Shows a conversation (a number) or a new, empty one ('new') in `el`. */
-export async function renderChat(el, project, conversationId, { focusRun = null, stale = () => false, restore = null } = {}) {
+export async function renderChat(el, project, conversationId, { focusRun = null, focusLog = null, stale = () => false, restore = null } = {}) {
   closeChat();
   const isNew = conversationId === 'new';
   const data = isNew ? null : await api('GET', `/api/projects/${project.id}/conversations/${conversationId}`);
@@ -98,11 +98,24 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
       input.focus();
     })
   );
-  const target = focusRun && view.turns.get(Number(focusRun));
+  const shown = view;
+  const focusTarget = () => {
+    const turn = shown.turns.get(Number(focusRun));
+    if (!turn) return null;
+    return focusLog ? $(`[data-log="${Number(focusLog)}"]`, turn.el) : turn.el;
+  };
+  let target = focusRun ? focusTarget() : null;
+  while (focusRun && !target && $('#load-earlier', el)) {
+    const first = Math.min(...shown.turns.keys());
+    const loaded = await loadEarlier(first);
+    if (!loaded || view !== shown || stale()) return;
+    target = focusTarget();
+  }
+  if (view !== shown || stale()) return;
   if (target) {
-    target.el.scrollIntoView({ block: 'start' });
-    target.el.classList.add('highlight');
-    setTimeout(() => target.el.classList.remove('highlight'), 2500);
+    target.scrollIntoView({ block: focusLog ? 'center' : 'start' });
+    target.classList.add('highlight');
+    setTimeout(() => target.classList.remove('highlight'), 2500);
     view.stick = isNearBottom();
   } else {
     scrollToBottom(true);
@@ -202,9 +215,9 @@ function entryHtml(turn, e) {
   const agent = turn.run.agent ?? view.project.agent;
   switch (e.type) {
     case 'user':
-      return `<div class="msg user"><div class="bubble" title="${esc(fmtTime(e.ts))}">${esc(e.content)}</div></div>`;
+      return `<div class="msg user" data-log="${e.seq}"><div class="bubble" title="${esc(fmtTime(e.ts))}">${esc(e.content)}</div></div>`;
     case 'assistant':
-      return `<div class="msg agent">${agentAvatar(agent)}<div class="prose markdown">${md(relativize(e.content, view.project.folder))}</div></div>`;
+      return `<div class="msg agent" data-log="${e.seq}">${agentAvatar(agent)}<div class="prose markdown">${md(relativize(e.content, view.project.folder))}</div></div>`;
     case 'prompt':
       return turn.run.user_message ? '' : `<details class="instructions"><summary>Instructions the app gave ${agentLabel(agent)}</summary><pre>${esc(e.content)}</pre></details>`;
     case 'warning':
@@ -325,10 +338,10 @@ async function restoreBefore(run) {
 }
 
 async function loadEarlier(firstRunId) {
-  if (!view || !firstRunId) return;
+  if (!view || !firstRunId) return null;
   const shown = view;
   const data = await attempt(() => api('GET', `/api/projects/${view.projectId}/conversations/${view.conversationId}?before=${firstRunId}`));
-  if (!data || view !== shown) return;
+  if (!data || view !== shown) return null;
   const height = view.scroll.scrollHeight;
   for (const run of [...data.runs].reverse()) addTurn(run, { prepend: true });
   view.scroll.scrollTop += view.scroll.scrollHeight - height;
@@ -338,6 +351,7 @@ async function loadEarlier(firstRunId) {
     box.innerHTML = `<button class="linklike" id="load-earlier">Show ${data.earlier} earlier session${data.earlier === 1 ? '' : 's'}</button>`;
     $('#load-earlier', box).addEventListener('click', () => loadEarlier(data.runs[0]?.id));
   }
+  return data;
 }
 
 // ---------- Working indicator, waiting messages, message box ----------
