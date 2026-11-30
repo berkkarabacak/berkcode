@@ -28,7 +28,9 @@ import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, recoverInterruptedRuns, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, holdQueueAfterRestart, MAX_MESSAGE_LENGTH,
 } from './runner.js';
-import { listConversations, setConversationOrder, conversationRuns, conversationTitle } from './conversations.js';
+import {
+  listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
+} from './conversations.js';
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
 import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
 import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
@@ -115,6 +117,12 @@ function requireProject(id) {
   const project = getProject(id);
   if (!project) throw httpError(404, 'Project not found');
   return project;
+}
+
+function requireConversation(projectId, conversationId) {
+  const conversation = getConversation(projectId, conversationId);
+  if (!conversation) throw httpError(404, 'This conversation was not found.');
+  return conversation;
 }
 
 function parseJson(text, fallback) {
@@ -692,17 +700,55 @@ app.get('/api/projects/:id/conversations', wrap((req) => {
   return listConversations(p.id, activeConversationId(p.id));
 }));
 
+/** A title of the owner's own (empty: automatic again), and whether the chat is pinned. */
+app.put('/api/projects/:id/conversations/:cid', wrap((req) => {
+  const p = requireProject(req.params.id);
+  requireConversation(p.id, req.params.cid);
+  const conversation = updateConversation(p.id, req.params.cid, req.body ?? {});
+  emit('sidebar-changed', { by: savedBy(req.body) });
+  return conversation;
+}));
+
+/** Hides a chat and its place in the sidebar. Its runs, logs, files and all other project data stay. */
+app.delete('/api/projects/:id/conversations/:cid', wrap((req) => {
+  const p = requireProject(req.params.id);
+  const conversation = requireConversation(p.id, req.params.cid);
+  if (activeConversationId(p.id) === conversation.id) throw httpError(409, 'This chat is running now. Wait until it has finished (or stop it), then delete it.');
+  const current = p.conversation_id === conversation.id;
+  if (current && queuedMessages(p.id).length) {
+    throw httpError(409, "This is the project's current chat and messages are waiting in its queue. Remove or send them first.");
+  }
+  const deleted = setConversationDeleted(p.id, conversation.id, true);
+  // Never continue the deleted chat's agent session: the next message or scheduled run starts a new chat.
+  if (current) {
+    setProjectFields(p.id, { conversation_id: null, fresh_pending: 1 });
+    emit('projects-changed', {});
+  }
+  emit('sidebar-changed', { by: savedBy(req.body) });
+  return deleted;
+}));
+
+app.post('/api/projects/:id/conversations/:cid/restore', wrap((req) => {
+  const p = requireProject(req.params.id);
+  requireConversation(p.id, req.params.cid);
+  const conversation = setConversationDeleted(p.id, req.params.cid, false);
+  emit('sidebar-changed', { by: savedBy(req.body) });
+  return conversation;
+}));
+
 app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
   const p = requireProject(req.params.id);
-  const cid = Number(req.params.cid);
+  const conversation = requireConversation(p.id, req.params.cid);
+  const cid = conversation.id;
   const { runs, earlier } = conversationRuns(p.id, cid, { before: Number(req.query.before) || null });
-  if (!runs.length && !req.query.before) throw httpError(404, 'This conversation was not found.');
   const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
   return {
     id: cid,
-    title: conversationTitle(cid),
+    title: conversation.title,
     earlier,
     current: p.conversation_id === cid,
+    pinned: conversation.pinned,
+    deleted: conversation.deleted,
     runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id) })),
   };
 }));
