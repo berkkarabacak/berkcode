@@ -14,7 +14,7 @@ import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js'
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { listProjects, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
+import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -27,7 +27,7 @@ import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, recoverInterruptedRuns, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, holdQueueAfterRestart, MAX_MESSAGE_LENGTH,
 } from './runner.js';
-import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
+import { listConversations, setConversationOrder, conversationRuns, conversationTitle } from './conversations.js';
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
 import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
 import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
@@ -616,6 +616,28 @@ app.post('/api/projects/:id/queue/:qid/send', wrap(async (req) => {
   const p = requireProject(req.params.id);
   if (!activeRunId(p.id)) await ensureAgentReady(p);
   if (!releaseQueued(p.id, req.params.qid)) throw httpError(404, 'This message is no longer held: it was sent or removed.');
+}));
+
+/** The order of a list the owner dragged in the sidebar: its numbers from the top. */
+function orderIds(body) {
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || ids.length > 100_000 || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) {
+    throw httpError(400, 'Send the order as a list of numbers from the top, for example { "ids": [3, 1, 2] }.');
+  }
+  return ids;
+}
+
+/** Dragging in the sidebar: the projects in their new order. Other open pages redraw their sidebar. */
+app.put('/api/order/projects', wrap((req) => {
+  setProjectOrder(orderIds(req.body));
+  emit('sidebar-changed', {});
+}));
+
+/** Dragging in the sidebar: a project's chats in their new order. */
+app.put('/api/order/projects/:id/conversations', wrap((req) => {
+  const p = requireProject(req.params.id);
+  setConversationOrder(p.id, orderIds(req.body));
+  emit('sidebar-changed', {});
 }));
 
 app.get('/api/projects/:id/conversations', wrap((req) => {

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { db, now } from './db.js';
+import { db, now, transaction } from './db.js';
 import { getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 
@@ -81,8 +81,23 @@ export function getProject(id) {
   return hydrate(db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(id)));
 }
 
+/** In the owner's order (dragged in the sidebar); projects never placed come first, by name. */
 export function listProjects() {
-  return db.prepare('SELECT * FROM projects ORDER BY name COLLATE NOCASE').all().map(hydrate);
+  return db.prepare('SELECT * FROM projects ORDER BY position IS NOT NULL, position, name COLLATE NOCASE').all().map(hydrate);
+}
+
+/**
+ * The owner dragged the projects into this order: `ids` from the top. Numbers of projects that are not here (deleted
+ * meanwhile) are left out; projects missing from `ids` (made meanwhile) come first again, as new ones do.
+ */
+export function setProjectOrder(ids) {
+  const known = new Set(db.prepare('SELECT id FROM projects').all().map((r) => r.id));
+  const order = [...new Set(ids.map(Number))].filter((id) => known.has(id));
+  const place = db.prepare('UPDATE projects SET position = ? WHERE id = ?');
+  transaction(() => {
+    db.prepare('UPDATE projects SET position = NULL').run();
+    order.forEach((id, i) => place.run(i, id));
+  });
 }
 
 function serialize(key, value) {
