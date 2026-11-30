@@ -74,6 +74,9 @@ CREATE TABLE IF NOT EXISTS projects (
   max_minutes INTEGER,
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   paused_reason TEXT,
+  created_by_kind TEXT,
+  created_by TEXT,
+  created_by_id TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -81,6 +84,9 @@ CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   trigger TEXT NOT NULL,
+  started_by_kind TEXT,
+  started_by TEXT,
+  started_by_id TEXT,
   started_at TEXT NOT NULL,
   ended_at TEXT,
   status TEXT NOT NULL,
@@ -96,6 +102,7 @@ CREATE TABLE IF NOT EXISTS runs (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project_id, id);
+CREATE INDEX IF NOT EXISTS runs_started_at ON runs(started_at);
 
 CREATE TABLE IF NOT EXISTS run_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,7 +122,10 @@ CREATE TABLE IF NOT EXISTS chat_queue (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL,
   new_conversation INTEGER NOT NULL DEFAULT 0,
-  held_reason TEXT
+  held_reason TEXT,
+  started_by_kind TEXT,
+  started_by TEXT,
+  started_by_id TEXT
 );
 CREATE INDEX IF NOT EXISTS chat_queue_project ON chat_queue(project_id, id);
 
@@ -194,6 +204,11 @@ addColumnIfMissing('projects', 'effort', 'TEXT');
 addColumnIfMissing('runs', 'agent', 'TEXT');
 addColumnIfMissing('runs', 'model', 'TEXT');
 addColumnIfMissing('runs', 'effort', 'TEXT');
+// Who started work stays with it, even if a token is renamed or removed. Null means the row predates this record.
+for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('runs', column, 'TEXT');
+for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('chat_queue', column, 'TEXT');
+for (const column of ['created_by_kind', 'created_by', 'created_by_id']) addColumnIfMissing('projects', column, 'TEXT');
+db.exec('CREATE INDEX IF NOT EXISTS runs_started_by ON runs(started_by_kind, started_by_id, started_at)');
 // The full folder path the current agent session worked in. When the project folder moves (or the app folder
 // is copied to another place or computer), the next run starts a fresh session instead of continuing one
 // whose context still points at the old location.

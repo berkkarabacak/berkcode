@@ -73,6 +73,8 @@ test('a message starts the agent with the memory snapshot, in a conversation of 
   const r = await chat('Please build the home page');
   assert.equal(r.status, 'success', r.error);
   assert.equal(r.trigger, 'chat');
+  assert.equal(r.started_by_kind, 'computer');
+  assert.equal(r.started_by, 'This computer');
   assert.equal(r.user_message, 'Please build the home page');
   assert.equal(r.conversation_id, r.id);
   assert.deepEqual({ ...r.logs[0] }, { type: 'user', content: 'Please build the home page' });
@@ -138,13 +140,15 @@ test('messages sent while the agent works wait in the queue and are handed over 
 test('Stop holds the waiting messages: they are kept, but only sent when the owner says so', async () => {
   const { runId } = startRun(project.id, 'chat', { message: '[fake:slow] Take your time' });
   await sleep(600);
-  const item = queueMessage(project.id, 'Send this later');
+  const item = queueMessage(project.id, 'Send this later', { attribution: { kind: 'mcp', name: "Ayse's token", id: '42' } });
   stopRun(project.id);
   await waitIdle();
   assert.equal(run(runId).status, 'stopped');
   const held = queuedMessages(project.id);
   assert.equal(held.length, 1);
   assert.equal(held[0].id, item.id);
+  assert.equal(held[0].started_by, "Ayse's token");
+  assert.equal(held[0].started_by_id, '42');
   assert.match(held[0].held_reason, /pressed Stop/);
   await sleep(800);
   assert.equal(activeRunId(project.id), null, 'nothing was started by itself');
@@ -164,6 +168,9 @@ test('Stop holds the waiting messages: they are kept, but only sent when the own
   const r = run(started);
   assert.equal(r.status, 'success', r.error);
   assert.equal(r.user_message, 'Send this later');
+  assert.equal(r.started_by_kind, 'mcp');
+  assert.equal(r.started_by, "Ayse's token");
+  assert.equal(r.started_by_id, '42', 'the run keeps the original queued sender, not whoever pressed Send');
   assert.equal(r.conversation_id, conversation);
   assert.equal(queuedMessages(project.id).length, 0);
   assert.equal(releaseQueued(project.id, item.id), false, 'it is no longer in the queue');
@@ -182,6 +189,8 @@ test('"New chat" starts a fresh session in a new conversation; scheduled runs co
   await waitIdle();
   const scheduled = run(runId);
   assert.equal(scheduled.conversation_id, r.id);
+  assert.equal(scheduled.started_by_kind, 'schedule');
+  assert.equal(scheduled.started_by, 'Schedule');
   assert.equal(scheduled.user_message, null);
   assert.match(scheduled.logs.find((l) => l.type === 'prompt').content, /running unattended/);
 
