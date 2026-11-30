@@ -7,7 +7,7 @@ let open = null; // { el, anchor, close }
 /**
  * Opens a menu under `anchor`. `items`: { label, icon?, danger?, run() }, or { heading } for a line of text above the
  * items it names. Opening it again while it is open closes it. `onClose` is called once it is closed (before the
- * chosen item runs).
+ * chosen item runs; closed by a press elsewhere, once that press is over).
  */
 export function openMenu(anchor, items, { onClose = () => {} } = {}) {
   const again = open?.anchor === anchor;
@@ -28,19 +28,33 @@ export function openMenu(anchor, items, { onClose = () => {} } = {}) {
   place(el, anchor);
   const buttons = [...el.querySelectorAll('.menu-item')];
 
-  const close = (focusAnchor = true) => {
+  /** `afterPointer`: closed by a press elsewhere, `onClose` waits until that press is over (see outside). */
+  const close = (focusAnchor = true, afterPointer = false) => {
     if (open?.el !== el) return;
     open = null;
     el.remove();
+    // Focused first: a button shown only while its menu is open (or while it has focus) could not take focus after.
+    if (focusAnchor && anchor.isConnected) anchor.focus({ preventScroll: true });
     anchor.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside, true);
     window.removeEventListener('resize', onResize);
     document.removeEventListener('scroll', onScroll, true);
-    if (focusAnchor && anchor.isConnected) anchor.focus({ preventScroll: true });
-    onClose();
+    if (!afterPointer) {
+      onClose();
+      return;
+    }
+    const later = () => {
+      window.removeEventListener('pointerup', later, true);
+      window.removeEventListener('pointercancel', later, true);
+      setTimeout(onClose, 0);
+    };
+    window.addEventListener('pointerup', later, true);
+    window.addEventListener('pointercancel', later, true);
   };
+  // A press elsewhere closes the menu. What closing it does (the sidebar drawn anew with data that came meanwhile)
+  // waits until the press is over: else what was pressed would be replaced before its click (or drag) reaches it.
   const outside = (e) => {
-    if (!el.contains(e.target) && !anchor.contains(e.target)) close(false);
+    if (!el.contains(e.target) && !anchor.contains(e.target)) close(false, true);
   };
   const onResize = () => close(false);
   // What it was opened from scrolled (the sidebar, say): it would no longer be at its button. Other parts of the page
@@ -66,7 +80,8 @@ export function openMenu(anchor, items, { onClose = () => {} } = {}) {
       e.stopPropagation();
       close();
     } else if (e.key === 'Tab') {
-      close(false);
+      // Back on its button first: Tab then goes on from there, not from the top of the page.
+      close();
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const step = e.key === 'ArrowDown' ? 1 : -1;

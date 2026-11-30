@@ -89,10 +89,13 @@ export function setFolderOrder(ids) {
   });
 }
 
-/** Restoring a backup: the folder with this name (as a name is compared: in any case), made if there is none. */
+/**
+ * Restoring a backup: the folder with this name (as a name is compared: in any case), made if there is none.
+ * `created` says whether it was made now.
+ */
 export function folderNamed(name) {
   const clean = cleanFolderName(name);
   if (!clean) return null;
   const same = db.prepare('SELECT * FROM sidebar_folders').all().find((f) => nameKey(f.name) === nameKey(clean));
-  return same ?? createFolder(clean);
+  return same ? { ...same, created: false } : { ...createFolder(clean), created: true };
 }

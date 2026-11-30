@@ -139,6 +139,11 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     document.body.classList.add('sorting');
     if (s.touch) navigator.vibrate?.(8);
     s.start?.();
+    // Free to leave its list, it still stays within the sidebar's content: moved past its end, it would make the
+    // content longer, and the list would scroll on into empty space.
+    const contentTop = box.getBoundingClientRect().top + box.clientTop - s.scroll;
+    s.minDy = contentTop - rects[from].top;
+    s.maxDy = contentTop + box.scrollHeight - rects[from].bottom;
     s.frame = requestAnimationFrame(autoScroll);
   }
 
@@ -148,7 +153,8 @@ export function makeSortable(box, listFor, { onIdle = () => {} } = {}) {
     const own = rects[from];
     // How far it moved, counting how far the list scrolled meanwhile. Within its list only, unless it may go elsewhere.
     const moved = s.lastY - s.y + box.scrollTop - s.scroll;
-    const dy = s.dropAt ? moved : Math.max(rects[0].top - own.top, Math.min(rects[rects.length - 1].bottom - own.bottom, moved));
+    const [min, max] = s.dropAt ? [s.minDy, s.maxDy] : [rects[0].top - own.top, rects[rects.length - 1].bottom - own.bottom];
+    const dy = Math.max(min, Math.min(max, moved));
     s.dy = dy;
     s.item.style.transform = `translateY(${dy}px)`;
     const target = s.dropAt?.(s.lastX, s.lastY) ?? null;

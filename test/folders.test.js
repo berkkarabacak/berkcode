@@ -16,7 +16,7 @@ process.env.RUNNER_PROJECTS_DIR = path.join(tmp, 'projects');
 
 const { db } = await import('../src/db.js');
 const { createProject, getProject, listProjects, setProjectOrder, deleteProject } = await import('../src/projects.js');
-const { listFolders, createFolder, renameFolder, deleteFolder, setFolderOrder, cleanFolderName, MAX_FOLDER_NAME } = await import('../src/sidebarFolders.js');
+const { listFolders, createFolder, renameFolder, deleteFolder, setFolderOrder, cleanFolderName, folderNamed, MAX_FOLDER_NAME } = await import('../src/sidebarFolders.js');
 
 let child = null;
 after(() => {
@@ -57,7 +57,12 @@ test('folders are made with a name of their own, renamed, and listed by name unt
   assert.deepEqual(folderNames(), ['Later', 'work', 'home'], 'a new folder comes first until it is placed');
   setFolderOrder([home.id, 9999, home.id, later.id]);
   assert.deepEqual(folderNames(), ['work', 'home', 'Later'], 'one missing from the order counts as new; unknown and repeated numbers are left out');
-  for (const f of [work, home, later]) deleteFolder(f.id);
+  // A restore finds a folder by its name in any case, or makes it (and says so).
+  assert.deepEqual([folderNamed('  LATER ').id, folderNamed('later').created], [later.id, false]);
+  const made = folderNamed('From a backup');
+  assert.equal(made.created, true);
+  assert.equal(folderNamed('   '), null);
+  for (const f of [work, home, later, made]) deleteFolder(f.id);
   assert.deepEqual(folderNames(), []);
   assert.equal(cleanFolderName(`${'a'.repeat(MAX_FOLDER_NAME - 1)}😀`).length, MAX_FOLDER_NAME - 1, 'never cut in the middle of a letter');
 });

@@ -336,11 +336,17 @@ function putProject(projectId, target, rect = null) {
   const p = state.projects.find((x) => x.id === projectId);
   if (!p) return;
   const lists = projectLists();
+  // Chosen in a menu that was open while another page deleted that folder.
+  if (target.folder && !lists.has(target.folder)) {
+    toast('That folder was deleted meanwhile.', 'error');
+    refreshSidebarSoon();
+    return;
+  }
   for (const list of lists.values()) {
     const i = list.indexOf(p);
     if (i >= 0) list.splice(i, 1);
   }
-  const folder = lists.has(target.folder) ? target.folder : 0;
+  const folder = target.folder || 0;
   const list = lists.get(folder);
   const next = list.findIndex((x) => x.id === target.project);
   const at = target.kind === 'before' && next >= 0 ? next : target.kind === 'after' && next >= 0 ? next + 1 : target.end ? list.length : 0;
@@ -382,16 +388,26 @@ function moveFolder(from, to, how) {
   saveOrder('/api/order/sidebar-folders', ids);
 }
 
-async function saveOrder(url, ids, extra = {}) {
+/**
+ * Saves a change the page shows already (an order, a folder): data that was loading meanwhile is older and is not
+ * shown (see refreshSidebar), and this page skips its own "sidebar-changed" event.
+ */
+async function sidebarSave(fn) {
   sidebar.moves++;
   sidebar.saving++;
   try {
-    await api('PUT', url, { ids, page: PAGE_ID, ...extra });
+    return await fn();
+  } finally {
+    sidebar.saving--;
+  }
+}
+
+async function saveOrder(url, ids, extra = {}) {
+  try {
+    await sidebarSave(() => api('PUT', url, { ids, page: PAGE_ID, ...extra }));
   } catch (err) {
     toast(`The new order could not be saved: ${err.message}`, 'error');
     refreshSidebarSoon();
-  } finally {
-    sidebar.saving--;
   }
 }
 
@@ -441,6 +457,12 @@ function askFolderName(title, value, okLabel, save) {
           ok.disabled = true;
           try {
             const result = await save(name);
+            // Closed meanwhile (Escape): it was saved all the same, and shows with the next refresh. Another dialog may
+            // be open by now, so this one is not closed again.
+            if (settled) {
+              refreshSidebarSoon();
+              return;
+            }
             close();
             finish(result);
           } catch (err) {
@@ -457,7 +479,7 @@ function askFolderName(title, value, okLabel, save) {
 
 /** A new folder (from the button by "Projects", or from a project's menu: `projectId` then goes into it). */
 async function newFolder(projectId = null) {
-  const folder = await askFolderName('New folder', '', 'Create folder', (name) => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID }));
+  const folder = await askFolderName('New folder', '', 'Create folder', (name) => sidebarSave(() => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID })));
   if (!folder) return;
   sidebar.collapsedFolders.delete(folder.id);
   await refreshSidebar().catch(() => {});
@@ -470,7 +492,7 @@ async function newFolder(projectId = null) {
 }
 
 async function renameSidebarFolder(f) {
-  const renamed = await askFolderName('Rename folder', f.name, 'Rename', (name) => api('PUT', `/api/sidebar-folders/${f.id}`, { name, page: PAGE_ID }));
+  const renamed = await askFolderName('Rename folder', f.name, 'Rename', (name) => sidebarSave(() => api('PUT', `/api/sidebar-folders/${f.id}`, { name, page: PAGE_ID })));
   if (!renamed) return;
   state.folders = state.folders.map((x) => (x.id === f.id ? { ...x, name: renamed.name } : x));
   renderSidebar();
@@ -486,7 +508,7 @@ async function deleteSidebarFolder(f) {
       : 'The folder is empty.',
     'Delete folder'
   );
-  if (!yes || !(await attempt(() => api('DELETE', `/api/sidebar-folders/${f.id}`, { page: PAGE_ID })))) return;
+  if (!yes || !(await attempt(() => sidebarSave(() => api('DELETE', `/api/sidebar-folders/${f.id}`, { page: PAGE_ID }))))) return;
   state.folders = state.folders.filter((x) => x.id !== f.id);
   for (const p of state.projects) if (p.sidebar_folder_id === f.id) p.sidebar_folder_id = null;
   sidebar.collapsedFolders.delete(f.id);
