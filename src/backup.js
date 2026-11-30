@@ -19,8 +19,9 @@ import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
-  budgetPaused, AGENTS, EFFORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
+  budgetPaused, setSidebarFolder, AGENTS, EFFORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
 } from './projects.js';
+import { listFolders, folderNamed, cleanFolderName, deleteFolder } from './sidebarFolders.js';
 import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
 import { previewSchedule } from './scheduler.js';
 import { STORED_EXTENSIONS } from './restorePoints.js';
@@ -194,10 +195,14 @@ export function backupInfo({ withFiles = false } = {}) {
   };
 }
 
-/** A project as a backup keeps it: how the owner set it up, not what happened in it. */
-function projectRecord(p) {
+/**
+ * A project as a backup keeps it: how the owner set it up, not what happened in it. `sidebar_folder`: the name of the
+ * sidebar folder it is in (folderNames: their names by number), or null.
+ */
+function projectRecord(p, folderNames) {
   const { id, name, agent, task_prompt, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder } = p;
-  return { id, name, agent, task_prompt, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder };
+  const sidebar_folder = folderNames.get(p.sidebar_folder_id) ?? null;
+  return { id, name, agent, task_prompt, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -244,7 +249,8 @@ export function makeBackup({ withFiles = false } = {}) {
   const addJson = (name, data) => zip.addBuffer(Buffer.from(`${JSON.stringify(data, null, 2)}\n`), name, { mtime });
   addJson('manifest.json', manifest);
   addJson('settings.json', settings);
-  addJson('projects.json', projects.map(projectRecord));
+  const folderNames = new Map(listFolders().map((f) => [f.id, f.name]));
+  addJson('projects.json', projects.map((p) => projectRecord(p, folderNames)));
   for (const p of projects) addJson(`memory/${p.id}.json`, memory.get(p.id));
   for (const [id, files] of listed) {
     for (const f of files.files) zip.addFile(f.full, `files/${id}/${f.rel}`, { mtime: f.mtime, compress: !STORED_EXTENSIONS.test(f.rel) });
@@ -523,6 +529,8 @@ function cleanRecord(raw) {
       budget_usd: isSubscription(agent) ? null : limitOrNull(raw.budget_usd),
       max_minutes: limitOrNull(raw.max_minutes),
       created_at: isDate(raw.created_at) ? raw.created_at : now(),
+      // The sidebar folder it was in (backups made before folders existed have none): one with that name here, or a new one.
+      sidebar_folder: typeof raw.sidebar_folder === 'string' && cleanFolderName(raw.sidebar_folder) ? cleanFolderName(raw.sidebar_folder) : null,
       schedule_was_on: Boolean(raw.enabled),
     },
   };
@@ -821,6 +829,7 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
     }
   }
   const restoredIds = new Set();
+  const madeFolders = new Set(); // sidebar folders this restore made
   try {
     for (const item of staged.values()) fs.mkdirSync(item.folder, { recursive: true });
     const stopped = staged.size ? await restoreFiles(file, staged, report.problems) : null;
@@ -878,6 +887,11 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
         restoredIds.add(project.id);
         updateProject(project.id, { turn_limit: data.turn_limit, budget_usd: data.budget_usd, max_minutes: data.max_minutes });
         setProjectFields(project.id, { created_at: data.created_at });
+        if (data.sidebar_folder) {
+          const sidebarFolder = folderNamed(data.sidebar_folder);
+          if (sidebarFolder.created) madeFolders.add(sidebarFolder.id);
+          setSidebarFolder(project.id, sidebarFolder.id);
+        }
         const memory = restoreMemory(project.id, entries);
         ensureStandardEntries(project.id);
         const line = {
@@ -912,6 +926,14 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
       }
     }
   } finally {
+    // A folder made for a project that could not be restored after all is not left behind empty.
+    for (const id of madeFolders) {
+      try {
+        if (!db.prepare('SELECT 1 FROM projects WHERE sidebar_folder_id = ? LIMIT 1').get(id)) deleteFolder(id);
+      } catch {
+        /* an empty folder in the sidebar: the owner can delete it */
+      }
+    }
     await fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 

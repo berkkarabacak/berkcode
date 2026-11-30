@@ -956,3 +956,39 @@ test('project numbers are never given out twice, also with numbers kept by a res
   assert.equal(getProject(later.id).name, 'Later');
   assert.equal(highest.id, MAX_PROJECT_NUMBER);
 });
+
+test('a backup keeps which sidebar folder each project is in; a restore puts it in the folder of that name here', async () => {
+  // Made: the folder's name goes with the project.
+  const work = await ok(source, 'POST', '/api/sidebar-folders', { json: { name: 'Work' } });
+  const ids = (await ok(source, 'GET', '/api/projects')).map((p) => p.id);
+  await ok(source, 'PUT', '/api/order/projects', { json: { ids, move: { project: 2, folder: work.id } } });
+  const entries = await unzip((await call(source, 'GET', '/api/backup?files=0')).buffer);
+  const listed = Object.fromEntries(JSON.parse(entries.get('projects.json')).map((p) => [p.name, p.sidebar_folder]));
+  assert.equal(listed.Notes, 'Work');
+  assert.ok(Object.entries(listed).every(([name, folder]) => name === 'Notes' || folder === null), JSON.stringify(listed));
+
+  // Restored: into the folder with that name (in any case), made when there is none; backups from before folders have none.
+  const { restoreBackup } = await import('../src/backup.js');
+  const { getProject } = await import('../src/projects.js');
+  const { createFolder, listFolders } = await import('../src/sidebarFolders.js');
+  const here = createFolder('Work');
+  const file = path.join(tmp, 'unit', 'folders.zip');
+  fs.writeFileSync(file, await craftedBackup([
+    { id: 801, name: 'Folder test A', agent: 'claude', sidebar_folder: '  work ' },
+    { id: 802, name: 'Folder test B', agent: 'kimi', sidebar_folder: 'Holiday' },
+    { id: 803, name: 'Folder test C', agent: 'claude', sidebar_folder: 42 },
+    { id: 804, name: 'Folder test D', agent: 'claude' },
+  ]));
+  const base = path.join(tmp, 'unit', 'folders');
+  const report = await restoreBackup(file, {
+    folderFor: async (name) => {
+      const folder = path.join(base, name);
+      fs.mkdirSync(folder, { recursive: true });
+      return folder;
+    },
+  });
+  const folders = Object.fromEntries(listFolders().map((f) => [f.id, f.name]));
+  const inFolder = Object.fromEntries(report.imported.map((p) => [p.name, folders[getProject(p.id).sidebar_folder_id] ?? null]));
+  assert.deepEqual(inFolder, { 'Folder test A': 'Work', 'Folder test B': 'Holiday', 'Folder test C': null, 'Folder test D': null });
+  assert.equal(getProject(report.imported[0].id).sidebar_folder_id, here.id, 'the folder that was here, not a second "Work"');
+});

@@ -15,6 +15,7 @@ import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
+import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { kimiStatus } from './agents/kimiInfo.js';
 import { codexStatus, codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -630,9 +631,52 @@ function orderIds(body) {
   return ids;
 }
 
-/** Dragging in the sidebar: the projects in their new order. Other open pages redraw their sidebar. */
+/**
+ * Dragging in the sidebar: the projects in their new order (all of them, in folders or not). With "move":
+ * { "project": 3, "folder": 2 } (or "folder": null for none), that project goes into that sidebar folder at the same
+ * time: dragged into a folder, or out of one. Other open pages redraw their sidebar.
+ */
 app.put('/api/order/projects', wrap((req) => {
-  setProjectOrder(orderIds(req.body));
+  const ids = orderIds(req.body);
+  const move = req.body.move;
+  if (move !== undefined && move !== null) {
+    const folder = move?.folder;
+    if (typeof move !== 'object' || !Number.isSafeInteger(move.project) || !(folder === null || (Number.isSafeInteger(folder) && folder > 0))) {
+      throw httpError(400, 'Say which project goes into which folder, for example "move": { "project": 3, "folder": 2 }, or "folder": null for none.');
+    }
+    requireProject(move.project);
+    if (folder !== null && !getFolder(folder)) throw httpError(404, 'There is no such folder: it was deleted meanwhile.');
+  }
+  setProjectOrder(ids, move ?? null);
+  emit('sidebar-changed', { by: savedBy(req.body) });
+}));
+
+/** The folders in the sidebar, in the owner's order, with how many projects each holds. */
+app.get('/api/sidebar-folders', wrap(() => listFolders()));
+
+/** A new folder in the sidebar: { "name": "Work" }. It comes first, until it is dragged. */
+app.post('/api/sidebar-folders', wrap((req) => {
+  const folder = createFolder(req.body?.name);
+  emit('sidebar-changed', { by: savedBy(req.body) });
+  return folder;
+}));
+
+app.put('/api/sidebar-folders/:id', wrap((req) => {
+  const folder = renameFolder(req.params.id, req.body?.name);
+  emit('sidebar-changed', { by: savedBy(req.body) });
+  return folder;
+}));
+
+/** Deletes a folder of the sidebar. Its projects stay, outside any folder. */
+app.delete('/api/sidebar-folders/:id', wrap((req) => {
+  const projects = deleteFolder(req.params.id);
+  emit('sidebar-changed', { by: savedBy(req.body) });
+  return { ok: true, projects };
+}));
+
+/** Dragging in the sidebar: the folders in their new order. */
+app.put('/api/order/sidebar-folders', wrap((req) => {
+  setFolderOrder(orderIds(req.body));
   emit('sidebar-changed', { by: savedBy(req.body) });
 }));
 

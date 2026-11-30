@@ -249,6 +249,15 @@ db.exec(`CREATE TABLE IF NOT EXISTS conversation_meta (
   position INTEGER
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS conversation_meta_project ON conversation_meta(project_id)');
+// Folders in the sidebar that the owner puts projects in (src/sidebarFolders.js). Not folders on disk: a project's own
+// folder is projects.folder. A project is in one sidebar folder or in none (empty).
+db.exec(`CREATE TABLE IF NOT EXISTS sidebar_folders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  position INTEGER,
+  created_at TEXT NOT NULL
+)`);
+addColumnIfMissing('projects', 'sidebar_folder_id', 'INTEGER');
 // The "Resume schedule" button became the switch under Scheduled tasks.
 db.exec(`UPDATE projects SET paused_reason = REPLACE(paused_reason, 'then press "Resume schedule".', 'then turn the schedule on again under Scheduled tasks.')
   WHERE paused_reason LIKE '%then press "Resume schedule".%'`);
