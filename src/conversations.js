@@ -133,10 +133,40 @@ export function updateConversation(projectId, conversationId, changes) {
   return requireConversation(projectId, conversationId);
 }
 
-/** Hides a chat without touching its runs, or brings it back. */
-export function setConversationDeleted(projectId, conversationId, deleted) {
-  requireConversation(projectId, conversationId);
-  saveConversationFields(projectId, conversationId, { deleted_at: deleted ? now() : null });
+/** Hides a chat without touching its runs, or brings it back. A deleted current chat can become current again. */
+export function setConversationDeleted(projectId, conversationId, deleted, previous = null) {
+  const existing = requireConversation(projectId, conversationId);
+  const pid = Number(projectId);
+  const cid = Number(conversationId);
+  const previousRestore = existing.deleted
+    ? db.prepare('SELECT restore_state FROM conversation_meta WHERE conversation_id = ? AND project_id = ?').get(cid, pid)?.restore_state
+    : null;
+  transaction(() => {
+    let restoreState = null;
+    if (deleted && previous) {
+      const lastRun = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM runs WHERE project_id = ?').get(pid).id;
+      restoreState = JSON.stringify({ session_id: previous.session_id ?? null, fresh_pending: previous.fresh_pending, last_run: lastRun });
+    }
+    saveConversationFields(pid, cid, { deleted_at: deleted ? now() : null, restore_state: restoreState });
+    if (deleted && previous) {
+      db.prepare('UPDATE projects SET conversation_id = NULL, fresh_pending = 1 WHERE id = ?').run(pid);
+    } else if (!deleted && previousRestore) {
+      let saved;
+      try {
+        saved = JSON.parse(previousRestore);
+      } catch {
+        return;
+      }
+      const project = db.prepare('SELECT conversation_id, session_id FROM projects WHERE id = ?').get(pid);
+      const lastRun = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM runs WHERE project_id = ?').get(pid).id;
+      if (
+        project?.conversation_id === null && (project.session_id ?? null) === (saved.session_id ?? null) &&
+        lastRun === saved.last_run && [0, 1, 2].includes(saved.fresh_pending)
+      ) {
+        db.prepare('UPDATE projects SET conversation_id = ?, fresh_pending = ? WHERE id = ?').run(cid, saved.fresh_pending, pid);
+      }
+    }
+  });
   return requireConversation(projectId, conversationId);
 }
 

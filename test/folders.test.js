@@ -123,7 +123,7 @@ function call(port, method, urlPath, json) {
 }
 
 test('the page makes, renames, orders and deletes folders and moves projects over HTTP; wrong requests are refused', async () => {
-  const [one, two] = ['Web one', 'Web two'].map(make);
+  const [one, two, three] = ['Web one', 'Web two', 'Web three'].map(make);
   const port = await startServer();
   const ok = async (method, url, json) => {
     const r = await call(port, method, url, json);
@@ -140,22 +140,44 @@ test('the page makes, renames, orders and deletes folders and moves projects ove
   await ok('PUT', '/api/order/sidebar-folders', { ids: [work.id, play.id] });
   assert.deepEqual((await ok('GET', '/api/sidebar-folders')).map((f) => f.name), ['Work', 'Fun']);
 
-  await ok('PUT', '/api/order/projects', { ids: [two.id, one.id], move: { project: one.id, folder: work.id } });
+  await ok('PUT', '/api/order/projects', { ids: [two.id, one.id, three.id], move: { project: one.id, folder: work.id } });
   const projects = await ok('GET', '/api/projects');
-  assert.deepEqual(projects.map((p) => [p.name, p.sidebar_folder_id]), [['Web two', null], ['Web one', work.id]]);
+  assert.deepEqual(projects.map((p) => [p.name, p.sidebar_folder_id]), [['Web two', null], ['Web one', work.id], ['Web three', null]]);
   assert.equal((await ok('GET', '/api/sidebar-folders')).find((f) => f.id === work.id).projects, 1);
 
   for (const move of [5, { project: one.id }, { project: 'one', folder: null }, { project: one.id, folder: -1 }, { project: one.id, folder: '2' }]) {
-    const r = await call(port, 'PUT', '/api/order/projects', { ids: [one.id, two.id], move });
+    const r = await call(port, 'PUT', '/api/order/projects', { ids: [one.id, two.id, three.id], move });
     assert.equal(r.status, 400, JSON.stringify(move));
     assert.match(r.json.error, /which project goes into which folder/);
   }
   assert.equal((await call(port, 'PUT', '/api/order/projects', { ids: [one.id], move: { project: 9999, folder: null } })).status, 404);
   assert.equal((await call(port, 'PUT', '/api/order/projects', { ids: [one.id], move: { project: one.id, folder: 9999 } })).status, 404);
-  assert.deepEqual((await ok('GET', '/api/projects')).map((p) => p.name), ['Web two', 'Web one'], 'nothing changed by the refused ones');
+  assert.deepEqual((await ok('GET', '/api/projects')).map((p) => p.name), ['Web two', 'Web one', 'Web three'], 'nothing changed by the refused ones');
 
-  assert.deepEqual(await ok('DELETE', `/api/sidebar-folders/${work.id}`), { ok: true, projects: 1 });
+  await ok('PUT', '/api/order/projects', {
+    ids: [three.id, one.id, two.id],
+    moves: [{ project: three.id, folder: work.id }, { project: one.id, folder: work.id }],
+  });
+  const moved = (await ok('GET', '/api/projects')).map((p) => [p.name, p.sidebar_folder_id]);
+  assert.deepEqual(moved, [['Web three', work.id], ['Web one', work.id], ['Web two', null]], 'several move together, in their relative order');
+
+  const refused = await call(port, 'PUT', '/api/order/projects', {
+    ids: [two.id, one.id, three.id],
+    moves: [{ project: two.id, folder: play.id }, { project: one.id, folder: 9999 }],
+  });
+  assert.equal(refused.status, 404);
+  assert.deepEqual((await ok('GET', '/api/projects')).map((p) => [p.name, p.sidebar_folder_id]), moved, 'a missing folder leaves every folder and position unchanged');
+  for (const moves of [null, {}, [null], [{ project: one.id, folder: '2' }]]) {
+    const r = await call(port, 'PUT', '/api/order/projects', { ids: [one.id, two.id, three.id], moves });
+    assert.equal(r.status, 400, JSON.stringify(moves));
+  }
+  assert.equal((await call(port, 'PUT', '/api/order/projects', {
+    ids: [one.id, two.id], move: { project: one.id, folder: null }, moves: [],
+  })).status, 400);
+  assert.deepEqual((await ok('GET', '/api/projects')).map((p) => [p.name, p.sidebar_folder_id]), moved, 'invalid lists change nothing either');
+
+  assert.deepEqual(await ok('DELETE', `/api/sidebar-folders/${work.id}`), { ok: true, projects: 2 });
   assert.equal((await call(port, 'DELETE', `/api/sidebar-folders/${work.id}`)).status, 404);
-  assert.equal((await ok('GET', '/api/projects')).find((p) => p.id === one.id).sidebar_folder_id, null, 'its project stays, in no folder');
+  assert.deepEqual((await ok('GET', '/api/projects')).map((p) => p.sidebar_folder_id), [null, null, null], 'its projects stay, in no folder');
   assert.deepEqual((await ok('GET', '/api/sidebar-folders')).map((f) => f.name), ['Fun']);
 });

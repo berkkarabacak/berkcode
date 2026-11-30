@@ -190,6 +190,7 @@ const sidebar = {
   drawnFolders: [],
   drawnLists: new Map(),
   drawnChats: new Map(),
+  selection: null, // { kind: 'chats' | 'projects', ids: Set, anchor: { list, id } | null }
   redraw: false, // new data came while an item was dragged or a menu was open: drawn once that is over
   moves: 0, // the owner's moves so far, and the ones still being saved: data loaded meanwhile may be older
   saving: 0,
@@ -222,7 +223,7 @@ async function refreshSidebar() {
   await Promise.all(
     projects
       .filter((p) => !sidebar.collapsed.has(p.id) && !shut.has(p.sidebar_folder_id))
-      .map(async (p) => conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => [])))
+      .map(async (p) => conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => null)))
   );
   // The owner moved something while this was loading, or a move is still being saved: this may show the old order.
   if (moves !== sidebar.moves || sidebar.saving) {
@@ -231,7 +232,7 @@ async function refreshSidebar() {
   }
   state.projects = projects;
   state.folders = folders;
-  for (const [id, list] of conversations) sidebar.conversations.set(id, list);
+  for (const [id, list] of conversations) if (list) sidebar.conversations.set(id, list);
   renderSidebar();
   if (state.route?.name === 'project') renderProjectHeader();
 }
@@ -250,7 +251,7 @@ const sorting = makeSortable($('#side-projects'), sortableFor, { onIdle: () => s
 
 /** What a pressed or focused element in the sidebar may be dragged as: a folder, a project, or a chat within its group. */
 function sortableFor(el) {
-  if (el.closest?.('.side-menu-btn')) return null; // the ⋯ button opens its menu
+  if (sidebar.selection || el.closest?.('.side-menu-btn')) return null; // selection mode has no dragging; ⋯ opens its menu
   const chat = el.closest?.('.side-chat-row[data-chat]');
   if (chat) {
     const group = chat.closest('.side-project');
@@ -317,6 +318,89 @@ const inOrder = (list, ids) => {
   return [...list].sort((a, b) => (at.get(a.id) ?? -1) - (at.get(b.id) ?? -1));
 };
 
+const selectionKey = (kind, projectId, id) => (kind === 'chats' ? `${projectId}:${id}` : id);
+
+/** Selected things that are gone leave the selection; folded-up projects keep their loaded chats. */
+function pruneSelection() {
+  const s = sidebar.selection;
+  if (!s) return;
+  const projects = new Set(state.projects.map((p) => p.id));
+  for (const key of [...s.ids]) {
+    if (s.kind === 'projects') {
+      if (!projects.has(key)) s.ids.delete(key);
+    } else {
+      const [projectId, id] = key.split(':').map(Number);
+      if (!projects.has(projectId) || !(sidebar.conversations.get(projectId) ?? []).some((c) => c.id === id)) s.ids.delete(key);
+    }
+  }
+  if (!s.ids.size) sidebar.selection = null;
+}
+
+function selectedChats() {
+  const s = sidebar.selection;
+  if (s?.kind !== 'chats') return [];
+  const chosen = [];
+  for (const p of state.projects) {
+    for (const c of sidebar.conversations.get(p.id) ?? []) {
+      if (s.ids.has(selectionKey('chats', p.id, c.id))) chosen.push({ projectId: p.id, id: c.id, title: c.title });
+    }
+  }
+  return chosen;
+}
+
+function selectedProjects() {
+  const s = sidebar.selection;
+  return s?.kind === 'projects' ? state.projects.filter((p) => s.ids.has(p.id)) : [];
+}
+
+/** The visible order, not an order loaded earlier: Shift chooses a range in this one folder or project's chats. */
+function drawnSelectionIds(kind, list) {
+  if (kind === 'projects') {
+    const box = $(`#side-projects [data-list="${list}"]`);
+    return box ? $$(':scope > .side-project', box).map((el) => Number(el.dataset.project)) : [];
+  }
+  const project = $(`.side-project[data-project="${list}"]`);
+  return project ? $$('.side-chat-row[data-chat]', project).map((el) => Number(el.dataset.chat)) : [];
+}
+
+function toggleSelected(kind, item, shift = false) {
+  if (sidebar.selection?.kind !== kind) sidebar.selection = { kind, ids: new Set(), anchor: null };
+  const s = sidebar.selection;
+  const key = selectionKey(kind, item.projectId, item.id);
+  const ids = shift && s.anchor?.list === item.list ? drawnSelectionIds(kind, item.list) : [];
+  const from = ids.indexOf(s.anchor?.id);
+  const to = ids.indexOf(item.id);
+  if (from >= 0 && to >= 0) {
+    for (const id of ids.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+      s.ids.add(selectionKey(kind, item.projectId, id));
+    }
+  } else {
+    if (s.ids.has(key)) s.ids.delete(key);
+    else s.ids.add(key);
+    s.anchor = { list: item.list, id: item.id };
+  }
+  if (!s.ids.size) sidebar.selection = null;
+  renderSidebar();
+}
+
+function startSelection(kind, item) {
+  sidebar.selection = null;
+  toggleSelected(kind, item);
+  const target = kind === 'chats' ? $(`[data-chat-link="${item.id}"]`) : $(`.side-project[data-project="${item.id}"] .side-project-name`);
+  target?.focus({ preventScroll: true });
+}
+
+function cancelSelection(focus = false) {
+  const anchor = sidebar.selection?.anchor;
+  const kind = sidebar.selection?.kind;
+  sidebar.selection = null;
+  renderSidebar();
+  if (focus && anchor) {
+    const target = kind === 'chats' ? $(`[data-chat-link="${anchor.id}"]`) : $(`.side-project[data-project="${anchor.id}"] .side-project-name`);
+    target?.focus({ preventScroll: true });
+  }
+}
+
 /** A project was dragged (or moved with Alt+arrow) to another place in its list: shown at once, then saved. */
 function moveProject(key, from, to, how) {
   const lists = projectLists();
@@ -335,8 +419,10 @@ function moveProject(key, from, to, how) {
  * there from `rect`, where it was let go; moved with its menu, it keeps the keyboard's place.
  */
 function putProject(projectId, target, rect = null) {
-  const p = state.projects.find((x) => x.id === projectId);
-  if (!p) return;
+  return putProjects([projectId], target, { rect });
+}
+
+async function putProjects(projectIds, target, { rect = null, selected = false } = {}) {
   const lists = projectLists();
   // Chosen in a menu that was open while another page deleted that folder.
   if (target.folder && !lists.has(target.folder)) {
@@ -344,33 +430,71 @@ function putProject(projectId, target, rect = null) {
     refreshSidebarSoon();
     return;
   }
+  const chosen = new Set(projectIds);
+  const beforeIds = allInOrder(lists);
+  const ids = beforeIds.filter((id) => chosen.has(id));
+  const moving = ids.map((id) => state.projects.find((p) => p.id === id)).filter(Boolean);
+  if (!moving.length) return;
+  const previous = moving.map((p) => ({ project: p.id, folder: listOf(p) || null }));
+  const folderName = state.folders.find((f) => f.id === target.folder)?.name;
   for (const list of lists.values()) {
-    const i = list.indexOf(p);
-    if (i >= 0) list.splice(i, 1);
+    for (let i = list.length - 1; i >= 0; i--) if (chosen.has(list[i].id)) list.splice(i, 1);
   }
   const folder = target.folder || 0;
   const list = lists.get(folder);
   const next = list.findIndex((x) => x.id === target.project);
-  const at = target.kind === 'before' && next >= 0 ? next : target.kind === 'after' && next >= 0 ? next + 1 : target.end ? list.length : 0;
-  list.splice(at, 0, p);
-  p.sidebar_folder_id = folder || null;
+  const at = moving.length > 1 ? 0 : target.kind === 'before' && next >= 0 ? next : target.kind === 'after' && next >= 0 ? next + 1 : target.end ? list.length : 0;
+  list.splice(at, 0, ...moving);
+  for (const p of moving) p.sidebar_folder_id = folder || null;
   const all = allInOrder(lists);
   state.projects = inOrder(state.projects, all);
-  if (!sidebar.collapsed.has(p.id) && !sidebar.conversations.has(p.id) && !inShutFolder(p)) refreshSidebarSoon(); // its chats
+  if (moving.some((p) => !sidebar.collapsed.has(p.id) && !sidebar.conversations.has(p.id) && !inShutFolder(p))) refreshSidebarSoon(); // their chats
   renderSidebar();
-  const placed = $(`.side-project[data-project="${projectId}"]`);
-  if (placed) {
-    settleFrom(placed, rect);
-    if (!rect) $('.side-project-name', placed).focus({ preventScroll: true });
-    placed.scrollIntoView({ block: 'nearest' });
-  } else {
-    // Into a folder folded shut: the folder shows that it took it.
-    const head = $(`.side-folder[data-folder="${folder}"] .side-folder-head`);
-    head?.classList.add('drop-flash');
-    head?.addEventListener('animationend', () => head.classList.remove('drop-flash'), { once: true });
-    if (!rect) $('.side-folder-name', head)?.focus({ preventScroll: true });
+  if (moving.length === 1) {
+    const placed = $(`.side-project[data-project="${ids[0]}"]`);
+    if (placed) {
+      settleFrom(placed, rect);
+      if (!rect) $('.side-project-name', placed).focus({ preventScroll: true });
+      placed.scrollIntoView({ block: 'nearest' });
+    } else {
+      // Into a folder folded shut: the folder shows that it took it.
+      const head = $(`.side-folder[data-folder="${folder}"] .side-folder-head`);
+      head?.classList.add('drop-flash');
+      head?.addEventListener('animationend', () => head.classList.remove('drop-flash'), { once: true });
+      if (!rect) $('.side-folder-name', head)?.focus({ preventScroll: true });
+    }
   }
-  saveOrder('/api/order/projects', all, { move: { project: projectId, folder: folder || null } });
+  const action = ++undoAction;
+  const extra = moving.length === 1
+    ? { move: { project: ids[0], folder: folder || null } }
+    : { moves: moving.map((p) => ({ project: p.id, folder: folder || null })) };
+  if (!(await saveOrder('/api/order/projects', all, extra))) return;
+  if (selected && sidebar.selection?.kind === 'projects') {
+    const refocus = $('#side-selection').contains(document.activeElement);
+    for (const id of ids) sidebar.selection.ids.delete(id);
+    if (!sidebar.selection.ids.size) sidebar.selection = null;
+    renderSidebar();
+    if (refocus && !sidebar.selection) {
+      const target = $(`.side-project[data-project="${ids[0]}"] .side-project-name`) ?? $(`.side-folder[data-folder="${folder}"] .side-folder-name`);
+      target?.focus({ preventScroll: true });
+    }
+  }
+  if (action !== undoAction) return;
+  const noun = moving.length === 1 ? 'project' : 'projects';
+  const message = folder ? `Moved ${moving.length} ${noun} to "${folderName ?? 'folder'}".` : `Moved ${moving.length} ${noun} out of a folder.`;
+  showUndo(message, () => undoProjectMove(beforeIds, previous));
+}
+
+async function undoProjectMove(ids, moves) {
+  try {
+    await sidebarSave(() => api('PUT', '/api/order/projects', { ids, moves, page: PAGE_ID }));
+  } catch (err) {
+    toast(`The move could not be undone: ${err.message}`, 'error');
+    refreshSidebarSoon();
+    return;
+  }
+  await refreshSidebar().catch(() => {});
+  toast('Move undone.');
 }
 
 /** A chat moves only within its pinned or unpinned group; chats beyond "Show all" keep their places. */
@@ -411,10 +535,81 @@ async function sidebarSave(fn) {
 async function saveOrder(url, ids, extra = {}) {
   try {
     await sidebarSave(() => api('PUT', url, { ids, page: PAGE_ID, ...extra }));
+    return true;
   } catch (err) {
     toast(`The new order could not be saved: ${err.message}`, 'error');
     refreshSidebarSoon();
+    return false;
   }
+}
+
+let undoAction = 0;
+let undoNotice = null;
+
+function clearUndo() {
+  if (!undoNotice) return;
+  clearTimeout(undoNotice.timer);
+  undoNotice.el.remove();
+  undoNotice = null;
+}
+
+/** One Undo message at a time. Its ten seconds stop while the pointer or keyboard focus is on it. */
+function showUndo(message, undo) {
+  const focusUndo = undoNotice?.el.contains(document.activeElement);
+  clearUndo();
+  const el = document.createElement('div');
+  el.className = 'toast undo-toast';
+  el.setAttribute('role', 'status');
+  const text = document.createElement('span');
+  text.textContent = message;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'small';
+  button.textContent = 'Undo';
+  el.append(text, button);
+  $('#toast-root').append(el);
+  const notice = { el, timer: null };
+  undoNotice = notice;
+  let remaining = 10_000;
+  let deadline = 0;
+  let hover = el.matches(':hover');
+  let focused = false;
+  const pause = () => {
+    if (!notice.timer) return;
+    clearTimeout(notice.timer);
+    notice.timer = null;
+    remaining = Math.max(0, remaining - (Date.now() - deadline));
+  };
+  const resume = () => {
+    if (hover || focused || notice.timer || undoNotice !== notice) return;
+    if (!remaining) return clearUndo();
+    deadline = Date.now() + remaining;
+    notice.timer = setTimeout(clearUndo, remaining);
+  };
+  el.addEventListener('pointerenter', () => { hover = true; pause(); });
+  el.addEventListener('pointerleave', () => { hover = false; resume(); });
+  el.addEventListener('focusin', () => { focused = true; pause(); });
+  el.addEventListener('focusout', (e) => {
+    if (el.contains(e.relatedTarget)) return;
+    focused = false;
+    resume();
+  });
+  button.addEventListener('click', async () => {
+    ++undoAction;
+    pause();
+    button.disabled = true;
+    try {
+      await undo();
+    } catch (err) {
+      toast(`Undo failed: ${err.message}`, 'error');
+    } finally {
+      const refocus = document.activeElement === button;
+      if (undoNotice === notice) clearUndo();
+      if (refocus) $('#side-new-folder').focus({ preventScroll: true });
+    }
+  });
+  if (focusUndo) button.focus({ preventScroll: true });
+  resume();
 }
 
 /**
@@ -484,14 +679,15 @@ function askName(title, value, okLabel, save, { allowEmpty = false } = {}) {
   });
 }
 
-/** A new folder (from the button by "Projects", or from a project's menu: `projectId` then goes into it). */
+/** A new folder (from the button by "Projects", or for one project or a selection from a move menu). */
 async function newFolder(projectId = null) {
   const folder = await askName('New folder', '', 'Create folder', (name) => sidebarSave(() => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID })));
   if (!folder) return;
   sidebar.collapsedFolders.delete(folder.id);
   await refreshSidebar().catch(() => {});
   if (!state.folders.some((f) => f.id === folder.id)) state.folders = [folder, ...state.folders];
-  if (projectId) putProject(projectId, { kind: 'into', folder: folder.id });
+  const ids = Array.isArray(projectId) ? projectId : projectId ? [projectId] : [];
+  if (ids.length) putProjects(ids, { kind: 'into', folder: folder.id }, { selected: Array.isArray(projectId) });
   else {
     renderSidebar();
     $(`.side-folder[data-folder="${folder.id}"] .side-folder-name`)?.focus();
@@ -538,11 +734,54 @@ function folderMenu(button, f) {
 function projectMenu(button, p) {
   const here = listOf(p);
   const others = state.folders.filter((f) => f.id !== here);
-  const items = [];
+  const items = [{ label: 'Select', icon: 'check', run: () => startSelection('projects', { id: p.id, list: here }) }];
   if (others.length) items.push({ heading: 'Move to folder' }, ...others.map((f) => ({ label: f.name, icon: 'folder', run: () => putProject(p.id, { kind: 'into', folder: f.id }) })));
   items.push({ label: others.length ? 'New folder…' : 'Put in a new folder…', icon: 'folder-plus', run: () => newFolder(p.id) });
   if (here) items.push({ label: 'Take out of the folder', icon: 'folder-minus', run: () => putProject(p.id, { kind: 'into', folder: 0 }) });
   openMenu(button, items, { onClose: menuClosed });
+}
+
+function selectionMoveMenu(button) {
+  const ids = selectedProjects().map((p) => p.id);
+  if (!ids.length) return;
+  const items = state.folders.map((f) => ({ label: f.name, icon: 'folder', run: () => putProjects(ids, { kind: 'into', folder: f.id }, { selected: true }) }));
+  if (items.length) items.unshift({ heading: 'Move to folder' });
+  items.push(
+    { label: 'New folder…', icon: 'folder-plus', run: () => newFolder(ids) },
+    { label: 'Take out of folder', icon: 'folder-minus', run: () => putProjects(ids, { kind: 'into', folder: 0 }, { selected: true }) }
+  );
+  openMenu(button, items, { onClose: menuClosed });
+}
+
+async function deleteSelectedProjects() {
+  const projects = selectedProjects();
+  if (!projects.length) return;
+  const names = projects.map((p) => esc(p.name)).join('<br/>');
+  const yes = await confirmModal(
+    `Delete ${projects.length} ${projects.length === 1 ? 'project' : 'projects'}?`,
+    `<b>${names}</b><br/><br/>This cannot be undone. Their run history and memory are deleted from the app. The folders on disk are not changed.`,
+    'Delete projects'
+  );
+  if (!yes) return;
+  const failed = [];
+  let deleted = 0;
+  for (const p of projects) {
+    try {
+      await sidebarSave(() => api('DELETE', `/api/projects/${p.id}`, { page: PAGE_ID }));
+      deleted++;
+      state.projects = state.projects.filter((x) => x.id !== p.id);
+      sidebar.conversations.delete(p.id);
+      if (sidebar.selection?.kind === 'projects') sidebar.selection.ids.delete(p.id);
+    } catch (error) {
+      failed.push({ name: p.name, error });
+    }
+  }
+  if (sidebar.selection && !sidebar.selection.ids.size) sidebar.selection = null;
+  renderSidebar();
+  const r = state.route;
+  if (r?.name === 'project' && projects.some((p) => p.id === r.id) && !state.projects.some((p) => p.id === r.id)) location.hash = '#/';
+  if (deleted) toast(`${deleted} ${deleted === 1 ? 'project' : 'projects'} deleted.`);
+  if (failed.length) toast(`Not deleted: ${failed.map((f) => `${f.name}: ${f.error.message}`).join(' ')}`, 'error');
 }
 
 function showConversationChange(projectId, updated) {
@@ -580,13 +819,67 @@ async function deleteChat(p, c) {
     'The chat is removed from the list. The project files and notes stay. You can still open it from the Runs history and bring it back.',
     'Delete chat'
   );
-  if (!yes) return;
-  const deleted = await attempt(() => sidebarSave(() => api('DELETE', `/api/projects/${p.id}/conversations/${c.id}`, { page: PAGE_ID })));
-  if (!deleted) return;
-  sidebar.conversations.set(p.id, (sidebar.conversations.get(p.id) ?? []).filter((x) => x.id !== c.id));
+  if (yes) await removeChats([{ projectId: p.id, id: c.id, title: c.title }]);
+}
+
+async function deleteSelectedChats() {
+  const chats = selectedChats();
+  if (!chats.length) return;
+  const yes = await confirmModal(
+    `Delete ${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}?`,
+    'The chats are removed from the list. The project files and notes stay. You can bring them back with Undo.',
+    'Delete chats'
+  );
+  if (yes) await removeChats(chats);
+}
+
+async function removeChats(chats) {
+  const action = ++undoAction;
+  const deleted = [];
+  const failed = [];
+  for (const c of chats) {
+    try {
+      await sidebarSave(() => api('DELETE', `/api/projects/${c.projectId}/conversations/${c.id}`, { page: PAGE_ID }));
+      deleted.push(c);
+      sidebar.conversations.set(c.projectId, (sidebar.conversations.get(c.projectId) ?? []).filter((x) => x.id !== c.id));
+      if (sidebar.selection?.kind === 'chats') sidebar.selection.ids.delete(selectionKey('chats', c.projectId, c.id));
+    } catch (error) {
+      failed.push({ ...c, error });
+    }
+  }
+  if (sidebar.selection && !sidebar.selection.ids.size) sidebar.selection = null;
   renderSidebar();
   const r = state.route;
-  if (r?.name === 'project' && r.id === p.id && r.tab === 'chat' && r.chat === String(c.id)) location.hash = `#/project/${p.id}/chat/new`;
+  const open = r?.name === 'project' && r.tab === 'chat' && deleted.find((c) => c.projectId === r.id && String(c.id) === r.chat);
+  if (open) {
+    open.reopen = true;
+    location.hash = `#/project/${open.projectId}/chat/new`;
+  }
+  if (failed.length) toast(`Not deleted: ${failed.map((c) => `${c.title}: ${c.error.message}`).join(' ')}`, 'error');
+  if (deleted.length && action === undoAction) {
+    showUndo(`Deleted ${deleted.length} ${deleted.length === 1 ? 'chat' : 'chats'}.`, () => undoDeletedChats(deleted));
+  }
+}
+
+async function undoDeletedChats(chats) {
+  const failed = [];
+  let restored = 0;
+  for (const c of chats) {
+    try {
+      await sidebarSave(() => api('POST', `/api/projects/${c.projectId}/conversations/${c.id}/restore`, { page: PAGE_ID }));
+      restored++;
+    } catch (error) {
+      failed.push({ ...c, error });
+    }
+  }
+  await refreshSidebar().catch(() => {});
+  refreshCurrent();
+  const r = state.route;
+  // The chat that was open when it was deleted opens again, unless the owner went somewhere else meanwhile.
+  const back = chats.find((c) => c.reopen && r?.name === 'project' && r.id === c.projectId && r.tab === 'chat' && r.chat === 'new');
+  if (back && !failed.some((c) => c.id === back.id)) location.hash = `#/project/${back.projectId}/chat/${back.id}`;
+  if (restored) toast(restored === 1 ? 'Chat brought back.' : `${restored} chats brought back.`);
+  if (failed.length) toast(`Could not bring back: ${failed.map((c) => `${c.title}: ${c.error.message}`).join(' ')}`, 'error');
 }
 
 async function restoreChat(projectId, conversationId) {
@@ -601,6 +894,7 @@ function chatMenu(button, p, c) {
   openMenu(
     button,
     [
+      { label: 'Select', icon: 'check', run: () => startSelection('chats', { id: c.id, projectId: p.id, list: p.id }) },
       { label: 'Rename…', icon: 'edit', run: () => renameChat(p, c) },
       { label: c.pinned ? 'Unpin' : 'Pin', icon: 'pin', run: () => setChatPinned(p, c, !c.pinned) },
       { label: 'Delete chat…', icon: 'trash', danger: true, run: () => deleteChat(p, c) },
@@ -619,6 +913,7 @@ function renderSidebar() {
     return;
   }
   sidebar.redraw = false;
+  pruneSelection();
   const lists = projectLists();
   sidebar.drawnFolders = state.folders.map((f) => f.id);
   sidebar.drawnLists = new Map([...lists].map(([key, list]) => [key, list.map((p) => p.id)]));
@@ -683,7 +978,47 @@ function renderSidebar() {
       if (p && c) chatMenu(b, p, c);
     })
   );
+  renderSelectionBar();
   $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name));
+}
+
+function renderSelectionBar() {
+  const bar = $('#side-selection');
+  const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.selectionAction : null;
+  const s = sidebar.selection;
+  bar.hidden = !s;
+  if (!s) {
+    bar.innerHTML = '';
+    return;
+  }
+  const count = s.ids.size;
+  bar.innerHTML = `
+    <div class="side-selection-count" role="status">${count} ${count === 1 ? s.kind.slice(0, -1) : s.kind} selected</div>
+    <div class="side-selection-actions">
+      ${s.kind === 'projects' ? '<button type="button" class="small" data-selection-action="move">Move to folder…</button>' : ''}
+      <button type="button" class="small danger" data-selection-action="delete">Delete</button>
+      <button type="button" class="small" data-selection-action="cancel">Cancel</button>
+    </div>`;
+  $('[data-selection-action="move"]', bar)?.addEventListener('click', (e) => selectionMoveMenu(e.currentTarget));
+  $('[data-selection-action="delete"]', bar).addEventListener('click', () => s.kind === 'chats' ? deleteSelectedChats() : deleteSelectedProjects());
+  $('[data-selection-action="cancel"]', bar).addEventListener('click', () => cancelSelection(true));
+  if (focused) $(`[data-selection-action="${focused}"]`, bar)?.focus({ preventScroll: true });
+}
+
+function selectableAt(target) {
+  const chat = target.closest?.('[data-chat-link]');
+  const chatRow = target.closest?.('.side-chat-row[data-chat]');
+  if (chatRow && (chat || !target.closest('button'))) {
+    const projectId = Number(chatRow.closest('.side-project').dataset.project);
+    return { kind: 'chats', item: { id: Number(chatRow.dataset.chat), projectId, list: projectId } };
+  }
+  const project = target.closest?.('.side-project-name');
+  const head = target.closest?.('.side-project-head');
+  if (head && (project || !target.closest('button, a'))) {
+    const group = head.closest('.side-project');
+    return { kind: 'projects', item: { id: Number(group.dataset.project), list: Number(group.parentElement.dataset.list) } };
+  }
+  return null;
 }
 
 /** Where a focused element of the sidebar is found again after the sidebar is drawn anew. */
@@ -723,6 +1058,8 @@ function folderHtml(f, list, r) {
 function projectGroupHtml(p, r) {
   const open = !sidebar.collapsed.has(p.id);
   const here = r.name === 'project' && r.id === p.id;
+  const selecting = Boolean(sidebar.selection);
+  const selected = sidebar.selection?.kind === 'projects' && sidebar.selection.ids.has(p.id);
   const chats = sidebar.conversations.get(p.id) ?? [];
   const pinned = chats.filter((c) => c.pinned);
   const unpinned = chats.filter((c) => !c.pinned);
@@ -734,21 +1071,22 @@ function projectGroupHtml(p, r) {
       ? '<span class="side-dot attention" title="Needs your attention"></span>'
       : '';
   return `<div class="side-project ${open ? 'open' : ''} ${here ? 'here' : ''}" data-project="${p.id}">
-      <div class="side-project-head">
+      <div class="side-project-head ${selected ? 'selected' : ''}">
         <button class="side-toggle" data-toggle-project="${p.id}" aria-label="${open ? 'Collapse' : 'Expand'} ${esc(p.name)}" aria-expanded="${open}">${icon('chevron', 14)}</button>
-        <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">${esc(p.name)}</a>${dot}
+        <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}" draggable="false" ${selecting ? `role="button" aria-pressed="${selected}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}>${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-project-label">${esc(p.name)}</span></a>${dot}
         <span class="side-agent ${p.agent}">${agentLabel(p.agent)}</span>
-        <button class="side-menu-btn" data-project-menu="${p.id}" aria-label="Move ${esc(p.name)} to a folder" title="Move to a folder">${icon('dots', 16)}</button>
+        <button class="side-menu-btn" data-project-menu="${p.id}" aria-label="Select or move ${esc(p.name)} to a folder" title="Select or move to a folder">${icon('dots', 16)}</button>
       </div>
       ${open ? `<div class="side-chats">
         <a class="side-chat new ${here && r.chat === 'new' ? 'active' : ''}" href="#/project/${p.id}/chat/new">${icon('plus', 14)}<span>New chat</span></a>
         ${shown.map((c) => {
           const active = here && r.tab === 'chat' && r.chat === String(c.id);
-          return `<div class="side-chat-row ${active ? 'active' : ''}" data-chat="${c.id}" data-pinned="${c.pinned ? 1 : 0}">
-            <a class="side-chat ${active ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat-link="${c.id}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
-              <span class="side-chat-title">${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}${esc(c.title)}</span>
+          const selected = sidebar.selection?.kind === 'chats' && sidebar.selection.ids.has(selectionKey('chats', p.id, c.id));
+          return `<div class="side-chat-row ${active ? 'active' : ''} ${selected ? 'selected' : ''}" data-chat="${c.id}" data-pinned="${c.pinned ? 1 : 0}">
+            <a class="side-chat ${active ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat-link="${c.id}" draggable="false" ${selecting ? `role="button" aria-pressed="${selected}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}>
+              ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-chat-title">${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}${esc(c.title)}</span>
               <span class="side-chat-when">${esc(shortAgo(c.last_active))}</span></a>
-            <button class="side-menu-btn" data-chat-menu="${c.id}" aria-label="Rename, pin or delete chat ${esc(c.title)}" title="Rename, pin or delete">${icon('dots', 16)}</button>
+            <button class="side-menu-btn" data-chat-menu="${c.id}" aria-label="Select, rename, pin or delete chat ${esc(c.title)}" title="Select, rename, pin or delete">${icon('dots', 16)}</button>
           </div>`;
         }).join('')}
         ${unpinned.length > SIDEBAR_CHATS ? `<button class="side-more" data-more="${p.id}">${sidebar.showAll.has(p.id) ? 'Show fewer' : `Show all ${chats.length}`}</button>` : ''}
@@ -757,6 +1095,27 @@ function projectGroupHtml(p, r) {
 }
 
 $('#side-new-folder').addEventListener('click', () => newFolder());
+
+$('#side-projects').addEventListener('click', (e) => {
+  if (e.button !== 0) return; // middle-click still opens the link in a new tab
+  const choice = selectableAt(e.target);
+  if (!choice || (!sidebar.selection && !e.ctrlKey && !e.metaKey && !e.shiftKey)) return;
+  e.preventDefault();
+  toggleSelected(choice.kind, choice.item, e.shiftKey);
+});
+$('#side-projects').addEventListener('keydown', (e) => {
+  if (!sidebar.selection || (e.key !== ' ' && e.key !== 'Enter')) return;
+  const choice = selectableAt(e.target);
+  if (!choice) return;
+  e.preventDefault();
+  if (!e.repeat) toggleSelected(choice.kind, choice.item, e.shiftKey);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !sidebar.selection || menuOpen() || $('#modal-root').children.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  cancelSelection(true);
+});
 
 // ---------------- router ----------------
 
