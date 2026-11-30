@@ -212,8 +212,13 @@ const CHAT_SESSION_FACTOR = 3;
  * the owner (`chat`) keeps its conversation going longer: a fresh start in the middle of a chat would make the agent
  * forget what was just said. The run limit still applies to chats, only higher, so a session cannot grow forever.
  */
+function deletedConversation(conversationId) {
+  return Boolean(conversationId && db.prepare('SELECT 1 FROM conversation_meta WHERE conversation_id = ? AND deleted_at IS NOT NULL').get(conversationId));
+}
+
 export function freshSessionReason(project, limits = effectiveLimits(project), { chat = false } = {}) {
   if (!project.session_id) return 'no previous session';
+  if (deletedConversation(project.conversation_id)) return 'the previous chat was deleted';
   if (project.fresh_pending) return project.fresh_after_failure ? 'the previous session ended with a problem' : 'a fresh session was requested';
   // The previous session knows the old location; continuing it could make the agent work in the old folder.
   if (project.session_folder && !samePath(project.session_folder, project.folder)) return 'the project folder has moved';
@@ -232,12 +237,12 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
 
 /**
  * The conversation a new run belongs to: the current one when the agent session continues, a new one (named
- * after this run) when it starts fresh. A fresh start whose previous attempt never got a session (for example
- * because Kimi was logged out) stays in that conversation, so retries do not leave a trail of empty ones.
+ * after this run) when it starts fresh or the current one was deleted. A fresh start whose previous attempt never got
+ * a session (for example because Kimi was logged out) stays in that conversation, so retries do not leave empty ones.
  */
 function pickConversation(project, runId, freshReason, forceNew) {
   const current = project.conversation_id;
-  if (!current || forceNew) return runId;
+  if (!current || forceNew || deletedConversation(current)) return runId;
   if (!freshReason) return current;
   const started = db.prepare('SELECT 1 FROM runs WHERE conversation_id = ? AND session_id IS NOT NULL LIMIT 1').get(current);
   return started ? runId : current;

@@ -1,6 +1,22 @@
 // Conversations as the owner sees them in the chat: the runs of one agent session, scheduled ones and chat
 // messages alike (see runs.conversation_id).
-import { db, transaction } from './db.js';
+import { db, now, transaction } from './db.js';
+
+export const MAX_CONVERSATION_TITLE = 80;
+
+export class ConversationError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** A name chosen by the owner: one line, trimmed, and never cut in the middle of a surrogate pair. */
+export function cleanConversationTitle(title) {
+  let clean = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_CONVERSATION_TITLE);
+  if (/[\uD800-\uDBFF]$/.test(clean)) clean = clean.slice(0, -1);
+  return clean.trim();
+}
 
 const plain = (s) => String(s ?? '').replace(/[#*_`>[\]]/g, '').replace(/\s+/g, ' ').trim();
 const shorten = (s, max = 56) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
@@ -13,8 +29,10 @@ function titleFromSummary(summary) {
   return title ? title[0].toUpperCase() + title.slice(1) : '';
 }
 
-/** The first message the owner wrote, or else the first line of the agent's first summary. */
+/** The owner's title, or else the first message or the first line of the agent's first summary. */
 export function conversationTitle(conversationId) {
+  const named = db.prepare('SELECT title FROM conversation_meta WHERE conversation_id = ?').get(conversationId);
+  if (named?.title) return named.title;
   const asked = db
     .prepare('SELECT user_message FROM runs WHERE conversation_id = ? AND user_message IS NOT NULL ORDER BY id LIMIT 1')
     .get(conversationId);
@@ -30,18 +48,20 @@ export function conversationTitle(conversationId) {
 }
 
 /**
- * All conversations of a project, in the owner's order (dragged in the sidebar). The ones never placed come first,
- * newest first: so does a new chat, and so do all of them until the owner drags one.
+ * All conversations of a project that are not deleted: pinned ones first. Within each group the owner's dragged order
+ * applies; the ones never placed come first, newest first, so a new chat does too.
  */
 export function listConversations(projectId, activeConversationId = null) {
   const rows = db
     .prepare(
       `SELECT r.conversation_id AS id, COUNT(*) AS runs, MIN(r.started_at) AS started_at,
               MAX(COALESCE(r.ended_at, r.started_at)) AS last_active, MAX(r.id) AS last_run,
-              SUM(CASE WHEN r.user_message IS NOT NULL THEN 1 ELSE 0 END) AS messages, m.position AS position
+              SUM(CASE WHEN r.user_message IS NOT NULL THEN 1 ELSE 0 END) AS messages, m.position AS position,
+              m.pinned_at AS pinned_at
        FROM runs r LEFT JOIN conversation_meta m ON m.conversation_id = r.conversation_id AND m.project_id = r.project_id
-       WHERE r.project_id = ? AND r.conversation_id IS NOT NULL
-       GROUP BY r.conversation_id ORDER BY m.position IS NOT NULL, m.position, MAX(r.id) DESC`
+       WHERE r.project_id = ? AND r.conversation_id IS NOT NULL AND m.deleted_at IS NULL
+       GROUP BY r.conversation_id
+       ORDER BY m.pinned_at IS NULL, m.position IS NOT NULL, m.position, MAX(r.id) DESC`
     )
     .all(Number(projectId));
   const statusOf = db.prepare('SELECT status FROM runs WHERE id = ?');
@@ -55,7 +75,69 @@ export function listConversations(projectId, activeConversationId = null) {
     last_status: statusOf.get(c.last_run)?.status ?? null,
     running: c.id === activeConversationId,
     has_messages: c.messages > 0,
+    pinned: Boolean(c.pinned_at),
+    pinned_at: c.pinned_at ?? null,
   }));
+}
+
+/** A conversation of this project, including one that is deleted; null for another project's or an unknown number. */
+export function getConversation(projectId, conversationId) {
+  const row = db
+    .prepare(
+      `SELECT r.conversation_id AS id, m.pinned_at, m.deleted_at
+       FROM runs r LEFT JOIN conversation_meta m ON m.conversation_id = r.conversation_id AND m.project_id = r.project_id
+       WHERE r.project_id = ? AND r.conversation_id = ? GROUP BY r.conversation_id`
+    )
+    .get(Number(projectId), Number(conversationId));
+  if (!row) return null;
+  return {
+    id: row.id,
+    title: conversationTitle(row.id),
+    pinned: Boolean(row.pinned_at),
+    pinned_at: row.pinned_at ?? null,
+    deleted: Boolean(row.deleted_at),
+    deleted_at: row.deleted_at ?? null,
+  };
+}
+
+function requireConversation(projectId, conversationId) {
+  const conversation = getConversation(projectId, conversationId);
+  if (!conversation) throw new ConversationError('This conversation was not found.', 404);
+  return conversation;
+}
+
+/** Writes only the given metadata fields; the dragged position and the other fields stay as they were. */
+function saveConversationFields(projectId, conversationId, fields) {
+  const keys = Object.keys(fields);
+  if (!keys.length) return;
+  db.prepare(
+    `INSERT INTO conversation_meta (conversation_id, project_id, ${keys.join(', ')})
+     VALUES (?, ?, ${keys.map(() => '?').join(', ')})
+     ON CONFLICT(conversation_id) DO UPDATE SET ${keys.map((key) => `${key} = excluded.${key}`).join(', ')}`
+  ).run(Number(conversationId), Number(projectId), ...keys.map((key) => fields[key]));
+}
+
+/** Changes the owner's title and/or whether the chat is pinned. Empty or null title means the automatic one. */
+export function updateConversation(projectId, conversationId, changes) {
+  const current = requireConversation(projectId, conversationId);
+  const fields = {};
+  if ('title' in changes) {
+    if (changes.title !== null && typeof changes.title !== 'string') throw new ConversationError('A chat title must be text or null.');
+    fields.title = cleanConversationTitle(changes.title) || null;
+  }
+  if ('pinned' in changes) {
+    if (typeof changes.pinned !== 'boolean') throw new ConversationError('Pinned must be true or false.');
+    fields.pinned_at = changes.pinned ? current.pinned_at ?? now() : null;
+  }
+  saveConversationFields(projectId, conversationId, fields);
+  return requireConversation(projectId, conversationId);
+}
+
+/** Hides a chat without touching its runs, or brings it back. */
+export function setConversationDeleted(projectId, conversationId, deleted) {
+  requireConversation(projectId, conversationId);
+  saveConversationFields(projectId, conversationId, { deleted_at: deleted ? now() : null });
+  return requireConversation(projectId, conversationId);
 }
 
 /** A project's most recently active conversations, newest first, whatever their order in the sidebar. */

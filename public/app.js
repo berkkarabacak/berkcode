@@ -186,7 +186,7 @@ const sidebar = {
   collapsedFolders: storedSet('collapsedFolders'),
   showAll: new Set(),
   // What the sidebar shows now, by number (a drag moves these): the folders, the projects of each list (by folder; 0
-  // for the projects in none), and each project's chats.
+  // for the projects in none), and each project's chats (with whether each is pinned).
   drawnFolders: [],
   drawnLists: new Map(),
   drawnChats: new Map(),
@@ -245,17 +245,19 @@ function refreshSidebarSoon() {
 const needsAttention = (p) => !p.folder_exists || (!p.enabled && p.consecutive_failures >= 3 && p.paused_reason);
 
 // Folders, projects and chats are dragged to another place in the sidebar (js/sortable.js): a folder by its name, a
-// project by its name (also into another folder, or out of its folder), a chat within its project.
+// project by its name (also into another folder, or out of its folder), a chat within its pinned or unpinned group.
 const sorting = makeSortable($('#side-projects'), sortableFor, { onIdle: () => sidebar.redraw && renderSidebar() });
 
-/** What a pressed or focused element in the sidebar may be dragged as: a folder, a project, or a chat within its project. */
+/** What a pressed or focused element in the sidebar may be dragged as: a folder, a project, or a chat within its group. */
 function sortableFor(el) {
   if (el.closest?.('.side-menu-btn')) return null; // the ⋯ button opens its menu
-  const chat = el.closest?.('.side-chat[data-chat]');
+  const chat = el.closest?.('.side-chat-row[data-chat]');
   if (chat) {
     const group = chat.closest('.side-project');
     const projectId = Number(group.dataset.project);
-    return { item: chat, items: $$('.side-chat[data-chat]', group), done: (from, to, how) => moveChat(projectId, from, to, how) };
+    const pinned = chat.dataset.pinned === '1';
+    const items = $$('.side-chat-row[data-chat]', group).filter((row) => (row.dataset.pinned === '1') === pinned);
+    return { item: chat, items, done: (from, to, how) => moveChat(projectId, pinned, from, to, how) };
   }
   const head = el.closest?.('.side-project-head');
   if (head) {
@@ -371,13 +373,17 @@ function putProject(projectId, target, rect = null) {
   saveOrder('/api/order/projects', all, { move: { project: projectId, folder: folder || null } });
 }
 
-/** A chat was moved within its project. Its chats past the ones shown (before "Show all") keep their places. */
-function moveChat(projectId, from, to, how) {
-  const ids = moved(sidebar.drawnChats.get(projectId) ?? [], from, to);
-  sidebar.conversations.set(projectId, inOrder(sidebar.conversations.get(projectId) ?? [], ids));
+/** A chat moves only within its pinned or unpinned group; chats beyond "Show all" keep their places. */
+function moveChat(projectId, pinned, from, to, how) {
+  // As drawn, not as loaded: a chat that started during the drag would shift the places.
+  const drawn = sidebar.drawnChats.get(projectId) ?? [];
+  const group = (isPinned) => drawn.filter((c) => c.pinned === isPinned).map((c) => c.id);
+  const ids = moved(group(pinned), from, to);
+  const all = pinned ? [...ids, ...group(false)] : [...group(true), ...ids];
+  sidebar.conversations.set(projectId, inOrder(sidebar.conversations.get(projectId) ?? [], all));
   renderSidebar();
-  if (how === 'key') $(`.side-chat[data-chat="${ids[to]}"]`)?.focus();
-  saveOrder(`/api/order/projects/${projectId}/conversations`, ids);
+  if (how === 'key') $(`[data-chat-link="${ids[to]}"]`)?.focus();
+  saveOrder(`/api/order/projects/${projectId}/conversations`, all);
 }
 
 function moveFolder(from, to, how) {
@@ -412,10 +418,10 @@ async function saveOrder(url, ids, extra = {}) {
 }
 
 /**
- * Asks for a folder's name in a small dialog and hands it to `save` (which may refuse it: its message is shown and the
- * dialog stays). Resolves with what `save` returned, or null when the owner cancels.
+ * Asks for a name in a small dialog and hands it to `save` (which may refuse it: its message is shown and the dialog
+ * stays). Resolves with what `save` returned, or null when the owner cancels. `allowEmpty` is for automatic chat titles.
  */
-function askFolderName(title, value, okLabel, save) {
+function askName(title, value, okLabel, save, { allowEmpty = false } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result) => {
@@ -425,16 +431,17 @@ function askFolderName(title, value, okLabel, save) {
     };
     modal(
       `<h2>${esc(title)}</h2>
-       <form id="folder-form" novalidate>
-         <label for="folder-name">Name</label>
-         <input id="folder-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" value="${esc(value)}" />
-         <p class="form-error" id="folder-error" role="alert"></p>
+       <form id="name-form" novalidate>
+         <label for="name-input">Name</label>
+         <input id="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false" value="${esc(value)}" />
+         ${allowEmpty ? '<p class="muted small">Leave the name empty to use the automatic title.</p>' : ''}
+         <p class="form-error" id="name-error" role="alert"></p>
          <div class="row" style="justify-content:flex-end"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${esc(okLabel)}</button></div>
        </form>`,
       (el, close) => {
         el.classList.add('modal-small');
-        const input = $('#folder-name', el);
-        const error = $('#folder-error', el);
+        const input = $('#name-input', el);
+        const error = $('#name-error', el);
         input.focus();
         input.select();
         $('[data-close]', el).addEventListener('click', () => finish(null));
@@ -445,10 +452,10 @@ function askFolderName(title, value, okLabel, save) {
           close();
           finish(null);
         });
-        $('#folder-form', el).addEventListener('submit', async (e) => {
+        $('#name-form', el).addEventListener('submit', async (e) => {
           e.preventDefault();
           const name = input.value.trim();
-          if (!name) {
+          if (!name && !allowEmpty) {
             error.textContent = 'Give the folder a name.';
             input.focus();
             return;
@@ -479,7 +486,7 @@ function askFolderName(title, value, okLabel, save) {
 
 /** A new folder (from the button by "Projects", or from a project's menu: `projectId` then goes into it). */
 async function newFolder(projectId = null) {
-  const folder = await askFolderName('New folder', '', 'Create folder', (name) => sidebarSave(() => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID })));
+  const folder = await askName('New folder', '', 'Create folder', (name) => sidebarSave(() => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID })));
   if (!folder) return;
   sidebar.collapsedFolders.delete(folder.id);
   await refreshSidebar().catch(() => {});
@@ -492,7 +499,7 @@ async function newFolder(projectId = null) {
 }
 
 async function renameSidebarFolder(f) {
-  const renamed = await askFolderName('Rename folder', f.name, 'Rename', (name) => sidebarSave(() => api('PUT', `/api/sidebar-folders/${f.id}`, { name, page: PAGE_ID })));
+  const renamed = await askName('Rename folder', f.name, 'Rename', (name) => sidebarSave(() => api('PUT', `/api/sidebar-folders/${f.id}`, { name, page: PAGE_ID })));
   if (!renamed) return;
   state.folders = state.folders.map((x) => (x.id === f.id ? { ...x, name: renamed.name } : x));
   renderSidebar();
@@ -538,6 +545,70 @@ function projectMenu(button, p) {
   openMenu(button, items, { onClose: menuClosed });
 }
 
+function showConversationChange(projectId, updated) {
+  const chats = (sidebar.conversations.get(projectId) ?? []).map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
+  sidebar.conversations.set(projectId, [...chats.filter((c) => c.pinned), ...chats.filter((c) => !c.pinned)]);
+  renderSidebar();
+  if (state.route?.name === 'project' && state.route.id === projectId) renderProjectHeader();
+}
+
+async function renameChat(p, c) {
+  const renamed = await askName(
+    'Rename chat',
+    c.title,
+    'Rename',
+    // Left as it was: an automatic title is not made the owner's own (it would stay when it should still change).
+    (title) => (title === c.title ? c : sidebarSave(() => api('PUT', `/api/projects/${p.id}/conversations/${c.id}`, { title, page: PAGE_ID }))),
+    { allowEmpty: true }
+  );
+  if (!renamed) return;
+  showConversationChange(p.id, renamed);
+  $(`[data-chat-link="${c.id}"]`)?.focus({ preventScroll: true }); // its row: the ⋯ button is hidden until then
+}
+
+async function setChatPinned(p, c, pinned) {
+  const updated = await attempt(() => sidebarSave(() => api('PUT', `/api/projects/${p.id}/conversations/${c.id}`, { pinned, page: PAGE_ID })));
+  if (!updated) return;
+  showConversationChange(p.id, updated);
+  await refreshSidebar().catch(() => {});
+  $(`[data-chat-link="${c.id}"]`)?.focus({ preventScroll: true }); // its row: the ⋯ button is hidden until then
+}
+
+async function deleteChat(p, c) {
+  const yes = await confirmModal(
+    `Delete chat "${c.title}"?`,
+    'The chat is removed from the list. The project files and notes stay. You can still open it from the Runs history and bring it back.',
+    'Delete chat'
+  );
+  if (!yes) return;
+  const deleted = await attempt(() => sidebarSave(() => api('DELETE', `/api/projects/${p.id}/conversations/${c.id}`, { page: PAGE_ID })));
+  if (!deleted) return;
+  sidebar.conversations.set(p.id, (sidebar.conversations.get(p.id) ?? []).filter((x) => x.id !== c.id));
+  renderSidebar();
+  const r = state.route;
+  if (r?.name === 'project' && r.id === p.id && r.tab === 'chat' && r.chat === String(c.id)) location.hash = `#/project/${p.id}/chat/new`;
+}
+
+async function restoreChat(projectId, conversationId) {
+  const restored = await attempt(() => sidebarSave(() => api('POST', `/api/projects/${projectId}/conversations/${conversationId}/restore`, { page: PAGE_ID })), 'Chat brought back.');
+  if (!restored) return;
+  await refreshSidebar().catch(() => {});
+  const r = state.route;
+  if (r?.name === 'project' && r.id === projectId && r.tab === 'chat' && r.chat === String(conversationId)) await renderProject();
+}
+
+function chatMenu(button, p, c) {
+  openMenu(
+    button,
+    [
+      { label: 'Rename…', icon: 'edit', run: () => renameChat(p, c) },
+      { label: c.pinned ? 'Unpin' : 'Pin', icon: 'pin', run: () => setChatPinned(p, c, !c.pinned) },
+      { label: 'Delete chat…', icon: 'trash', danger: true, run: () => deleteChat(p, c) },
+    ],
+    { onClose: menuClosed }
+  );
+}
+
 /** Data that came while a menu was open is shown once it closes. */
 const menuClosed = () => sidebar.redraw && renderSidebar();
 
@@ -551,7 +622,7 @@ function renderSidebar() {
   const lists = projectLists();
   sidebar.drawnFolders = state.folders.map((f) => f.id);
   sidebar.drawnLists = new Map([...lists].map(([key, list]) => [key, list.map((p) => p.id)]));
-  sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map((c) => c.id)]));
+  sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map(({ id, pinned }) => ({ id, pinned }))]));
   const r = state.route ?? {};
   const box = $('#side-projects');
   const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
@@ -604,13 +675,21 @@ function renderSidebar() {
       if (p) projectMenu(b, p);
     })
   );
+  $$('[data-chat-menu]', box).forEach((b) =>
+    b.addEventListener('click', () => {
+      const group = b.closest('.side-project');
+      const p = state.projects.find((x) => x.id === Number(group.dataset.project));
+      const c = (sidebar.conversations.get(p?.id) ?? []).find((x) => x.id === Number(b.dataset.chatMenu));
+      if (p && c) chatMenu(b, p, c);
+    })
+  );
   $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name));
 }
 
 /** Where a focused element of the sidebar is found again after the sidebar is drawn anew. */
 function focusTarget(el) {
   const project = el.closest('.side-project')?.dataset.project;
-  for (const key of ['chat', 'toggleProject', 'toggleFolder', 'folderMenu', 'projectMenu', 'more']) {
+  for (const key of ['chat', 'chatLink', 'chatMenu', 'toggleProject', 'toggleFolder', 'folderMenu', 'projectMenu', 'more']) {
     if (el.dataset[key]) return `[data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${el.dataset[key]}"]`;
   }
   if (!project) return null;
@@ -645,7 +724,10 @@ function projectGroupHtml(p, r) {
   const open = !sidebar.collapsed.has(p.id);
   const here = r.name === 'project' && r.id === p.id;
   const chats = sidebar.conversations.get(p.id) ?? [];
-  const shown = sidebar.showAll.has(p.id) ? chats : chats.slice(0, SIDEBAR_CHATS);
+  const pinned = chats.filter((c) => c.pinned);
+  const unpinned = chats.filter((c) => !c.pinned);
+  // Pinned chats are always shown; the limit applies to the rest.
+  const shown = sidebar.showAll.has(p.id) ? chats : [...pinned, ...unpinned.slice(0, SIDEBAR_CHATS)];
   const dot = p.active_run_id
     ? '<span class="side-dot working" title="Working now"></span>'
     : needsAttention(p)
@@ -660,10 +742,16 @@ function projectGroupHtml(p, r) {
       </div>
       ${open ? `<div class="side-chats">
         <a class="side-chat new ${here && r.chat === 'new' ? 'active' : ''}" href="#/project/${p.id}/chat/new">${icon('plus', 14)}<span>New chat</span></a>
-        ${shown.map((c) => `<a class="side-chat ${here && r.tab === 'chat' && r.chat === String(c.id) ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat="${c.id}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
-            <span class="side-chat-title">${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}${esc(c.title)}</span>
-            <span class="side-chat-when">${esc(shortAgo(c.last_active))}</span></a>`).join('')}
-        ${chats.length > SIDEBAR_CHATS ? `<button class="side-more" data-more="${p.id}">${sidebar.showAll.has(p.id) ? 'Show fewer' : `Show all ${chats.length}`}</button>` : ''}
+        ${shown.map((c) => {
+          const active = here && r.tab === 'chat' && r.chat === String(c.id);
+          return `<div class="side-chat-row ${active ? 'active' : ''}" data-chat="${c.id}" data-pinned="${c.pinned ? 1 : 0}">
+            <a class="side-chat ${active ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat-link="${c.id}" draggable="false" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
+              <span class="side-chat-title">${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}${esc(c.title)}</span>
+              <span class="side-chat-when">${esc(shortAgo(c.last_active))}</span></a>
+            <button class="side-menu-btn" data-chat-menu="${c.id}" aria-label="Rename, pin or delete chat ${esc(c.title)}" title="Rename, pin or delete">${icon('dots', 16)}</button>
+          </div>`;
+        }).join('')}
+        ${unpinned.length > SIDEBAR_CHATS ? `<button class="side-more" data-more="${p.id}">${sidebar.showAll.has(p.id) ? 'Show fewer' : `Show all ${chats.length}`}</button>` : ''}
       </div>` : ''}
     </div>`;
 }
@@ -766,7 +854,7 @@ async function renderProject() {
   view.innerHTML = `<header class="project-top" id="project-header"></header><div id="tab-content" class="tab-content ${r.tab === 'chat' ? 'is-chat' : 'is-page'}"></div>`;
   renderProjectHeader();
   const content = $('#tab-content');
-  if (r.tab === 'chat') await renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), { focusRun: r.run, stale });
+  if (r.tab === 'chat') await renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), { focusRun: r.run, stale, restore: restoreChat });
   else if (r.tab === 'setup') await renderSetupTab(content);
   else if (r.tab === 'memory') await renderMemoryTab(content);
   else await renderRunsTab(content);

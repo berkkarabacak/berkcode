@@ -40,24 +40,25 @@ export function closeChat() {
 }
 
 /** Shows a conversation (a number) or a new, empty one ('new') in `el`. */
-export async function renderChat(el, project, conversationId, { focusRun = null, stale = () => false } = {}) {
+export async function renderChat(el, project, conversationId, { focusRun = null, stale = () => false, restore = null } = {}) {
   closeChat();
   const isNew = conversationId === 'new';
   const data = isNew ? null : await api('GET', `/api/projects/${project.id}/conversations/${conversationId}`);
   if (stale()) return;
-  const writable = isNew || data.current;
+  const writable = !data?.deleted && (isNew || data.current);
   el.innerHTML = `
     <div class="chat">
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat-inner">
           ${isNew ? introHtml(project) : ''}
+          ${data?.deleted ? `<div class="note info deleted-chat">${icon('trash', 14)}<span>This chat was deleted.</span><button type="button" class="small" id="restore-chat">Bring it back</button></div>` : ''}
           ${data?.earlier ? `<div class="earlier"><button class="linklike" id="load-earlier">Show ${data.earlier} earlier session${data.earlier === 1 ? '' : 's'}</button></div>` : ''}
           <div id="turns"></div>
           <div id="working"></div>
           <div id="moved"></div>
         </div>
       </div>
-      ${writable ? composerHtml(project, isNew) : readOnlyHtml(project)}
+      ${writable ? composerHtml(project, isNew) : data?.deleted ? '' : readOnlyHtml(project)}
     </div>`;
   view = {
     projectId: project.id,
@@ -77,6 +78,17 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
   renderQueue();
   renderWorking();
   if (writable) wireComposer(isNew);
+  $('#restore-chat', el)?.addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    try {
+      await restore?.(project.id, Number(conversationId));
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  });
   $('#load-earlier', el)?.addEventListener('click', () => loadEarlier(data.runs[0]?.id));
   $$('[data-suggest]', el).forEach((b) =>
     b.addEventListener('click', () => {
@@ -95,6 +107,7 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
   } else {
     scrollToBottom(true);
   }
+  return data;
 }
 
 function introHtml(project) {

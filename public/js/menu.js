@@ -1,4 +1,4 @@
-// A small menu that opens under a button (the ⋯ of a folder or a project in the sidebar). One at a time; it closes on
+// A small menu that opens under a button (the ⋯ of a folder, a project or a chat in the sidebar). One at a time; it closes on
 // a choice, a click elsewhere, Escape or Tab, and the arrow keys move between its items.
 import { esc, icon } from './util.js';
 
