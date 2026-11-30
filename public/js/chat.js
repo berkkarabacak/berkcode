@@ -506,7 +506,9 @@ function wireComposer(isNew) {
   const key = `${view.projectId}:${view.conversationId}`;
   const resize = () => {
     input.style.height = 'auto';
-    input.style.height = `${Math.min(input.scrollHeight, 260)}px`;
+    const contentHeight = input.scrollHeight;
+    input.style.height = `${Math.min(contentHeight, 260)}px`;
+    input.style.overflowY = contentHeight > 260 ? 'auto' : 'hidden';
     send.disabled = !input.value.trim();
   };
   input.value = loadDraft(key);
