@@ -640,22 +640,30 @@ function orderIds(body) {
 }
 
 /**
- * Dragging in the sidebar: the projects in their new order (all of them, in folders or not). With "move":
- * { "project": 3, "folder": 2 } (or "folder": null for none), that project goes into that sidebar folder at the same
- * time: dragged into a folder, or out of one. Other open pages redraw their sidebar.
+ * Dragging or selecting in the sidebar: the projects in their new order (all of them, in folders or not). With "move":
+ * { "project": 3, "folder": 2 } (or "folder": null for none), one project changes folder at the same time. "moves"
+ * is a list of those objects for a selection. Every project and folder is checked before anything changes.
  */
 app.put('/api/order/projects', wrap((req) => {
   const ids = orderIds(req.body);
   const move = req.body.move;
-  if (move !== undefined && move !== null) {
-    const folder = move?.folder;
-    if (typeof move !== 'object' || !Number.isSafeInteger(move.project) || !(folder === null || (Number.isSafeInteger(folder) && folder > 0))) {
+  const moves = req.body.moves;
+  if (moves !== undefined && move !== undefined) {
+    throw httpError(400, 'Send either "move" for one project or "moves" for several, not both.');
+  }
+  if (moves !== undefined && (!Array.isArray(moves) || moves.length > 100_000)) {
+    throw httpError(400, 'Send the projects and their folders as a list in "moves".');
+  }
+  const changes = moves !== undefined ? moves : move == null ? [] : [move];
+  for (const change of changes) {
+    const folder = change?.folder;
+    if (!change || typeof change !== 'object' || !Number.isSafeInteger(change.project) || !(folder === null || (Number.isSafeInteger(folder) && folder > 0))) {
       throw httpError(400, 'Say which project goes into which folder, for example "move": { "project": 3, "folder": 2 }, or "folder": null for none.');
     }
-    requireProject(move.project);
+    requireProject(change.project);
     if (folder !== null && !getFolder(folder)) throw httpError(404, 'There is no such folder: it was deleted meanwhile.');
   }
-  setProjectOrder(ids, move ?? null);
+  setProjectOrder(ids, moves === undefined ? move ?? null : null, moves === undefined ? [] : changes);
   emit('sidebar-changed', { by: savedBy(req.body) });
 }));
 
@@ -713,17 +721,19 @@ app.put('/api/projects/:id/conversations/:cid', wrap((req) => {
 app.delete('/api/projects/:id/conversations/:cid', wrap((req) => {
   const p = requireProject(req.params.id);
   const conversation = requireConversation(p.id, req.params.cid);
+  // Asked again (a page that did not know yet): what deleting it changed stays remembered.
+  if (conversation.deleted) return conversation;
   if (activeConversationId(p.id) === conversation.id) throw httpError(409, 'This chat is running now. Wait until it has finished (or stop it), then delete it.');
   const current = p.conversation_id === conversation.id;
   if (current && queuedMessages(p.id).length) {
     throw httpError(409, "This is the project's current chat and messages are waiting in its queue. Remove or send them first.");
   }
-  const deleted = setConversationDeleted(p.id, conversation.id, true);
-  // Never continue the deleted chat's agent session: the next message or scheduled run starts a new chat.
-  if (current) {
-    setProjectFields(p.id, { conversation_id: null, fresh_pending: 1 });
-    emit('projects-changed', {});
-  }
+  // Remember how to make this the current chat again, but only while nothing newer has taken its place.
+  const previous = current
+    ? { session_id: p.session_id, fresh_pending: p.fresh_after_failure ? 2 : p.fresh_pending ? 1 : 0 }
+    : null;
+  const deleted = setConversationDeleted(p.id, conversation.id, true, previous);
+  if (current) emit('projects-changed', {});
   emit('sidebar-changed', { by: savedBy(req.body) });
   return deleted;
 }));
@@ -732,6 +742,7 @@ app.post('/api/projects/:id/conversations/:cid/restore', wrap((req) => {
   const p = requireProject(req.params.id);
   requireConversation(p.id, req.params.cid);
   const conversation = setConversationDeleted(p.id, req.params.cid, false);
+  if (p.conversation_id !== conversation.id && getProject(p.id).conversation_id === conversation.id) emit('projects-changed', {});
   emit('sidebar-changed', { by: savedBy(req.body) });
   return conversation;
 }));

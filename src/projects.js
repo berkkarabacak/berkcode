@@ -90,14 +90,15 @@ export function listProjects() {
  * The owner dragged the projects into this order: `ids` from the top (all of them, in or out of sidebar folders: a
  * folder shows its projects in this order too). Numbers of projects that are not here (deleted meanwhile) are left
  * out; projects missing from `ids` (made meanwhile) come first again, as new ones do. With `move`
- * ({ project, folder }), that project is put in that sidebar folder (folder null: in none) at the same time.
+ * ({ project, folder }), or several `moves`, the projects are put in those sidebar folders (folder null: in none)
+ * at the same time. The order and all folder changes are one transaction.
  */
-export function setProjectOrder(ids, move = null) {
+export function setProjectOrder(ids, move = null, moves = []) {
   const known = new Set(db.prepare('SELECT id FROM projects').all().map((r) => r.id));
   const order = [...new Set(ids.map(Number))].filter((id) => known.has(id));
   const place = db.prepare('UPDATE projects SET position = ? WHERE id = ?');
   transaction(() => {
-    if (move) setSidebarFolder(move.project, move.folder);
+    for (const change of move ? [move] : moves) setSidebarFolder(change.project, change.folder);
     db.prepare('UPDATE projects SET position = NULL').run();
     order.forEach((id, i) => place.run(i, id));
   });

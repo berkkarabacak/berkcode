@@ -339,6 +339,27 @@ test('the real server renames, pins, soft-deletes and restores chats and refuses
     assert.equal(detail.deleted, true);
     assert.equal(detail.current, false);
     await ok('POST', `/api/projects/${p.id}/conversations/${first}/restore`, { page: 'restore-current' });
+    let currentProject = await ok('GET', `/api/projects/${p.id}`);
+    assert.equal(currentProject.conversation_id, first, 'an untouched deleted current chat becomes current again');
+    assert.equal(currentProject.fresh_pending, false, 'its previous fresh-session setting comes back too');
+
+    setProjectFields(p.id, { fresh_pending: 1 });
+    await ok('DELETE', `/api/projects/${p.id}/conversations/${first}`, { page: 'delete-current-fresh' });
+    await ok('DELETE', `/api/projects/${p.id}/conversations/${first}`, { page: 'delete-again' }); // asked twice: no harm
+    await ok('POST', `/api/projects/${p.id}/conversations/${first}/restore`, { page: 'restore-current-fresh' });
+    currentProject = await ok('GET', `/api/projects/${p.id}`);
+    assert.equal(currentProject.conversation_id, first);
+    assert.equal(currentProject.fresh_pending, true, 'a previously requested fresh session stays requested');
+
+    await ok('DELETE', `/api/projects/${p.id}/conversations/${first}`, { page: 'delete-before-new-run' });
+    const newer = await call(port, 'POST', `/api/projects/${p.id}/chat`, { message: 'A newer chat' });
+    assert.equal(newer.status, 200, JSON.stringify(newer.json));
+    assert.notEqual(newer.json.conversationId, first);
+    await waitForHttpRun(port, newer.json.runId);
+    await ok('POST', `/api/projects/${p.id}/conversations/${first}/restore`, { page: 'restore-after-new-run' });
+    currentProject = await ok('GET', `/api/projects/${p.id}`);
+    assert.equal(currentProject.conversation_id, newer.json.conversationId, 'restoring an older chat never displaces a newer run');
+    assert.equal(getConversation(p.id, first).deleted, false, 'the older chat itself still comes back');
 
     setProjectFields(other.id, { conversation_id: foreign });
     const running = await call(port, 'POST', `/api/projects/${other.id}/chat`, { message: '[fake:slow] Keep this chat running' });

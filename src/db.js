@@ -252,6 +252,7 @@ db.exec('CREATE INDEX IF NOT EXISTS conversation_meta_project ON conversation_me
 addColumnIfMissing('conversation_meta', 'title', 'TEXT');
 addColumnIfMissing('conversation_meta', 'pinned_at', 'TEXT');
 addColumnIfMissing('conversation_meta', 'deleted_at', 'TEXT');
+addColumnIfMissing('conversation_meta', 'restore_state', 'TEXT');
 // Folders in the sidebar that the owner puts projects in (src/sidebarFolders.js). Not folders on disk: a project's own
 // folder is projects.folder. A project is in one sidebar folder or in none (empty).
 db.exec(`CREATE TABLE IF NOT EXISTS sidebar_folders (
