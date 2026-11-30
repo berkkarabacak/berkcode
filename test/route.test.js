@@ -17,6 +17,7 @@ test("a project's chat, its conversations and its sessions", () => {
   assert.deepEqual(parseRoute('#/project/7/chat/new'), chat({ chat: 'new' }));
   assert.deepEqual(parseRoute('#/project/7/chat/12'), chat({ chat: '12' }));
   assert.deepEqual(parseRoute('#/project/7/chat/12/run/30'), chat({ chat: '12', run: 30 }));
+  assert.deepEqual(parseRoute('#/project/7/chat/12/run/30/message/4'), chat({ chat: '12', run: 30, log: 4 }));
   assert.deepEqual(parseRoute('#/project/7/runs'), { name: 'project', id: 7, tab: 'runs', chat: null });
   assert.deepEqual(parseRoute('#/project/7/setup'), { name: 'project', id: 7, tab: 'setup', chat: null });
   assert.deepEqual(parseRoute('#/project/7/nonsense'), { name: 'project', id: 7, tab: 'chat', chat: null }, 'an unknown tab opens the chat');

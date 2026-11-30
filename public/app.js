@@ -8,7 +8,7 @@ import {
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
-import { openMenu, menuOpen } from './js/menu.js';
+import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 
 const view = $('#view');
 /** A limit as the forms show it: 0 means no limit. */
@@ -195,6 +195,17 @@ const sidebar = {
   redraw: false, // new data came while an item was dragged or a menu was open: drawn once that is over
   moves: 0, // the owner's moves so far, and the ones still being saved: data loaded meanwhile may be older
   saving: 0,
+  search: {
+    active: false,
+    results: null,
+    error: '',
+    selected: -1,
+    timer: null,
+    request: 0,
+    returnFocus: null,
+    returnTarget: null,
+    openedSidebar: false,
+  },
 };
 state.folders = [];
 const SIDEBAR_CHATS = 6;
@@ -907,6 +918,206 @@ function chatMenu(button, p, c) {
 /** Data that came while a menu was open is shown once it closes. */
 const menuClosed = () => sidebar.redraw && renderSidebar();
 
+const searchInput = $('#side-search');
+
+function searchSnippetHtml(message) {
+  let html = '';
+  let at = 0;
+  for (const range of message.marks ?? []) {
+    const [start, length] = Array.isArray(range) ? range : [];
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || length < 1 || start < at || start + length > message.snippet.length) continue;
+    html += `${esc(message.snippet.slice(at, start))}<mark>${esc(message.snippet.slice(start, start + length))}</mark>`;
+    at = start + length;
+  }
+  return html + esc(message.snippet.slice(at));
+}
+
+function searchResultHref(kind, item) {
+  const project = `#/project/${item.project_id ?? item.id}`;
+  if (kind === 'projects') return project;
+  const chat = `${project}/chat/${item.id}`;
+  return kind === 'messages' ? `${chat}/run/${item.run_id}/message/${item.seq}` : chat;
+}
+
+function searchResultHtml(kind, item, index) {
+  const title = kind === 'projects' ? item.name : item.title;
+  return `<a class="side-search-result ${kind}" id="side-search-result-${index}" role="option" aria-selected="false" tabindex="-1" data-search-result="${index}" href="${searchResultHref(kind, item)}">
+    ${icon(kind === 'projects' ? 'folder' : 'chat', 15)}
+    <span class="side-search-result-text"><span class="side-search-result-title">${esc(title)}</span>
+      ${kind === 'projects' ? '' : `<span class="side-search-result-project">${esc(item.project_name)}</span>`}
+      ${kind === 'messages' ? `<span class="side-search-snippet">${searchSnippetHtml(item)}</span>` : ''}</span>
+  </a>`;
+}
+
+function renderSearchResults() {
+  const s = sidebar.search;
+  const box = $('#side-projects');
+  box.setAttribute('role', 'listbox');
+  box.setAttribute('aria-label', 'Search results');
+  box.setAttribute('aria-busy', String(!s.results && !s.error));
+  searchInput.setAttribute('aria-expanded', 'true');
+  if (!s.results && !s.error) {
+    box.innerHTML = '<div class="side-search-status" role="status">Searching…</div>';
+  } else if (s.error) {
+    box.innerHTML = `<div class="side-search-status" role="alert">${esc(s.error)}</div>`;
+  } else {
+    const groups = [
+      ['Projects', s.results.projects, 'projects'],
+      ['Chats', s.results.chats, 'chats'],
+      ['Messages', s.results.messages, 'messages'],
+    ];
+    let index = 0;
+    let any = false;
+    box.innerHTML = groups.map(([label, items, kind]) => {
+      if (!items.length) return '';
+      any = true;
+      const heading = `side-search-heading-${kind}`;
+      return `<section class="side-search-group" role="group" aria-labelledby="${heading}"><h2 id="${heading}">${label}<span>${items.length}</span></h2>
+        ${items.map((item) => searchResultHtml(kind, item, index++)).join('')}</section>`;
+    }).join('');
+    if (!any) box.innerHTML = '<div class="side-search-status" role="status">No matches</div>';
+  }
+  updateSearchSelection();
+}
+
+function updateSearchSelection() {
+  const s = sidebar.search;
+  const options = $$('.side-search-result', $('#side-projects'));
+  if (s.selected >= options.length) s.selected = -1;
+  for (const option of options) {
+    const active = Number(option.dataset.searchResult) === s.selected;
+    option.classList.toggle('active', active);
+    option.setAttribute('aria-selected', String(active));
+  }
+  if (s.selected >= 0 && options[s.selected]) searchInput.setAttribute('aria-activedescendant', options[s.selected].id);
+  else searchInput.removeAttribute('aria-activedescendant');
+}
+
+async function runSidebarSearch() {
+  const s = sidebar.search;
+  const query = searchInput.value;
+  const request = ++s.request;
+  try {
+    const results = await api('GET', `/api/search?q=${encodeURIComponent(query)}`);
+    if (request !== s.request || !s.active || searchInput.value !== query) return;
+    s.results = results;
+    s.error = '';
+  } catch {
+    if (request !== s.request || !s.active || searchInput.value !== query) return;
+    s.results = null;
+    s.error = 'Search failed. Try again.';
+  }
+  s.selected = -1;
+  renderSidebar();
+}
+
+function rememberSearchFocus(element) {
+  if (element === searchInput) return;
+  const s = sidebar.search;
+  s.returnFocus = element;
+  s.returnTarget = element && $('#side-projects').contains(element) ? focusTarget(element) : null;
+}
+
+function focusSidebarSearch() {
+  const s = sidebar.search;
+  rememberSearchFocus(document.activeElement);
+  s.openedSidebar = window.matchMedia('(max-width: 900px)').matches && !document.body.classList.contains('side-open');
+  if (s.openedSidebar) document.body.classList.add('side-open');
+  closeMenu();
+  searchInput.focus({ preventScroll: true });
+  searchInput.select();
+}
+
+function clearSidebarSearch() {
+  const s = sidebar.search;
+  clearTimeout(s.timer);
+  s.request++;
+  s.active = false;
+  document.body.classList.remove('side-searching');
+  s.results = null;
+  s.error = '';
+  s.selected = -1;
+  searchInput.value = '';
+  searchInput.setAttribute('aria-expanded', 'false');
+  searchInput.removeAttribute('aria-activedescendant');
+  const box = $('#side-projects');
+  box.removeAttribute('role');
+  box.removeAttribute('aria-label');
+  box.removeAttribute('aria-busy');
+  if (s.openedSidebar) document.body.classList.remove('side-open');
+  renderSidebar();
+  if (s.returnTarget) $(s.returnTarget, box)?.focus({ preventScroll: true });
+  else if (s.returnFocus?.isConnected) s.returnFocus.focus({ preventScroll: true });
+  else searchInput.focus({ preventScroll: true });
+  s.returnFocus = null;
+  s.returnTarget = null;
+  s.openedSidebar = false;
+}
+
+searchInput.addEventListener('pointerdown', () => {
+  rememberSearchFocus(document.activeElement);
+  sidebar.search.openedSidebar = false;
+});
+searchInput.addEventListener('focus', (e) => {
+  if (e.relatedTarget && e.relatedTarget !== searchInput) rememberSearchFocus(e.relatedTarget);
+});
+searchInput.addEventListener('input', () => {
+  const s = sidebar.search;
+  clearTimeout(s.timer);
+  s.request++;
+  s.active = searchInput.value.length > 0;
+  document.body.classList.toggle('side-searching', s.active);
+  s.results = null;
+  s.error = '';
+  s.selected = -1;
+  if (!s.active) {
+    searchInput.setAttribute('aria-expanded', 'false');
+    searchInput.removeAttribute('aria-activedescendant');
+  }
+  renderSidebar();
+  if (s.active) s.timer = setTimeout(runSidebarSearch, 200);
+});
+searchInput.addEventListener('keydown', (e) => {
+  const s = sidebar.search;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    clearSidebarSearch();
+    return;
+  }
+  const options = $$('.side-search-result', $('#side-projects'));
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && options.length) {
+    e.preventDefault();
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    s.selected = s.selected < 0 ? (step > 0 ? 0 : options.length - 1) : (s.selected + step + options.length) % options.length;
+    updateSearchSelection();
+    options[s.selected]?.scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter' && options.length) {
+    e.preventDefault();
+    options[s.selected < 0 ? 0 : s.selected].click();
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if ($('#modal-root').children.length) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    focusSidebarSearch();
+    return;
+  }
+  const typing = e.target.isContentEditable || e.target.closest?.('input, textarea, select, [contenteditable="true"]');
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing) {
+    e.preventDefault();
+    focusSidebarSearch();
+    return;
+  }
+  if (e.key === 'Escape' && sidebar.search.active && $('#side-projects').contains(document.activeElement) && !menuOpen()) {
+    e.preventDefault();
+    e.stopPropagation();
+    clearSidebarSearch();
+  }
+});
+
 function renderSidebar() {
   // Not under an item that is being dragged, or under an open menu: once that is over.
   if (sorting.busy() || menuOpen()) {
@@ -914,6 +1125,12 @@ function renderSidebar() {
     return;
   }
   sidebar.redraw = false;
+  if (sidebar.search.active) {
+    renderSearchResults();
+    renderSelectionBar();
+    $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (state.route ?? {}).name));
+    return;
+  }
   pruneSelection();
   const lists = projectLists();
   sidebar.drawnFolders = state.folders.map((f) => f.id);
@@ -921,6 +1138,9 @@ function renderSidebar() {
   sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map(({ id, pinned }) => ({ id, pinned }))]));
   const r = state.route ?? {};
   const box = $('#side-projects');
+  box.removeAttribute('role');
+  box.removeAttribute('aria-label');
+  box.removeAttribute('aria-busy');
   const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
   const loose = lists.get(0);
   box.innerHTML =
@@ -987,8 +1207,8 @@ function renderSelectionBar() {
   const bar = $('#side-selection');
   const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.selectionAction : null;
   const s = sidebar.selection;
-  bar.hidden = !s;
-  if (!s) {
+  bar.hidden = !s || sidebar.search.active;
+  if (!s || sidebar.search.active) {
     bar.innerHTML = '';
     return;
   }
@@ -1214,7 +1434,7 @@ async function renderProject() {
   view.innerHTML = `<header class="project-top" id="project-header"></header><div id="tab-content" class="tab-content ${r.tab === 'chat' ? 'is-chat' : 'is-page'}"></div>`;
   renderProjectHeader();
   const content = $('#tab-content');
-  if (r.tab === 'chat') await renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), { focusRun: r.run, stale, restore: restoreChat });
+  if (r.tab === 'chat') await renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), { focusRun: r.run, focusLog: r.log, stale, restore: restoreChat });
   else if (r.tab === 'setup') await renderSetupTab(content);
   else if (r.tab === 'memory') await renderMemoryTab(content);
   else await renderRunsTab(content);

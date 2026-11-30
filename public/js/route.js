@@ -21,7 +21,11 @@ export function parseRoute(hash) {
   if (parts[0] === 'project') {
     const id = Number(parts[1]);
     const tab = parts[2] || 'chat';
-    if (tab === 'chat') return { name: 'project', id, tab, chat: parts[3] ?? null, run: parts[4] === 'run' ? Number(parts[5]) : null };
+    if (tab === 'chat') {
+      const route = { name: 'project', id, tab, chat: parts[3] ?? null, run: parts[4] === 'run' ? Number(parts[5]) : null };
+      if (route.run && parts[6] === 'message') route.log = Number(parts[7]);
+      return route;
+    }
     // Links from earlier versions of the app.
     if (tab === 'live') return { name: 'project', id, tab: 'chat', chat: null };
     if (tab === 'runs' && parts[3]) return { name: 'project', id, tab: 'run-link', run: Number(parts[3]) };
