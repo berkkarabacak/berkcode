@@ -131,7 +131,7 @@ function introHtml(project) {
     ['Check for problems', 'Check the project for problems and fix the most important one.'],
   ];
   return `<div class="chat-intro">
-      <div class="intro-mark">${agentAvatar(project.agent)}</div>
+      <div class="intro-mark">${agentAvatar(project.agent, 24)}</div>
       <h1>What should ${label} do?</h1>
       <p class="muted">A new conversation starts a fresh ${label} session. ${label} reads the project's memory first, so it knows the brief, the plan and what earlier sessions did.</p>
       <div class="suggestions">${suggestions.map(([t, s]) => `<button type="button" data-suggest="${esc(s)}">${esc(t)}</button>`).join('')}</div>
@@ -195,7 +195,7 @@ function updateTurn(run) {
 
 function dividerHtml(run) {
   const label = run.trigger === 'schedule' ? 'Scheduled session' : run.trigger === 'manual' ? 'Session started with "Run now"' : 'Session';
-  return `<div class="turn-divider"><span>${icon('clock', 13)} ${label} · ${esc(fmtTime(run.started_at))} · Started by ${esc(run.started_by_label ?? 'Not recorded')}</span></div>`;
+  return `<div class="turn-divider"><span>${icon('clock', 13)} ${label} · ${esc(fmtTime(run.started_at))} · ${agentBadge(run.agent ?? view.project.agent)} · Started by ${esc(run.started_by_label ?? 'Not recorded')}</span></div>`;
 }
 
 function appendEntry(turn, e) {
