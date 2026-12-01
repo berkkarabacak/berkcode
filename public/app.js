@@ -1699,7 +1699,8 @@ function agentOptionsHtml(agent, info, project = {}) {
       </div>`;
   }
   if (agent === 'gemini') {
-    const models = info?.gemini?.models ?? [];
+    // "Auto" is the first option already.
+    const models = (info?.gemini?.models ?? []).filter((m) => m.id !== 'auto');
     const current = project.model || '';
     const options = ['<option value="">Best available (Auto)</option>']
       .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])

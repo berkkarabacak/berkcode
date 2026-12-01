@@ -88,8 +88,8 @@ async function chat() {
   use('run_shell_command', { command: 'echo hello' });
   output('hello');
   use('write_file', { file_path: 'hello.txt', content: 'Hello from Gemini.' });
-  // Give the runner time to stop at the step limit before the stand-in writes.
-  await sleep(100);
+  // Give the runner time to stop at the step limit before the stand-in writes (stopping a process is slower on Windows).
+  await sleep(1000);
   fs.writeFileSync('hello.txt', 'Hello from Gemini.');
   const call = async (method, params, id) => {
     const res = await fetch(url, {
