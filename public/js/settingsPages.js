@@ -89,7 +89,7 @@ function claudeCodePage({ serverMode, publicUrl, port }) {
         control: '<div class="setting-actions"><input type="text" id="token-name" maxlength="60" placeholder="Token name" required><button type="submit" class="primary" id="token-make">Make an access token</button></div>',
         detail: '<div id="token-result" role="status"></div>',
       })}
-    </form>`, 'Make a separate token for each person or computer. Keep tokens private. Changing the sign-in password removes all tokens.') : '';
+    </form>`, `Make a separate token for each person or computer. Keep tokens private. Changing the sign-in password removes all tokens. The same token also opens the read-only API at <code>${esc(publicUrl)}/api/v1</code>.`) : '';
   return `<div id="claude-code">${settingsSection('Connection', connect)}${tokens}</div>`;
 }
 

@@ -27,6 +27,7 @@ import { geminiHome, GEMINI_INSTALL } from './agents/geminiInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
+import { mountPublicApi } from './publicApi.js';
 import {
   listEntries, getEntry, memoryStore, searchMemory, entryHistory, historyVersion, ensureStandardEntries,
   exportMemory, importMemory, normalizePath, MemoryError,
@@ -1186,6 +1187,10 @@ mountMemoryMcp(app);
 // ---------- Claude Code: this app as its team of sub-agents (MCP at /api/mcp, see src/controlMcp.js) ----------
 
 mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, deleteProjectFromApp, restoreRunFolder, publishProject });
+
+// ---------- Read-only REST API for scripts and other agents ----------
+
+mountPublicApi(app, { wrap, requireProject, projectSummary, runRow });
 
 // ---------- Website preview: the project's own files, as the web version's "Open website" ----------
 

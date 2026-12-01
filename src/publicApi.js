@@ -1,0 +1,202 @@
+import { db } from './db.js';
+import { appVersion } from './paths.js';
+import { getSetting } from './settings.js';
+import { listProjects, monthCost, openRouterMonthCost, budgetPaused, isSubscription } from './projects.js';
+import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
+import { listModels } from './anthropicApi.js';
+import { subscriptionStatus } from './accounts.js';
+import { usageReport, workingNow } from './usage.js';
+import { queuedMessages } from './runner.js';
+import { getEntry, ensureStandardEntries, parsePlan } from './memory.js';
+import { recentConversations } from './conversations.js';
+import { repeatLimit } from './stuck.js';
+import { SERVER_MODE } from './serverMode.js';
+
+export const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
+export const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+export const scheduleText = (s) => `${s.schedule_text}${s.enabled ? '' : ' (off)'}`;
+const OUTCOMES = { success: 'done', running: 'working' };
+export const outcome = (status) => OUTCOMES[status] ?? status;
+export const queueItem = (m) => drop({ id: m.id, text: clip(m.text, 300), starts_new_chat: m.new_conversation || undefined, held: m.held_reason });
+const NO_LIMIT = 'no limit';
+export const limitsOf = (agent, limits) =>
+  drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: isSubscription(agent) ? undefined : limits.budgetUsd ?? NO_LIMIT });
+
+export function filesChanged(changed) {
+  if (!changed) return undefined;
+  const list = (k) => (changed[k]?.length ? changed[k].slice(0, 50) : undefined);
+  const out = drop({ added: list('added'), changed: list('changed'), removed: list('removed') });
+  return Object.keys(out).length ? out : 'none';
+}
+
+const readiness = (s) =>
+  s
+    ? drop({ ready: Boolean(s.installed && s.loggedIn), default_model: s.preferredModel, models: s.models?.map((m) => m.id), problem: s.installed && s.loggedIn ? undefined : s.message })
+    : { ready: false };
+
+/** The read model behind the MCP status tool. */
+export async function statusFacts() {
+  const [kimi, codex, gemini, claudeModels, openrouter, openRouterModels] = await Promise.all([
+    ...['kimi', 'codex', 'gemini'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
+    checkOpenRouterKey(), getSetting('openrouter_key') ? listOpenRouterModels().catch(() => null) : null,
+  ]);
+  const projects = listProjects();
+  return {
+    app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
+    claude: drop({
+      ready: Boolean(getSetting('api_key')),
+      default_model: getSetting('default_model'),
+      models: claudeModels?.models?.map((m) => m.id),
+      spent_this_month_usd: round2(monthCost()),
+      monthly_cap_usd: getSetting('monthly_cap_usd'),
+      paused_by_cap: budgetPaused() || undefined,
+    }),
+    kimi: readiness(kimi),
+    codex: readiness(codex),
+    gemini: readiness(gemini),
+    openrouter: drop({
+      ready: openrouter.ok && !budgetPaused('openrouter'),
+      problem: openrouter.ok ? undefined : openrouter.message,
+      default_model: openRouterModels?.default_model,
+      models: openRouterModels?.models.map((m) => m.id),
+      spent_this_month_usd: openRouterMonthCost(),
+      monthly_cap_usd: getSetting('openrouter_monthly_cap_usd'),
+      paused_by_cap: budgetPaused('openrouter') || undefined,
+      key_limit_remaining_usd: openrouter.remaining,
+    }),
+    stuck_check: {
+      minutes_without_work: getSetting('stuck_minutes') || 'off',
+      same_step_times_in_a_row: repeatLimit() || 'off',
+    },
+    projects: projects.length,
+    working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
+      id: w.project_id,
+      name: w.project,
+      started_at: w.since,
+      started_by: w.started_by_label,
+    })),
+  };
+}
+
+/** The read model behind the MCP list_projects tool. */
+export function projectListFacts(helpers) {
+  return listProjects().map((p) => {
+    const s = helpers.projectSummary(p);
+    return drop({
+      id: p.id,
+      name: p.name,
+      agent: p.agent,
+      model: p.agent === 'openrouter' ? p.model || s.last_run?.model : undefined,
+      github_repo: p.github_repo ?? undefined,
+      github_base: p.github_base ?? undefined,
+      working: Boolean(s.active_run_id),
+      queued_messages: s.queued.length || undefined,
+      schedule: scheduleText(s),
+      next_scheduled_session: p.enabled ? s.next_run : undefined,
+      last_session: s.last_run ? { id: s.last_run.id, status: outcome(s.last_run.status), started_at: s.last_run.started_at } : undefined,
+    });
+  });
+}
+
+/** The read model behind the MCP get_project tool. REST leaves queued message text out. */
+export function projectFacts(p, helpers, { includeQueueText = true } = {}) {
+  ensureStandardEntries(p.id);
+  const s = helpers.projectSummary(p);
+  const queue = s.queued.map(queueItem);
+  return drop({
+    id: p.id,
+    name: p.name,
+    agent: p.agent,
+    model: p.model || (p.agent === 'openrouter' ? s.last_run?.model : undefined),
+    effort: p.effort || undefined,
+    github_repo: p.github_repo ?? undefined,
+    github_base: p.github_base ?? undefined,
+    folder: p.folder,
+    working: Boolean(s.active_run_id),
+    active_session: s.active_run_id ?? undefined,
+    schedule: scheduleText(s),
+    paused_reason: p.paused_reason || undefined,
+    limits_per_session: limitsOf(p.agent, s.limits),
+    spent_this_month_usd: isSubscription(p.agent) ? undefined : round2(s.month_cost),
+    plan: parsePlan(getEntry(p.id, '/memories/plan.md')?.content).map((x) => `[${x.status}] ${x.text}`),
+    queue: includeQueueText ? queue : queue.map(({ text, ...item }) => item),
+    current_conversation_id: p.conversation_id ?? undefined,
+    conversations: recentConversations(p.id, 8).map((c) => ({ id: c.id, title: c.title, sessions: c.runs, last_active: c.last_active })),
+  });
+}
+
+/** A session allowlist: no messages, logs, model session id, summary or restore data. */
+export function runFacts(run, helpers) {
+  const row = helpers.runRow(run);
+  return {
+    id: row.id,
+    project_id: row.project_id,
+    conversation_id: row.conversation_id ?? null,
+    status: row.status,
+    started_at: row.started_at,
+    ended_at: row.ended_at ?? null,
+    cost_usd: isSubscription(row.agent) ? null : row.cost_usd ?? null,
+    steps: row.turns ?? null,
+    files_changed: filesChanged(row.changed_files) ?? null,
+    ...(row.github ? { github: row.github } : {}),
+  };
+}
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+function runLimit(raw) {
+  if (raw === undefined) return 20;
+  const text = String(raw);
+  if (!/^\d+$/.test(text) || Number(text) < 1 || !Number.isSafeInteger(Number(text))) {
+    throw httpError(400, 'The limit must be a whole number from 1 to 100.');
+  }
+  return Math.min(100, Number(text));
+}
+
+const USAGE_PERIODS = { today: 'today', '7d': '7days', '30d': '30days' };
+
+async function overview() {
+  const status = await statusFacts();
+  const agents = Object.fromEntries(['claude', 'kimi', 'codex', 'gemini', 'openrouter'].map((agent) => [agent, status[agent]]));
+  return {
+    version: appVersion(),
+    mode: SERVER_MODE ? 'web' : 'desktop',
+    agents,
+    working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
+      id: w.project_id,
+      name: w.project,
+      agent: w.agent,
+      started_at: w.since,
+      started_by: w.started_by_label,
+      queued_messages: w.queued,
+    })),
+    queued_messages: Object.fromEntries(listProjects().map((p) => [p.id, queuedMessages(p.id).length])),
+  };
+}
+
+export function mountPublicApi(app, helpers) {
+  const { wrap, requireProject } = helpers;
+  app.use('/api/v1', (req, res, next) => {
+    if (req.method !== 'GET') return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
+    next();
+  });
+
+  app.get('/api/v1/overview', wrap(overview));
+  app.get('/api/v1/projects', wrap(() => projectListFacts(helpers)));
+  app.get('/api/v1/projects/:id', wrap((req) => projectFacts(requireProject(req.params.id), helpers, { includeQueueText: false })));
+  app.get('/api/v1/projects/:id/runs', wrap((req) => {
+    const p = requireProject(req.params.id);
+    return db.prepare('SELECT * FROM runs WHERE project_id = ? ORDER BY id DESC LIMIT ?').all(p.id, runLimit(req.query.limit)).map((run) => runFacts(run, helpers));
+  }));
+  app.get('/api/v1/runs/:id', wrap((req) => {
+    const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
+    if (!run) throw httpError(404, 'Run not found');
+    return runFacts(run, helpers);
+  }));
+  app.get('/api/v1/usage', wrap((req) => {
+    const period = String(req.query.period || 'today');
+    if (!Object.hasOwn(USAGE_PERIODS, period)) throw httpError(400, 'The period must be today, 7d or 30d.');
+    return { ...usageReport(USAGE_PERIODS[period]), period };
+  }));
+}

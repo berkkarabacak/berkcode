@@ -1,7 +1,7 @@
 // Signing in, for the web version (server mode): one shared password for everybody. The password is kept only as a
 // scrypt hash; a signed-in browser holds a random session token in a cookie, of which only the SHA-256 is stored.
-// Claude Code uses an access token instead, which only opens its MCP server (/api/mcp). Wrong passwords and wrong
-// tokens are rate-limited per address and overall.
+// Claude Code uses an access token instead, which opens its MCP server (/api/mcp) and the read-only API (/api/v1).
+// Wrong passwords and wrong tokens are rate-limited per address and overall.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +15,7 @@ const SESSION_DAYS = 30;
 export const MIN_PASSWORD_LENGTH = 8;
 /** Claude Code's MCP server (src/controlMcp.js). In the web version it takes an access token instead of a session. */
 export const MCP_PATH = '/api/mcp';
+export const PUBLIC_API_PATH = '/api/v1';
 const MAX_ACCESS_TOKENS = 20;
 /** Where a newly made password is left for the server's administrator (readable by the app's own user only). */
 export const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, 'initial-password.txt');
@@ -161,9 +162,10 @@ export function sessionCookie(token, req) {
 
 const clearedCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 
-// ---------- Access tokens for Claude Code ----------
-// Claude Code reaches /api/mcp with the header "Authorization: Bearer <token>". A token is shown once when it is made;
-// only its SHA-256 is kept. It opens nothing but /api/mcp, and changing the password removes every token.
+// ---------- Access tokens for Claude Code and scripts ----------
+// Claude Code reaches /api/mcp with the header "Authorization: Bearer <token>". The same header opens GET /api/v1.
+// A token is shown once when it is made; only its SHA-256 is kept. It opens no other routes, and changing the password
+// removes every token.
 
 export function createAccessToken(name) {
   if (db.prepare('SELECT COUNT(*) AS n FROM access_tokens').get().n >= MAX_ACCESS_TOKENS) {
@@ -258,8 +260,8 @@ const TOKEN_HELP = 'Make one in the app under Settings → Claude Code, and give
 
 /**
  * Adds signing in and out to the app and makes every other page and API call require a session. Claude Code's MCP
- * server (MCP_PATH) also takes an access token. The memory addresses for agents (/mcp/...) have their own one-time
- * tokens and only answer this machine (src/mcpHttp.js).
+ * server (MCP_PATH) and the read-only API (PUBLIC_API_PATH) also take an access token. The memory addresses for agents
+ * (/mcp/...) have their own one-time tokens and only answer this machine (src/mcpHttp.js).
  */
 export function mountAuth(app) {
   // There is no OAuth here: MCP clients that look for it get a plain "not found" instead of the sign-in page.
@@ -287,13 +289,19 @@ export function mountAuth(app) {
 
   app.use((req, res, next) => {
     if (OPEN_PATHS.has(req.path) || req.path.startsWith('/mcp/')) return next();
-    // Claude Code: an access token, which opens this one address and nothing else. (Routes ignore case and a
-    // trailing slash, so this check does too.)
-    const mcp = req.path.replace(/\/+$/, '').toLowerCase() === MCP_PATH;
-    if (mcp && req.headers.authorization) {
+    // Routes ignore case and a trailing slash, so these access checks do too. An access token opens MCP and the
+    // read-only API, but no other route.
+    const requestPath = req.path.replace(/\/+$/, '').toLowerCase();
+    const mcp = requestPath === MCP_PATH;
+    const publicApi = requestPath === PUBLIC_API_PATH || requestPath.startsWith(`${PUBLIC_API_PATH}/`);
+    if (publicApi && req.method !== 'GET') {
+      return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
+    }
+    if ((mcp || publicApi) && req.headers.authorization) {
       const address = String(req.ip ?? '');
+      const error = (message) => publicApi ? { error: message } : rpcError(message);
       const wait = tokenFailures.wait(address);
-      if (wait) return res.status(429).set('Retry-After', String(wait)).json(rpcError('Too many wrong access tokens. Try again in a few minutes.'));
+      if (wait) return res.status(429).set('Retry-After', String(wait)).json(error('Too many wrong access tokens. Try again in a few minutes.'));
       const token = accessTokenOf(req);
       if (token) {
         tokenFailures.succeeded(address);
@@ -301,7 +309,7 @@ export function mountAuth(app) {
         return next();
       }
       tokenFailures.failed(address);
-      return res.status(401).json(rpcError(`This access token is not valid: it was removed, or the sign-in password was changed. ${TOKEN_HELP}`));
+      return res.status(401).json(error(`This access token is not valid: it was removed, or the sign-in password was changed. ${TOKEN_HELP}`));
     }
     const session = sessionOf(req);
     if (session) {
@@ -309,6 +317,7 @@ export function mountAuth(app) {
       return next();
     }
     if (mcp) return res.status(401).json(rpcError(`This address needs an access token. ${TOKEN_HELP}`));
+    if (publicApi) return res.status(401).json({ error: `This address needs an access token or a signed-in browser session. ${TOKEN_HELP}` });
     if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Please sign in again.', sign_in: true });
     if (req.method === 'GET') return res.redirect(302, '/login');
     return res.status(401).send('Please sign in.');
@@ -330,7 +339,7 @@ export function mountAuth(app) {
     return res.json({ ok: true });
   });
 
-  // Managing access tokens takes a signed-in browser: a token itself only reaches MCP_PATH.
+  // Managing access tokens takes a signed-in browser: a token itself only reaches MCP and the read-only API.
   app.get('/api/access-tokens', (req, res) => res.json(listAccessTokens()));
   app.post('/api/access-tokens', (req, res) => {
     try {

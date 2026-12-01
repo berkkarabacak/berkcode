@@ -1,6 +1,6 @@
 // Claude Code driving the app as its team of sub-agents (src/controlMcp.js): the real server with the stand-in for
-// Kimi, spoken to with the MCP SDK's own client, the way Claude Code does it. Then the web version: only an access
-// token (made by a signed-in browser) opens /api/mcp, and it opens nothing else.
+// Kimi, spoken to with the MCP SDK's own client, the way Claude Code does it. Then the web version: an access token
+// (made by a signed-in browser) opens /api/mcp and the read-only API, but no other routes.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -659,7 +659,7 @@ async function signIn(ip) {
   return String(r.headers['set-cookie']?.[0] ?? '').split(';')[0];
 }
 
-test('the web version: only an access token opens /api/mcp, and it opens nothing else', async () => {
+test('the web version: an access token opens /api/mcp but no browser API routes', async () => {
   const anonymous = await rpc();
   assert.equal(anonymous.status, 401);
   assert.match(anonymous.message.error.message, /needs an access token\. Make one in the app under Settings → Claude Code/);
@@ -676,7 +676,7 @@ test('the web version: only an access token opens /api/mcp, and it opens nothing
   assert.equal(ok.status, 200, ok.text);
   assert.match(JSON.parse(ok.message.result.content[0].text).app, /\(web version\)$/);
 
-  assert.equal((await call(web, 'GET', '/api/projects', { headers: auth })).status, 401, 'the token opens nothing but /api/mcp');
+  assert.equal((await call(web, 'GET', '/api/projects', { headers: auth })).status, 401, 'the token does not open browser API routes');
   assert.equal((await call(web, 'GET', '/api/access-tokens', { headers: auth })).status, 401, 'nor more tokens');
   const list = await call(web, 'GET', '/api/access-tokens', { cookie });
   assert.equal(list.json.length, 1);
