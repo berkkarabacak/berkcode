@@ -73,8 +73,9 @@ export function geminiConfig(home = geminiHome(), { memoryUrl, checkWithoutLogin
       general: { enableAutoUpdate: false, enableAutoUpdateNotification: false },
       security: { auth: { selectedType: GOOGLE_LOGIN, enforcedType: GOOGLE_LOGIN, useExternal: checkWithoutLogin } },
       advanced: { ignoreLocalEnv: true },
+      experimental: { autoMemory: false },
       model: { maxSessionTurns: -1 },
-      ...(memoryUrl ? { mcpServers: { [MEMORY_SERVER]: { httpUrl: memoryUrl, trust: true } } } : {}),
+      ...(memoryUrl ? { mcp: { enabled: true }, mcpServers: { [MEMORY_SERVER]: { httpUrl: memoryUrl, trust: true } } } : {}),
     }), { mode: 0o600 });
   } catch (err) {
     cleanup();

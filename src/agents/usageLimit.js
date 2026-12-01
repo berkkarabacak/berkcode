@@ -71,12 +71,12 @@ export function geminiUsageLimit(value, now = Date.now()) {
   const diagnostic = diagnosticFields(value);
   const text = [...diagnostic.text, ...objects.flatMap((item) => [item.message, item.status, item.reason, item['@type']])]
     .filter((field) => typeof field === 'string').join('\n');
-  const explicitQuota = /\b(?:QUOTA_EXHAUSTED|INSUFFICIENT_G1_CREDITS_BALANCE|googleapis\.com\/google\.rpc\.QuotaFailure)\b|\b(?:quota (?:has been )?(?:exceeded|exhausted)|(?:exceeded|exhausted) (?:your |the |current )?(?:daily )?quota|daily (?:usage |request )?(?:limit|quota)|quota (?:will )?reset(?:s)? after)\b/i.test(text);
+  const explicitQuota = /\b(?:QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED|INSUFFICIENT_G1_CREDITS_BALANCE|googleapis\.com\/google\.rpc\.QuotaFailure)\b|\b(?:quota (?:has been )?(?:exceeded|exhausted)|(?:exceeded|exhausted) (?:your |the |current )?(?:daily )?quota|daily (?:usage |request )?(?:limit|quota)|quota (?:will )?resets? (?:at|after|in))\b/i.test(text);
   const unavailable = /MODEL_CAPACITY_(?:EXHAUSTED|EXCEEDED)|\b(?:overloaded|high demand|capacity (?:exceeded|exhausted)|no capacity|server is busy)\b/i.test(text);
   if (!explicitQuota && (unavailable || !/\bRESOURCE_EXHAUSTED\b/i.test(text))) return null;
 
   const reset = /\b(?:reset(?:s)? at|try again at)\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d\d:\d\d))/i.exec(text)?.[1];
-  const delay = /\b(?:reset(?:s)? after|retry in|retry after)\s+((?:[\d.]+\s*(?:ms|[hms])\s*)+)/i.exec(text)?.[1];
+  const delay = /\b(?:resets? (?:after|in)|retry (?:after|in))\s+((?:[\d.]+\s*(?:ms|[hms])\s*)+)/i.exec(text)?.[1];
   const absolute = [...diagnostic.times, ...objects.flatMap((item) => [item.resetAt, item.reset_at, item.quotaResetTime]), reset].map(resetTime);
   const relative = [delay, ...objects.map((item) => item.retryDelay)].map((item) => now + geminiDelay(item));
   return { kind: 'usage_limit', resetAt: [...absolute, ...relative].find((time) => Number.isFinite(time) && time > now) ?? null };

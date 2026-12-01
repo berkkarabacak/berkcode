@@ -5,6 +5,7 @@ import {
   $, $$, esc, md, state, api, toast, attempt, fmtTime, fmtCost, fmtDuration, timeAgo, shortAgo,
   agentBadge, agentLabel, runCost, statusChip, modal, confirmModal, icon, isSubscription,
 } from './js/util.js';
+import { agentIcon } from './js/agentIcons.js';
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
@@ -1302,7 +1303,7 @@ function projectGroupHtml(p, r) {
       <div class="side-project-head ${selected ? 'selected' : ''}">
         <button class="side-toggle" data-toggle-project="${p.id}" aria-label="${open ? 'Collapse' : 'Expand'} ${esc(p.name)}" aria-expanded="${open}">${icon('chevron', 14)}</button>
         <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}" draggable="false" ${selecting ? `role="button" aria-pressed="${selected}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}>${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-project-label">${esc(p.name)}</span></a>${dot}
-        <span class="side-agent ${p.agent}">${agentLabel(p.agent)}</span>
+        <span class="side-agent ${p.agent}">${agentIcon(p.agent, { size: 14, label: false })}</span>
         <button class="side-menu-btn" data-project-menu="${p.id}" aria-label="Select or move ${esc(p.name)} to a folder" title="Select or move to a folder">${icon('dots', 16)}</button>
       </div>
       ${open ? `<div class="side-chats">
@@ -1734,16 +1735,16 @@ async function renderNewProject() {
       <label>2. Who should do the work? <span class="hint">You choose this once. It cannot be changed later.</span></label>
       <div class="agent-choices">
         <label class="agent-card"><input type="radio" name="agent" value="claude"/>
-          <div><b>Claude</b> <span class="muted small">· uses your Anthropic API key · you pay per use</span>
+          <div><div class="agent-card-title">${agentIcon('claude', { size: 28, label: false })}<b>Claude</b></div><span class="muted small">uses your Anthropic API key · you pay per use</span>
           <div class="small" data-agent-status="claude"><span class="muted">Checking…</span></div></div></label>
         <label class="agent-card"><input type="radio" name="agent" value="kimi"/>
-          <div><b>Kimi Code CLI</b> <span class="muted small">· uses your Kimi subscription · no per-use cost</span>
+          <div><div class="agent-card-title">${agentIcon('kimi', { size: 28, label: false })}<b>Kimi Code CLI</b></div><span class="muted small">uses your Kimi subscription · no per-use cost</span>
           <div class="small" data-agent-status="kimi"><span class="muted">Checking Kimi…</span></div></div></label>
         <label class="agent-card"><input type="radio" name="agent" value="codex"/>
-          <div><b>ChatGPT</b> <span class="muted small">· OpenAI's Codex, on your ChatGPT subscription · no per-use cost</span>
+          <div><div class="agent-card-title">${agentIcon('codex', { size: 28, label: false })}<b>ChatGPT</b></div><span class="muted small">OpenAI's Codex, on your ChatGPT subscription · no per-use cost</span>
           <div class="small" data-agent-status="codex"><span class="muted">Checking ChatGPT…</span></div></div></label>
         <label class="agent-card"><input type="radio" name="agent" value="gemini"/>
-          <div><b>Gemini</b> <span class="muted small">· uses your Google account quota</span>
+          <div><div class="agent-card-title">${agentIcon('gemini', { size: 28, label: false })}<b>Gemini</b></div><span class="muted small">Uses your Google account quota</span>
           <div class="small" data-agent-status="gemini"><span class="muted">Checking Gemini…</span></div></div></label>
       </div>
       <div id="agent-options"></div>
@@ -2096,7 +2097,7 @@ function runCardHtml(r, p, how) {
   ].filter(Boolean).join('');
   const content = `
     <div class="run-card-top"><span class="run-card-started">${esc(fmtTime(r.started_at))}</span>${statusChip(r.status)}</div>
-    <div class="run-card-details"><span>${how[r.trigger] ?? esc(r.trigger)}</span><span>Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>${facts ? `<span class="run-card-facts">${facts}</span>` : ''}</div>
+    <div class="run-card-details"><span>${agentBadge(agent)}</span><span>${how[r.trigger] ?? esc(r.trigger)}</span><span>Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>${facts ? `<span class="run-card-facts">${facts}</span>` : ''}</div>
     ${r.status === 'skipped' && r.error ? `<div class="run-card-error muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}`;
   return r.conversation_id
     ? `<a class="run-card clickable" href="#/project/${p.id}/chat/${r.conversation_id}/run/${r.id}" data-run="${r.id}">${content}</a>`
@@ -2113,11 +2114,11 @@ async function renderRunsTab(el) {
   const how = { schedule: 'Schedule', chat: 'Chat', manual: 'Run now' };
   el.innerHTML = `
     <table class="runs-table">
-      <thead><tr><th>#</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
+      <thead><tr><th>#</th><th>Agent</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
       <tbody>${runs
         .map(
           (r) => `<tr class="${r.conversation_id ? 'clickable' : ''}" data-run="${r.id}" data-conversation="${r.conversation_id ?? ''}" ${r.conversation_id ? 'tabindex="0" role="link"' : ''}>
-            <td>${r.id}</td><td>${esc(fmtTime(r.started_at))}</td><td>${esc(r.started_by_label ?? 'Not recorded')}</td>
+            <td>${r.id}</td><td class="run-agent">${agentIcon(r.agent ?? p.agent, { label: false })}</td><td>${esc(fmtTime(r.started_at))}</td><td>${esc(r.started_by_label ?? 'Not recorded')}</td>
             <td>${statusChip(r.status)}${r.status === 'skipped' && r.error ? `<div class="muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}</td>
             <td>${fmtDuration(r.duration_ms)}</td><td>${r.turns ?? '—'}</td><td>${r.status === 'skipped' ? '—' : runCost(r.agent ?? p.agent, r.cost_usd)}</td><td>${r.changed_count ?? '—'}</td></tr>`
         )
@@ -2657,7 +2658,7 @@ async function renderSettings() {
     <h1>Settings</h1>
     <form id="settings-form">
       <div class="panel">
-        <h2 style="margin-top:0">Claude API key</h2>
+        <h2 class="agent-heading" style="margin-top:0">${agentIcon('claude', { size: 20, label: false })}<span>Claude API key</span></h2>
         <p class="muted small">Create a key in the <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>. Usage is billed per token to that account. The key is stored only on ${state.serverMode ? 'the server' : 'this computer'}, in the app's database, and is never shown again.</p>
         <div class="row"><input type="password" name="api_key" autocomplete="off" placeholder="${s.has_api_key ? `Saved key: ${esc(s.api_key_masked)} – type a new key to replace it` : 'Paste your key here (it starts with sk-ant-)'}" style="flex:1"/>
           <button type="button" id="test-key">Test key</button></div>
@@ -2711,14 +2712,14 @@ async function renderSettings() {
       <div class="field-msg" id="github-msg" role="status"></div>
     </form>
     <div class="panel" style="margin-top:24px">
-      <div class="spread"><h2 style="margin-top:0">Kimi Code CLI</h2><button id="kimi-check">Check again</button></div>
+      <div class="spread"><h2 class="agent-heading" style="margin-top:0">${agentIcon('kimi', { size: 20, label: false })}<span>Kimi Code CLI</span></h2><button id="kimi-check">Check again</button></div>
       <p class="muted small">Projects that use Kimi run on your Kimi subscription, through the Kimi Code CLI installed on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key. Checking does not use any of your quota.</p>
       <dl class="kv" id="kimi-info"><dt>Checking…</dt><dd></dd></dl>
       <div class="row" id="kimi-actions" style="margin-top:12px"></div>
       <div id="kimi-accounts"></div>
     </div>
     <div class="panel" style="margin-top:24px">
-      <div class="spread"><h2 style="margin-top:0">ChatGPT (Codex CLI)</h2><button id="codex-check">Check again</button></div>
+      <div class="spread"><h2 class="agent-heading" style="margin-top:0">${agentIcon('codex', { size: 20, label: false })}<span>ChatGPT (Codex CLI)</span></h2><button id="codex-check">Check again</button></div>
       <p class="muted small">Projects that use ChatGPT run on your ChatGPT subscription, through OpenAI's Codex CLI on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key; your plan's Codex usage limits apply. The app signs Codex in separately from any Codex you use yourself, so your own Codex settings and history stay apart. Checking does not use any of your quota.</p>
       <dl class="kv" id="codex-info"><dt>Checking…</dt><dd></dd></dl>
       <div class="row" id="codex-actions" style="margin-top:12px"></div>

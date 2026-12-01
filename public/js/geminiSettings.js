@@ -1,9 +1,10 @@
 import { $, esc } from './util.js';
 import { showAccountSettings } from './accounts.js';
+import { agentIcon } from './agentIcons.js';
 
 export const geminiSettingsHtml = `
   <section class="panel" id="gemini-settings" style="margin-top:24px">
-    <div class="spread"><h2 style="margin-top:0">Gemini CLI</h2><button type="button" data-gemini-check>Check again</button></div>
+    <div class="spread"><h2 class="agent-heading" style="margin-top:0">${agentIcon('gemini', { size: 20, label: false })}<span>Gemini CLI</span></h2><button type="button" data-gemini-check>Check again</button></div>
     <p class="muted small">Gemini projects use the quota of your Google account.</p>
     <dl class="kv" data-gemini-info aria-live="polite"><dt>Checking…</dt><dd></dd></dl>
     <div data-gemini-sign-in></div>

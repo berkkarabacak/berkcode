@@ -170,7 +170,7 @@ test('starts fresh with the full prompt if Gemini has lost the previous session'
   assert.equal(starts().at(-1).model, 'auto');
 });
 
-test('Stop, the step limit, and the stuck check end Gemini runs', async () => {
+test('Stop, the step and time limits, and the stuck check end Gemini runs', async () => {
   const p = project('limits');
   let start = sendMessage(p.id, '[fake:hang] Stop me.');
   await until(() => logs(start.runId).some((row) => row.content.includes('Gemini started a new session')));
@@ -192,6 +192,11 @@ test('Stop, the step limit, and the stuck check end Gemini runs', async () => {
   } finally {
     delete extraEnv.RUNNER_STUCK_MS;
   }
+
+  db.prepare('UPDATE projects SET max_minutes = ? WHERE id = ?').run(0.01, p.id);
+  const timed = await send(p, '[fake:hang] Keep waiting.');
+  assert.equal(timed.status, 'limit_reached', timed.error);
+  assert.match(timed.error, /Time limit reached/);
 });
 
 test('detects quota resets and switches only when enabled, and leaves overload alone', async () => {

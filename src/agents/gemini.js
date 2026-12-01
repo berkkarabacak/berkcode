@@ -10,6 +10,7 @@ import { redact } from '../redact.js';
 
 const stop = (child) => killTree(child, { group: process.platform !== 'win32' });
 const TOOL_NAMES = { run_shell_command: 'Bash', read_file: 'Read', write_file: 'Write', replace: 'Edit', glob: 'Glob', grep_search: 'Grep' };
+const toolFailure = (text) => /^Error executing tool\b/i.test(text ?? '');
 
 function describeGeminiTool(name, input) {
   if (name === `mcp_${MEMORY_SERVER}_memory` || name === 'memory') return describeToolUse(MEMORY_TOOL, input);
@@ -29,7 +30,8 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
   // Auto lets Gemini choose the strongest model that fits the request and the account.
   const model = limits.model || status.preferredModel || 'auto';
   const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const safe = (value) => redact(String(value ?? '').replaceAll(grant.url, '[memory address]'));
+  const safe = (value) => redact(String(value ?? '').replaceAll(grant.url, '[memory address]')
+    .replace(/(?:\bAIza[\w-]{30,}|\bya29\.[\w.-]+|\b1\/\/[\w-]{15,})/g, '[REDACTED]'));
   const rules = systemAppend.trim().replaceAll(MEMORY_TOOL, 'memory').replaceAll(SEARCH_TOOL, 'memory_search');
   let config;
   let child;
@@ -61,7 +63,7 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
     };
     const timer = setInterval(flush, 2500);
     const diagnose = (ev) => {
-      const limit = geminiUsageLimit(ev);
+      const limit = toolFailure(ev.error?.message ?? ev.message) ? null : geminiUsageLimit(ev);
       if (limit && (!turn.limit || limit.resetAt)) turn.limit = limit;
       turn.error = ev.error?.message ?? ev.message ?? turn.error;
       turn.errorType = ev.error?.type ?? turn.errorType;
@@ -155,7 +157,7 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
       if (outcome === 'success' && out.outcomes.length === 1) out.summary = safe(turn.answer.trim()) || null;
       log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · uses your Google account quota`);
       if (outcome === 'error') {
-        const stderrLimit = geminiUsageLimit(diagnostic);
+        const stderrLimit = toolFailure(turn.error) ? null : geminiUsageLimit(diagnostic);
         out.usageLimit = turn.limit?.resetAt ? turn.limit : stderrLimit ?? turn.limit;
         if (out.usageLimit) out.interruptedSteps = steps;
         else if (turn.code === 41 || isGeminiAuthError(`${turn.errorType} ${diagnostic.message}`)) {
