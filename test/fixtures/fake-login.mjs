@@ -58,7 +58,9 @@ export async function fakeLogin(agent, home) {
     stdout('\x1b[32m1. Open this link in your browser\x1b[0m\n   https://auth.openai.com/codex/device\n');
     stdout('2. Enter this one-time code (expires in 15 minutes)\n   AB');
     await delay(25);
-    stdout('CD-EFGH\n');
+    await new Promise((resolve, reject) => {
+      process.stdout.write('CD-EFGH\n', (error) => error ? reject(error) : resolve());
+    });
   } else {
     stderr('Opening browser for Kimi device login: https://www.kimi.ai/code/authorize_device?user_code=JKLM-NPQR\n');
     stderr('If the browser did not open, paste the URL above and enter code: JKLM-NPQR\n');

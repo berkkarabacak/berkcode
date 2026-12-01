@@ -8,6 +8,7 @@ import { extraAccountHome, refreshAccountStatus } from './accounts.js';
 import { codexCommand, codexEnv, codexBaseArgs } from './agents/codexInfo.js';
 import { kimiCommand, kimiEnv } from './agents/kimiInfo.js';
 import { ensureGeminiSettings, geminiCommand, geminiHome, geminiLoginEnv, hasGoogleLogin } from './agents/geminiInfo.js';
+import { geminiLoginOutput } from './agents/geminiLoginOutput.js';
 import { killTree } from './agents/processes.js';
 import { TMP_DIR } from './paths.js';
 import { redact } from './redact.js';
@@ -19,7 +20,6 @@ const timeoutMs = Math.min(tenMinutes, Number(process.env.RUNNER_LOGIN_TIMEOUT_M
 const terminalStates = new Set(['done', 'failed', 'cancelled']);
 const loginError = (status, message) => Object.assign(new Error(message), { status });
 const deviceCode = /^([A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8}){1,2}|[A-Z0-9]{6,12})$/;
-const googlePrompt = /Enter the authorization code:/i;
 const maxLine = 8192;
 const providers = {
   codex: { command: codexCommand, instructions: 'Sign in with ChatGPT and enter the one-time code.' },
@@ -40,14 +40,6 @@ function signInLink(agent, line) {
   if (agent === 'kimi' && /^(?:www\.)?kimi\.(?:ai|com)$/.test(url.hostname) && url.pathname === '/code/authorize_device') {
     const code = url.searchParams.get('user_code');
     return url.origin + url.pathname + (deviceCode.test(code ?? '') ? '?user_code=' + code : '');
-  }
-  if (agent === 'gemini' && url.hostname === 'accounts.google.com' && /^\/o\/oauth2\/(?:v2\/)?auth$/.test(url.pathname)) {
-    const fields = new Set(['access_type', 'client_id', 'code_challenge', 'code_challenge_method', 'prompt',
-      'redirect_uri', 'response_type', 'scope', 'state']);
-    for (const key of url.searchParams.keys()) {
-      if (!fields.has(key)) return;
-    }
-    return url.href;
   }
 }
 
@@ -74,25 +66,33 @@ function readLine(session, line) {
   }
   const who = identityOf(line.match(/\b(?:signed|logged) in as\s+(.+)$/i)?.[1]);
   if (who && !session.pastedCodes.some((code) => who.includes(code))) session.identity = who;
-  if (session.link && (agent === 'gemini' || session.code) && session.state === 'starting') session.state = 'waiting_for_user';
+  if (session.link && session.code && session.state === 'starting') session.state = 'waiting_for_user';
 }
 
 function outputReader(session) {
+  const readGemini = session.account.agent === 'gemini' ? geminiLoginOutput() : null;
   let partial = '';
   let tooLong = false;
   const cleaned = (line) => stripVTControlCharacters(line).replace(/[\p{Cc}]/gu, '').trim();
   return {
     write(chunk) {
       if (terminalStates.has(session.state)) return;
+      if (readGemini) {
+        const { text, link, needsCode } = readGemini(chunk);
+        if (link) {
+          session.link = link;
+          if (session.state === 'starting') session.state = 'waiting_for_user';
+        }
+        if (needsCode && session.link) session.state = 'needs_code';
+        chunk = text;
+      }
       const parts = chunk.split(/[\r\n]/);
       for (let index = 0; index < parts.length; index++) {
         const part = parts[index];
         if (!tooLong && partial.length + part.length <= maxLine) partial += part;
         else tooLong = true;
-        const line = tooLong ? '[Output line too long]' : cleaned(partial);
-        if (session.account.agent === 'gemini' && session.link && googlePrompt.test(line)) session.state = 'needs_code';
         if (index < parts.length - 1) {
-          readLine(session, line);
+          readLine(session, tooLong ? '[Output line too long]' : cleaned(partial));
           partial = '';
           tooLong = false;
         }
@@ -146,6 +146,7 @@ function finish(session, state, error) {
 }
 
 function cleanUp(session) {
+  session.readers = null;
   if (session.stagedHome) {
     try { fs.rmSync(session.stagedHome, { recursive: true, force: true, maxRetries: 2 }); } catch { /* private account folder */ }
   }
@@ -160,7 +161,8 @@ function cleanUp(session) {
 function startChild(command, args, env, terminal, readers, onClose) {
   const options = { cwd: TMP_DIR, env };
   if (terminal) {
-    const tty = require('@lydell/node-pty').spawn(command, args, { ...options, name: 'xterm-256color', cols: 120, rows: 24 });
+    // Keep Google's long OAuth URL on one screen line, including on ConPTY.
+    const tty = require('@lydell/node-pty').spawn(command, args, { ...options, name: 'xterm-256color', cols: 1024, rows: 24 });
     tty.onData(readers[0].write);
     tty.onExit(({ exitCode }) => onClose(exitCode));
     return {

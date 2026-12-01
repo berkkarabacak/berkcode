@@ -7,16 +7,19 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { geminiLoginOutput } from '../src/agents/geminiLoginOutput.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-login-sessions-'));
+// Starting a fresh Node process, especially the first one on Windows, can take several seconds.
+const loginTimeout = process.platform === 'win32' ? 30_000 : 5_000;
 const agents = ['codex', 'kimi', 'gemini'];
 const servers = [];
 let web;
 let desktop;
 let cookie;
 
-async function until(check, timeout = 10_000) {
+async function until(check, timeout = loginTimeout + 5_000) {
   const end = Date.now() + timeout;
   do {
     const value = await check();
@@ -38,7 +41,7 @@ async function startServer(name, webMode) {
     RUNNER_LAUNCHER: '',
     RUNNER_DATA_DIR: data,
     RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
-    RUNNER_LOGIN_TIMEOUT_MS: '5000',
+    RUNNER_LOGIN_TIMEOUT_MS: String(loginTimeout),
     RUNNER_CODEX_HOME: path.join(data, 'codex'),
     RUNNER_GEMINI_HOME: path.join(data, 'gemini'),
     KIMI_CODE_HOME: path.join(data, 'kimi'),
@@ -132,6 +135,47 @@ after(async () => {
     await server.exited;
   }
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('Gemini reads the URL and paste prompt through fragmented ConPTY redraws', () => {
+  const link = 'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=fake';
+  const title = 'C:\\Program Files\\nodejs\\node.exe';
+  for (const end of ['\x07', '\x1b\\']) {
+    const raw = 'Please visit the following URL:\x1b[2;1H' + link + '\x1b]0;' + title + end +
+      '\x1b[?25l\x1b[3;1HEnter the author\x1b[4;1Hization code: ';
+    // The title, its terminator, the cursor moves, and the URL can each span writes.
+    for (let split = 0; split <= raw.length; split++) {
+      const read = geminiLoginOutput();
+      const parts = [read(raw.slice(0, split)), read(raw.slice(split))];
+      assert.deepEqual(parts.map((part) => part.link).filter(Boolean), [link]);
+      assert.equal(parts.filter((part) => part.needsCode).length, 1);
+      assert.equal(parts.map((part) => part.text).join(''),
+        'Please visit the following URL:\n' + link + '\n\nEnter the author\nization code: ');
+    }
+  }
+});
+
+test('Gemini accepts only allowlisted Google links and waits for a new prompt on retry', () => {
+  const read = geminiLoginOutput();
+  const link = 'https://accounts.google.com/o/oauth2/v2/auth?state=fake';
+  const prompt = 'Enter the authorization code: ';
+  for (const invalid of [
+    link.replace('https:', 'http:'),
+    link.replace('.google.com', '.google.com.example.test'),
+    link.replace('/auth?', '/other?'),
+    link + '&access_token=fake-token',
+    link + '#fragment',
+    '\x1b]0;' + link + '\x07',
+  ]) {
+    assert.deepEqual(read(invalid + '\n' + prompt), { text: invalid.startsWith('\x1b]') ? '\n\n' + prompt : invalid + '\n' + prompt,
+      link: undefined, needsCode: false });
+  }
+  assert.equal(read(link + '\n').needsCode, false, 'earlier prompts do not count for a new link');
+  assert.equal(read(prompt).needsCode, true);
+  assert.equal(read(link + '\n' + prompt).needsCode, false, 'an earlier challenge redrawn after submission does not count');
+  const retry = read(link + '-retry\x1b[2;1HEnter the author\r\nization code: ');
+  assert.equal(retry.link, link + '-retry');
+  assert.equal(retry.needsCode, true);
 });
 
 for (const [agent, host, code] of [
