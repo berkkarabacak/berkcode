@@ -27,7 +27,7 @@ export const KIMI_RULES = '- Do not run commands as background tasks (no run_in_
 export function explainKimiError(err, model) {
   const msg = String(err?.message ?? err ?? 'unknown error');
   if (isAuthError(err)) {
-    return { code: 'auth', fatal: true, text: 'Kimi Code CLI is not logged in on this computer. Open Settings and press "Log in to Kimi" (or run "kimi login" in PowerShell), then start the run again.' };
+    return { code: 'auth', fatal: true, text: 'Kimi Code CLI is not logged in on this computer. Open Settings → Kimi and press "Log in to Kimi" (or run "kimi login" in PowerShell), then start the run again.' };
   }
   if (model && /\b40[13]\b|not (available|allowed|permitted)|entitle|membership|plan/i.test(msg)) {
     return { code: 'model', fatal: true, text: `Your Kimi plan could not use the model "${model}". Choose another model in the project's Setup tab.` };
@@ -91,7 +91,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   const cmd = kimiCommand();
   if (!cmd) {
     out.fatal = true;
-    out.error = 'Kimi Code CLI is not installed on this computer. Open Settings and press "Install Kimi Code CLI", then start the run again.';
+    out.error = 'Kimi Code CLI is not installed on this computer. Open Settings → Kimi and press "Install Kimi Code CLI", then start the run again.';
     return out;
   }
 

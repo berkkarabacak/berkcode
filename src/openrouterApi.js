@@ -3,12 +3,12 @@ import { getSetting } from './settings.js';
 
 const api = () => (process.env.RUNNER_OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
 export const OPENROUTER_PREFERRED_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
-export const OPENROUTER_NO_KEY = 'No OpenRouter key is saved. Add one in Settings.';
+export const OPENROUTER_NO_KEY = 'No OpenRouter key is saved. Add one under Settings → OpenRouter.';
 export const OPENROUTER_CONTEXT_LIMIT = 'This chat is too long for the OpenRouter model. Try a shorter request or choose a model with a larger context window in Setup.';
 
 function openRouterProblem(status, detail) {
   switch (status) {
-    case 401: return 'OpenRouter rejected the API key. Check or replace it in Settings.';
+    case 401: return 'OpenRouter rejected the API key. Check or replace it under Settings → OpenRouter.';
     case 402: return 'OpenRouter has no credit available for this request. Add credit or check the key’s spending limit.';
     case 403: return 'OpenRouter refused access. Check that the key can run models and that this model is allowed.';
     case 429: return 'OpenRouter is limiting requests right now. Try again later.';

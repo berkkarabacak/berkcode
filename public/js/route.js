@@ -1,3 +1,5 @@
+import { SETTINGS_PAGES } from './settingsCatalog.js';
+
 // Which page an address (the part after #) asks for. Kept apart from app.js, so the tests can check every kind of
 // address (test/route.test.js).
 
@@ -15,7 +17,15 @@ export const MEMORY_SECTIONS = [
 export function parseRoute(hash) {
   const parts = String(hash ?? '').replace(/^#\/?/, '').split('/').filter(Boolean);
   if (!parts.length) return { name: 'home' };
-  if (parts[0] === 'settings') return { name: 'settings' };
+  if (parts[0] === 'settings') {
+    const [, page, row] = parts;
+    const knownPage = Object.hasOwn(SETTINGS_PAGES, page);
+    const knownRow = !row || (knownPage && SETTINGS_PAGES[page].rows.some(({ id }) => id === row));
+    const known = parts.length <= 3 && knownPage && knownRow;
+    const route = { name: 'settings', page: known ? page : 'general', index: parts.length === 1 };
+    if (known && row) route.row = row;
+    return route;
+  }
   if (parts[0] === 'schedules') return { name: 'schedules' };
   if (parts[0] === 'usage') return { name: 'usage' };
   if (parts[0] === 'new') return { name: 'new' };

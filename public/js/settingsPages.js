@@ -1,0 +1,375 @@
+import { $, $$, api, attempt, confirmModal, esc, fmtCost, fmtTime, timeAgo, toast } from './util.js';
+import { SETTINGS_PAGES } from './settingsCatalog.js';
+import { commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
+import { subscriptionSettingsHtml, wireSubscriptionSettings } from './subscriptionSettings.js';
+import { claudeKeyHtml, githubTokenHtml, wireClaudeKey, wireGitHubToken } from './credentialSettings.js';
+import { openRouterSettings, wireOpenRouterSettings } from './openrouter.js';
+import { backupSettingsHtml, wireBackup } from './backupSettings.js';
+import { settingsIcon } from './icons.js';
+
+const button = (id, label, style = '') =>
+  `<button type="button" id="${id}"${style ? ` class="${style}"` : ''}>${esc(label)}</button>`;
+
+function generalPage({ settings, serverMode, trayAvailable }) {
+  const field = (id, key, options) => instantRow('general', id, key, settings[key], options);
+  const behaviour = settingsSection('Behaviour', [
+    field('switch-accounts', 'switch_accounts_on_limit', {
+      describedBy: 'account-switch-warning',
+      detail: '<p class="settings-note" id="account-switch-warning">Some vendors’ terms do not allow switching accounts to get around a usage limit. This may put those accounts at risk.</p>',
+    }),
+    field('catch-up', 'catch_up_missed'),
+  ].join(''));
+  const computer = serverMode ? '' : settingsSection('This computer', [
+    field('start-with-windows', 'start_with_windows'),
+    trayAvailable ? field('tray-icon', 'tray_icon') : '',
+    field('port', 'port'),
+  ].join(''));
+  return `<div id="settings-form">${behaviour}${computer}</div>`;
+}
+
+function limitsPage({ settings }) {
+  const field = (id, key, unit) => instantRow('limits', id, key, settings[key], { unit });
+  return settingsSection('Every run', field('step-limit', 'default_turn_limit') + field('time-limit', 'default_max_minutes', 'minutes'),
+    'These are the defaults. A project can change them in its Setup tab.') +
+    settingsSection('Stuck runs', field('stuck-minutes', 'stuck_minutes', 'minutes') + field('loop-repeats', 'loop_repeats', 'times'),
+      'When a stuck run stops, its changes stay in the folder. Send a message to continue.') +
+    settingsSection('Restore points', field('restore-size', 'backup_size_limit_mb', 'MB'));
+}
+
+export function updateSpending(root, page, context) {
+  const summary = $('[data-spent]', root);
+  if (!summary) return;
+  const claude = page === 'claude';
+  const cap = context.settings[claude ? 'monthly_cap_usd' : 'openrouter_monthly_cap_usd'];
+  const cost = Number(context[claude ? 'monthCost' : 'openRouterMonthCost'] ?? 0);
+  summary.textContent = `${fmtCost(cost)} of ${fmtCost(cap)}`;
+  const bar = $('progress', root);
+  bar.max = cap;
+  bar.value = Math.min(cap, cost);
+  $('[data-cap-paused]', root).hidden = !context[claude ? 'budgetPaused' : 'openRouterBudgetPaused'];
+}
+
+function paidAgentPage(page, { settings, modelOptions }) {
+  const claude = page === 'claude';
+  const field = (id, key, options = {}) => instantRow(page, id, key, settings[key], { unit: 'USD', ...options });
+  const defaults = (claude ? instantRow(page, 'default-model', 'default_model', settings.default_model,
+    { options: modelOptions, detail: '<div class="field-msg bad" data-model-error role="status"></div>' }) : '') +
+    field('run-budget', claude ? 'default_budget_usd' : 'openrouter_default_budget_usd', claude ? {} : { inputId: 'openrouter-run-budget' });
+  const spending = pageRow(page, 'spending', {
+    control: '<span data-spent></span>',
+    detail: `<progress aria-label="Monthly spending"></progress>
+      <div class="setting-cap-paused" data-cap-paused hidden>
+        <span>${claude ? 'Claude schedules are paused because they reached the monthly cap.' : 'OpenRouter sessions are paused. Raise the cap here to resume, or wait until next month.'}</span>
+        ${claude ? button('resume-claude-budget', 'Resume schedules') : ''}
+      </div>`,
+  });
+  const keyHelp = claude ? 'Create a key in the <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>. Usage is billed to that account.'
+    : 'Create a key in <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">OpenRouter</a>. Your key is stored in this app’s data folder.';
+  return settingsSection('API key', claude ? claudeKeyHtml(settings) : openRouterSettings(settings), keyHelp) +
+    settingsSection('Defaults', defaults) +
+    settingsSection('Spending', field('monthly-cap', claude ? 'monthly_cap_usd' : 'openrouter_monthly_cap_usd',
+      claude ? {} : { inputId: 'openrouter-monthly-cap' }) + spending);
+}
+
+const githubPage = ({ settings }) => settingsSection('Repository access', githubTokenHtml(settings),
+  'Create a <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">fine-grained token</a> for the repositories you choose. Set <b>Contents</b> and <b>Pull requests</b> to <b>Read and write</b>. A classic token with the <b>repo</b> scope also works.');
+
+const mcpCommand = (url, token) =>
+  `claude mcp add --transport http --scope user agent-runner ${url}${token ? ` --header "Authorization: Bearer ${token}"` : ''}`;
+
+function claudeCodePage({ serverMode, publicUrl, port }) {
+  const url = serverMode ? `${publicUrl}/api/mcp` : `http://127.0.0.1:${port}/api/mcp`;
+  const connect = pageRow('claude-code', 'connection', { detail: serverMode
+    ? `${commandBox(mcpCommand(url, '<token>'))}<p class="settings-note">Make an access token below to get the full command.</p>`
+    : `${commandBox(mcpCommand(url))}<p class="settings-note">Run this once on this computer. The connection works while the app is running.</p>` });
+  const tokens = serverMode ? settingsSection('Access tokens', `<div id="setting-access-tokens" tabindex="-1"><div id="token-list"></div></div>
+    <form data-token-create>
+      ${pageRow('claude-code', 'make-token', {
+        labelFor: 'token-name',
+        control: '<div class="setting-actions"><input type="text" id="token-name" maxlength="60" placeholder="Token name" required><button type="submit" class="primary" id="token-make">Make an access token</button></div>',
+        detail: '<div id="token-result" role="status"></div>',
+      })}
+    </form>`, 'Make a separate token for each person or computer. Keep tokens private. Changing the sign-in password removes all tokens.') : '';
+  return `<div id="claude-code">${settingsSection('Connection', connect)}${tokens}</div>`;
+}
+
+function wireAccessTokens(root, publicUrl) {
+  const box = $('#token-list', root);
+  const form = $('[data-token-create]', root);
+  const name = $('#token-name', root);
+  const make = $('#token-make', root);
+  const result = $('#token-result', root);
+  async function showTokens() {
+    const tokens = await api('GET', '/api/access-tokens').catch(() => null);
+    if (!root.isConnected) return;
+    if (!tokens) {
+      box.innerHTML = '<p class="settings-note field-msg bad">The access tokens could not be loaded.</p>';
+      return;
+    }
+    box.innerHTML = tokens.length ? tokens.map((token) => settingRow({
+      name: token.name,
+      description: `Made ${fmtTime(token.created_at)} · ${token.last_used ? `Last used ${timeAgo(token.last_used)}` : 'Not used yet'} · ${token.sessions ?? 0} sessions started`,
+      control: `<button type="button" class="small danger" data-revoke="${token.id}">Remove</button>`,
+    })).join('') : '<p class="settings-note">No access tokens yet.</p>';
+    for (const remove of $$('[data-revoke]', box)) remove.onclick = async () => {
+      const token = tokens.find(({ id }) => String(id) === remove.dataset.revoke);
+      const ok = await confirmModal('Remove this access token?', `Claude Code on <b>${esc(token.name)}</b> will lose access to the agents here.`, 'Remove', true);
+      if (ok && await attempt(() => api('DELETE', `/api/access-tokens/${token.id}`), 'Access token removed.')) showTokens();
+    };
+  }
+  showTokens();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    make.disabled = true;
+    try {
+      const token = await attempt(() => api('POST', '/api/access-tokens', { name: name.value.trim() }));
+      if (!token || !root.isConnected) return;
+      name.value = '';
+      result.innerHTML = `<p><b>Run this once in a terminal on ${esc(token.name)}.</b> Copy the command now. The token is shown only once.</p>
+        ${commandBox(mcpCommand(`${publicUrl}/api/mcp`, token.token))}`;
+      showTokens();
+    } finally {
+      make.disabled = false;
+    }
+  };
+}
+
+function passwordPage() {
+  return settingsSection('Access', pageRow('password', 'password', {
+    control: '<button type="button" id="password-change" aria-expanded="false" aria-controls="password-form">Change</button>',
+    detail: `<form id="password-form" hidden>
+      <label for="password-current">Current password</label>
+      <input id="password-current" type="password" name="current" autocomplete="current-password" required>
+      <label for="password-new">New password <span class="hint">at least 8 characters</span></label>
+      <input id="password-new" type="password" name="password" autocomplete="new-password" minlength="8" required>
+      <label for="password-again">New password again</label>
+      <input id="password-again" type="password" name="again" autocomplete="new-password" required>
+      <div class="setting-actions"><button class="primary" type="submit">Change password</button>${button('password-cancel', 'Cancel')}</div>
+    </form><div class="field-msg" id="password-msg" role="status"></div>`,
+  }));
+}
+
+function wirePassword(root) {
+  const change = $('#password-change', root);
+  const form = $('#password-form', root);
+  const out = $('#password-msg', root);
+  const show = (open) => {
+    form.hidden = !open;
+    change.setAttribute('aria-expanded', String(open));
+    if (open) $('#password-current', root).focus();
+    else {
+      form.reset();
+      change.focus();
+    }
+  };
+  change.onclick = () => {
+    out.textContent = '';
+    show(form.hidden);
+  };
+  $('#password-cancel', root).onclick = () => show(false);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (form.password.value !== form.again.value) {
+      out.className = 'field-msg bad';
+      out.textContent = 'The two new passwords are different.';
+      return;
+    }
+    const save = $('button[type=submit]', form);
+    save.disabled = true;
+    try {
+      await api('POST', '/api/password', { current: form.current.value, password: form.password.value });
+      out.className = 'field-msg ok';
+      out.textContent = 'Password changed. Everybody else signs in again with the new one.';
+      if (root.isConnected) show(false);
+    } catch (error) {
+      out.className = 'field-msg bad';
+      out.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  };
+}
+
+function sharePage({ serverMode, publicUrl, settings }) {
+  if (serverMode) return settingsSection('Web access', pageRow('share', 'app-address', {
+    detail: `${commandBox(publicUrl || '')}<p class="settings-note">They stay signed in for 30 days while they use the app. Everybody sees and works on the same projects.</p>`,
+  }));
+  return settingsSection('Share a copy', [
+    pageRow('share', 'include-key', {
+      labelFor: 'share-key', control: switchControl('id="share-key" aria-describedby="setting-include-key-description"' + (settings.has_api_key ? '' : ' disabled'), settings.has_api_key),
+      detail: settings.has_api_key ? '' : '<p class="settings-note">No Claude API key is saved yet.</p>',
+    }),
+    pageRow('share', 'share-cap', { labelFor: 'share-cap', control: numberControl('id="share-cap" min="1"', 20, 'USD') }),
+    pageRow('share', 'share-zip', {
+      control: button('share-make', 'Create the ZIP file', 'primary'),
+      detail: `<p class="settings-note">Send the file privately, for example on a USB stick or in a private message. A Claude API key found online can be blocked and stop the app on all computers using the key.</p>
+        <p class="settings-note">On their computer, they sign in under Settings → ChatGPT or Settings → Kimi. Everyone shares the subscription’s usage limits.</p>
+        <div class="field-msg" id="share-result" role="status"></div>`,
+    }),
+  ].join(''), 'They unzip the file and double-click <b>start.bat</b>. Your projects, history and settings stay here.');
+}
+
+function wireShare(root) {
+  const make = $('#share-make', root);
+  const out = $('#share-result', root);
+  make.onclick = async () => {
+    make.disabled = true;
+    out.className = 'field-msg';
+    out.textContent = 'Creating the ZIP file…';
+    try {
+      const r = await api('POST', '/api/share-copy', { include_key: $('#share-key', root).checked, monthly_cap_usd: $('#share-cap', root).value });
+      out.className = 'field-msg ok';
+      out.innerHTML = `Saved on your Desktop <b>${esc(r.file)}</b> (${(r.bytes / 1024 / 1024).toFixed(1)} MB, ${r.include_key ? 'with your Claude API key' : 'without an API key'}${r.monthly_cap_usd ? `, monthly limit $${esc(r.monthly_cap_usd)}` : ''}). ${button('share-show', 'Show in folder', 'small')}`;
+      $('#share-show', out).onclick = () => attempt(() => api('POST', '/api/share-copy/show'));
+    } catch (error) {
+      out.className = 'field-msg bad';
+      out.textContent = error.message;
+    } finally {
+      make.disabled = false;
+    }
+  };
+}
+
+function movePage() {
+  return settingsSection('Move the app', [
+    pageRow('move', 'shut-down', { control: '<a href="#/settings/help/shutdown" class="btn">Go to Shut down app</a>' }),
+    pageRow('move', 'app-folder', {
+      control: button('open-app', 'Open app folder'),
+      detail: '<span class="mono" id="app-folder">Checking…</span>',
+    }),
+    pageRow('move', 'start', {
+      detail: '<p class="settings-note">A desktop icon is created there. If you use ChatGPT, Kimi or Gemini, open Settings on the other computer to check each agent’s sign-in.</p>',
+    }),
+  ].join(''), 'The app folder holds your settings, API key, history, memory and its own project folders. To move to the web version, use <a href="#/settings/backup">Backup and restore</a>.') +
+    settingsSection('Project folders', pageRow('move', 'outside-folders', { detail: '<div id="outside-projects"></div>' }));
+}
+
+function wireMove(root) {
+  const folder = $('#app-folder', root);
+  const box = $('#outside-projects', root);
+  $('#open-app', root).onclick = () => attempt(() => api('POST', '/api/open', { what: 'app' }));
+  api('GET', '/api/diagnostics').then((d) => { folder.textContent = d.app_folder; }).catch(() => { folder.textContent = 'Could not load the app folder.'; });
+  async function showOutsideProjects() {
+    let projects;
+    try {
+      projects = await api('GET', '/api/projects');
+    } catch {
+      box.textContent = 'Could not load project folders.';
+      return;
+    }
+    if (!root.isConnected) return;
+    const outside = projects.filter((project) => !project.folder_in_app);
+    box.innerHTML = outside.length ? outside.map((p) => `<div class="setting-outside-folder">
+      <div><a href="#/project/${p.id}/setup">${esc(p.name)}</a><div class="muted small mono">${esc(p.folder)}</div></div>
+      ${p.folder_exists ? `<button type="button" class="small" data-move="${p.id}" ${p.active_run_id ? 'disabled title="Wait until the active run has finished"' : ''}>Move into the app folder</button>` : '<span class="muted small">Folder not found</span>'}
+    </div>`).join('') : '<p class="field-msg ok">All project folders are inside the app folder and will be copied.</p>';
+    for (const move of $$('[data-move]', box)) move.onclick = async () => {
+      const p = outside.find(({ id }) => String(id) === move.dataset.move);
+      const ok = await confirmModal('Move the project folder into the app folder?',
+        `<b>${esc(p.folder)}</b> moves into the app’s projects folder. Close any program using the folder first. The next run of <b>${esc(p.name)}</b> starts a fresh session and uses the project memory.`, 'Move folder', false);
+      if (!ok) return;
+      move.disabled = true;
+      await attempt(() => api('POST', `/api/projects/${p.id}/move-into-app`), `“${p.name}” was moved into the app folder.`);
+      showOutsideProjects();
+    };
+  }
+  showOutsideProjects();
+}
+
+function helpPage({ serverMode, canRestart }) {
+  const action = (row, id, name, style, detail) => pageRow('help', row, { control: button(id, name, style), detail });
+  const actions = [
+    ...(serverMode ? [] : [action('logs', 'open-logs', 'Open log folder'), action('open-data', 'open-data', 'Open data folder')]),
+    ...(canRestart ? [action('restart', 'restart', 'Restart app')] : []),
+    ...(serverMode ? [] : [action('shutdown', 'shutdown', 'Shut down app', 'danger',
+      '<p class="settings-note">Start it again from the Claude Agent Runner desktop icon or start.bat.</p>')]),
+  ];
+  return settingsSection('Status', '<div id="diag" aria-live="polite"><p class="settings-note">Checking…</p></div>') +
+    (actions.length ? settingsSection('Actions', actions.join('')) : '');
+}
+
+function wireHelp(root, { shutdown, onRows }) {
+  const diag = $('#diag', root);
+  api('GET', '/api/diagnostics').then((d) => {
+    const fact = (id, value) => pageRow('help', id, { control: value });
+    diag.innerHTML = [
+      fact('app-version', esc(d.app_version)),
+      fact('claude-engine', `${d.agent_engine.binaryFound ? '✓ ' : ''}Claude Agent SDK ${esc(d.agent_engine.version ?? 'missing')}`),
+      fact('node-version', esc(d.node_version)),
+      fact('git-version', d.git_version ? `✓ ${esc(d.git_version)}` : 'Not installed. The agent uses PowerShell.'),
+      fact('platform', esc(d.platform)),
+      fact('disk-space', d.free_disk_gb == null ? '—' : `${esc(d.free_disk_gb)} GB${d.free_disk_gb < 2 ? ' <span class="field-msg bad">(low)</span>' : ''}`),
+      fact('app-folder', `<span class="mono">${esc(d.app_folder)}</span>`),
+      fact('data-folder', `<span class="mono">${esc(d.data_folder)}</span>`),
+    ].join('');
+    onRows();
+  }).catch(() => { diag.innerHTML = '<p class="settings-note field-msg bad">Diagnostics are unavailable.</p>'; });
+  for (const what of ['logs', 'data']) {
+    const open = $(`#open-${what}`, root);
+    if (open) open.onclick = () => attempt(() => api('POST', '/api/open', { what }));
+  }
+  const restart = $('#restart', root);
+  if (restart) restart.onclick = async () => {
+    if (!await confirmModal('Restart the app?', 'Active runs will stop. The page reconnects in a few seconds.', 'Restart', false)) return;
+    await api('POST', '/api/restart').catch(() => {});
+    toast('Restarting…');
+  };
+  const stop = $('#shutdown', root);
+  if (stop) stop.onclick = shutdown;
+}
+
+const pages = {
+  general: generalPage,
+  limits: limitsPage,
+  chatgpt: () => subscriptionSettingsHtml('chatgpt'),
+  kimi: () => subscriptionSettingsHtml('kimi'),
+  gemini: () => subscriptionSettingsHtml('gemini'),
+  claude: (context) => paidAgentPage('claude', context),
+  openrouter: (context) => paidAgentPage('openrouter', context),
+  github: githubPage,
+  'claude-code': claudeCodePage,
+  password: passwordPage,
+  share: sharePage,
+  backup: backupSettingsHtml,
+  move: movePage,
+  help: helpPage,
+};
+
+export function settingsPageHtml(page, context) {
+  const { title, subtitle } = SETTINGS_PAGES[page];
+  const result = pages[page](context);
+  const { actions = '', content } = typeof result === 'string' ? { content: result } : result;
+  return `<article class="settings-page" data-settings-page="${page}">
+    <a class="settings-index-link btn ghost" href="#/settings">${settingsIcon('chevron')} Settings</a>
+    <header class="settings-page-header">
+      <div><h1 tabindex="-1">${esc(title)}</h1><p>${esc(subtitle)}</p></div>
+      ${actions}
+    </header>
+    ${content}
+  </article>`;
+}
+
+export function wireSettingsPage(root, page, context) {
+  const { settings, serverMode, refresh, onSave } = context;
+  wireCopyButtons(root);
+  wireInstantSettings(root, { request: context.saveSetting ?? api, onSaved: onSave });
+  if (['chatgpt', 'kimi', 'gemini'].includes(page)) wireSubscriptionSettings(root, page, context);
+  if (page === 'claude' || page === 'openrouter') {
+    updateSpending(root, page, context);
+    if (page === 'claude') {
+      wireClaudeKey(root, { masked: settings.api_key_masked, onChange: () => context.onClaudeKeyChanged(root) });
+      $('#resume-claude-budget', root).onclick = async () => {
+        if (await attempt(() => api('POST', '/api/budget/resume'), 'Schedules resumed')) await refresh();
+      };
+    } else {
+      wireOpenRouterSettings($('#openrouter-settings', root), { masked: settings.openrouter_key_masked, onChange: context.onOpenRouterKeyChanged });
+    }
+  }
+  if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
+  if (page === 'claude-code' && serverMode) wireAccessTokens(root, context.publicUrl);
+  if (page === 'password') wirePassword(root);
+  if (page === 'share' && !serverMode) wireShare(root);
+  if (page === 'backup') wireBackup(root, context);
+  if (page === 'move') wireMove(root);
+  if (page === 'help') wireHelp(root, context);
+}

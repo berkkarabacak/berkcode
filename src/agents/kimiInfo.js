@@ -124,7 +124,7 @@ export const { status: kimiStatus, invalidate: invalidateKimiStatus, peek: peekK
 async function check(home) {
   const cmd = kimiCommand();
   if (!cmd) {
-    return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. In Settings, press "Install Kimi Code CLI".' };
+    return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. Under Settings → Kimi, press "Install Kimi Code CLI".' };
   }
   let version = null;
   try {
@@ -145,7 +145,7 @@ async function check(home) {
       currentModel: result.current ?? null,
       preferredModel: pickKimiModel(ids),
       hasK31: ids.includes('kimi-code/k3.1-pro'),
-      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. In Settings, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
+      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. Under Settings → Kimi, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
     };
   } catch (err) {
     return { installed: true, path: cmd.command, version, loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };

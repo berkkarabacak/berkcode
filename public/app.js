@@ -9,17 +9,17 @@ import { agentIcon } from './js/agentIcons.js';
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
-import { showAccountSettings } from './js/accounts.js';
-import { geminiSettingsHtml, wireGeminiSettings } from './js/geminiSettings.js';
-import { openRouterModelHtml, wireOpenRouterModel, openRouterSettings, wireOpenRouterSettings } from './js/openrouter.js';
+import { openRouterModelHtml, wireOpenRouterModel } from './js/openrouter.js';
+import { AGENTS } from './js/agents.js';
+import { settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
+import { settingsNavigation, revealSetting } from './js/settingsNav.js';
+import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/settingsPages.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 
 const view = $('#view');
 /** A limit as the forms show it: 0 means no limit. */
 const limitText = (v) => (Number(v) > 0 ? v : 'no limit');
-/** A number typed in a form: empty or not a number gives the fallback; 0 stays 0 (no limit). */
-const formNumber = (v, fallback) => (String(v ?? '').trim() === '' || !Number.isFinite(Number(v)) ? fallback : Number(v));
 
 async function loadModels() {
   if (!state.models) state.models = await api('GET', '/api/models').catch(() => ({ models: [] }));
@@ -83,8 +83,11 @@ function parseProgress(content) {
 
 // ---------------- banner & nav ----------------
 
+let stateRequest = 0;
 async function refreshState() {
+  const request = ++stateRequest;
   const s = await api('GET', '/api/state');
+  if (request !== stateRequest) return;
   state.settings = s.settings;
   state.budgetPaused = s.budget_paused;
   state.monthCost = s.month_cost;
@@ -98,10 +101,14 @@ async function refreshState() {
   document.body.classList.toggle('server-mode', state.serverMode);
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
   renderBanner();
+  settingsNav?.draw();
+  const settingsPage = $('.settings-page', view);
+  if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
   // Subscription projects need their CLI set up on the computer that runs the app.
-  if ((s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0) && Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
+  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0) &&
+      Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
     state.agentsCheckedAt = Date.now();
-    loadAgents(false).then(renderBanner);
+    loadAgents().then(renderBanner);
   }
 }
 
@@ -111,8 +118,8 @@ function renderBanner() {
   const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, gemini: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
-      ? `<div class="banner"><span>No Claude API key is set yet, so your Claude projects cannot run. Add the key in Settings.</span><a class="btn small" href="#/settings">Open Settings</a></div>`
-      : `<div class="banner"><span>To use Claude, add your Claude API key in Settings.</span><a class="btn small" href="#/settings">Open Settings</a></div>`);
+      ? `<div class="banner"><span>No Claude API key is set yet, so your Claude projects cannot run. Add the key in Settings.</span><a class="btn small" href="#/settings/claude">Open Settings</a></div>`
+      : `<div class="banner"><span>To use Claude, add your Claude API key in Settings.</span><a class="btn small" href="#/settings/claude">Open Settings</a></div>`);
   }
   let recovered = null;
   try {
@@ -130,28 +137,28 @@ function renderBanner() {
   const kimi = agentsCache?.kimi;
   if (counts.kimi > 0 && kimi && !(kimi.installed && kimi.loggedIn)) {
     parts.push(state.serverMode
-      ? `<div class="banner"><span>Kimi is not ${kimi.installed ? 'logged in' : 'installed'} on the server, so the Kimi projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings">Settings</a></div>`
-      : `<div class="banner"><span>${kimi.installed ? 'Kimi Code CLI is not logged in on this computer' : 'Kimi Code CLI is not installed on this computer'}, so your Kimi projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings">Set up Kimi</a></div>`);
+      ? `<div class="banner"><span>Kimi is not ${kimi.installed ? 'logged in' : 'installed'} on the server, so the Kimi projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings/kimi">Settings</a></div>`
+      : `<div class="banner"><span>${kimi.installed ? 'Kimi Code CLI is not logged in on this computer' : 'Kimi Code CLI is not installed on this computer'}, so your Kimi projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings/kimi">Set up Kimi</a></div>`);
   }
   const codex = agentsCache?.codex;
   if (counts.codex > 0 && codex && !(codex.installed && codex.loggedIn)) {
     parts.push(state.serverMode
-      ? `<div class="banner"><span>ChatGPT is not ${codex.installed ? 'signed in' : 'installed'} on the server, so the ChatGPT projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings">Settings</a></div>`
-      : `<div class="banner"><span>${codex.installed ? 'Codex CLI is not signed in with ChatGPT on this computer' : 'Codex CLI (for ChatGPT) is not installed on this computer'}, so your ChatGPT projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings">Set up ChatGPT</a></div>`);
+      ? `<div class="banner"><span>ChatGPT is not ${codex.installed ? 'signed in' : 'installed'} on the server, so the ChatGPT projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings/chatgpt">Settings</a></div>`
+      : `<div class="banner"><span>${codex.installed ? 'Codex CLI is not signed in with ChatGPT on this computer' : 'Codex CLI (for ChatGPT) is not installed on this computer'}, so your ChatGPT projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings/chatgpt">Set up ChatGPT</a></div>`);
   }
   const gemini = agentsCache?.gemini;
   if (counts.gemini > 0 && gemini && !(gemini.installed && gemini.loggedIn)) {
-    parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings">Settings</a></div>`);
+    parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings/gemini">Settings</a></div>`);
   }
   if (counts.openrouter > 0 && !state.settings.openrouter_key_masked) {
-    parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings">Settings</a></div>');
+    parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings/openrouter">Settings</a></div>');
   }
   if (state.openRouterBudgetPaused) {
-    parts.push(`<div class="banner danger"><span><b>OpenRouter monthly cap reached</b> (${fmtCost(state.openRouterMonthCost)} of ${fmtCost(state.settings.openrouter_monthly_cap_usd)}). OpenRouter sessions can start again next month or when you raise the cap.</span><a class="btn small" href="#/settings">Change cap</a></div>`);
+    parts.push(`<div class="banner danger"><span><b>OpenRouter monthly cap reached</b> (${fmtCost(state.openRouterMonthCost)} of ${fmtCost(state.settings.openrouter_monthly_cap_usd)}). OpenRouter sessions can start again next month or when you raise the cap.</span><a class="btn small" href="#/settings/openrouter">Change cap</a></div>`);
   }
   if (state.budgetPaused) {
     parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap.</span>
-      <a class="btn small" href="#/settings">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
+      <a class="btn small" href="#/settings/claude">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
   }
   b.innerHTML = parts.join('');
   $$('.banner > span', b).forEach((span) => { span.title = span.textContent; });
@@ -1117,6 +1124,15 @@ searchInput.addEventListener('keydown', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if ($('#modal-root').children.length) return;
+  if (state.route?.name === 'settings') {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      const search = $('#settings-search');
+      if (search?.getClientRects().length) search.focus();
+      else location.hash = '#/settings';
+    }
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     focusSidebarSearch();
@@ -1381,25 +1397,49 @@ async function router() {
     location.hash = currentHash;
     return;
   }
+  const previousHash = currentHash;
+  const previousRoute = state.route;
   currentHash = location.hash;
   routeSeq++;
   state.editing = false;
   closeChat();
   closeUsage();
   state.route = parseRoute();
+  if (state.route.name === 'settings' && !settingsAvailable(SETTINGS_PAGES[state.route.page], state)) {
+    state.route = { name: 'settings', page: 'general', index: false };
+  }
   const r = state.route;
+  const stale = routeGuard();
   document.body.classList.remove('side-open');
+  const showingSettings = r.name === 'settings';
+  document.body.classList.toggle('show-settings', showingSettings);
+  document.body.classList.toggle('settings-index', showingSettings && r.index);
+  $('#sidebar').hidden = showingSettings;
+  $('#settings-sidebar').hidden = !showingSettings;
+  if (showingSettings) {
+    settingsNav ??= settingsNavigation($('#settings-sidebar'), {
+      back: previousRoute && previousRoute.name !== 'settings' ? previousHash || '#/' : '#/',
+      getContext: () => ({ route: state.route, flags: state, settings: state.settings, agents: agentsCache }),
+      onCurrentRow: (id) => revealSetting(view, id),
+    });
+    settingsNav.mount();
+  } else {
+    settingsNav?.unmount();
+    settingsNav = null;
+  }
+  if (showingSettings || previousRoute?.name === 'settings') view.replaceChildren();
   renderSidebar();
-  view.className = r.name === 'project' ? 'view project-view' : 'view page-view';
+  view.className = r.name === 'project' ? 'view project-view' : showingSettings ? 'view settings-view' : 'view page-view';
   try {
     if (r.name === 'home') await renderHome();
-    else if (r.name === 'settings') await renderSettings();
+    else if (showingSettings) await renderSettings(r, Boolean(previousRoute));
     else if (r.name === 'schedules') await renderSchedules();
     else if (r.name === 'usage') await renderUsagePage();
     else if (r.name === 'new') await renderNewProject();
     else if (r.name === 'project') await renderProject();
   } catch (err) {
-    view.className = 'view page-view';
+    if (stale()) return;
+    if (!showingSettings) view.className = 'view page-view';
     view.innerHTML = `<div class="panel"><h2>Something went wrong</h2><p>${esc(err.message)}</p><a href="#/">Back to the start</a></div>`;
   }
 }
@@ -1627,10 +1667,43 @@ async function checkFolderField(input, msg) {
 
 // ---- Agents ----
 
-let agentsCache = null;
+const agentsCache = {};
+const agentRequest = new Map();
+let agentRequestId = 0;
+let allAgentsLoaded = false;
+let allAgentsLoading;
+
+function mergeAgentStatus(info, id) {
+  for (const [agent, status] of Object.entries(info)) {
+    if ((agentRequest.get(agent) ?? 0) > id) continue;
+    agentRequest.set(agent, id);
+    agentsCache[agent] = status;
+  }
+  settingsNav?.draw();
+}
+
 async function loadAgents(refresh = false) {
-  if (!agentsCache || refresh) agentsCache = await api('GET', `/api/agents${refresh ? '?refresh=1' : ''}`).catch(() => null);
-  return agentsCache;
+  if (!refresh && allAgentsLoaded) return agentsCache;
+  if (!refresh && allAgentsLoading) return allAgentsLoading;
+  const id = ++agentRequestId;
+  const pending = api('GET', `/api/agents${refresh ? '?refresh=1' : ''}`).then((info) => {
+    mergeAgentStatus(info, id);
+    allAgentsLoaded = true;
+    return agentsCache;
+  }).catch(() => null);
+  allAgentsLoading = pending;
+  try {
+    return await pending;
+  } finally {
+    if (allAgentsLoading === pending) allAgentsLoading = null;
+  }
+}
+
+async function loadAgent(agent, refresh) {
+  const id = ++agentRequestId;
+  const info = await api('GET', `/api/agents?agent=${agent}${refresh ? '&refresh=1' : ''}`).catch(() => null);
+  if (info) mergeAgentStatus(info, id);
+  return info ? agentsCache[agent] : null;
 }
 
 const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;
@@ -1660,22 +1733,22 @@ function agentStatusHtml(agent, info) {
   if (agent === 'claude') {
     return info.claude.ready
       ? '<span class="field-msg ok">✓ API key is set</span>'
-      : '<span class="field-msg bad">No API key yet — add it in Settings before the first run.</span>';
+      : '<span class="field-msg bad">No API key yet. <a href="#/settings/claude">Add a Claude key</a> before the first run.</span>';
   }
   if (agent === 'openrouter') {
-    if (info.openrouter?.paused_by_cap) return '<span class="field-msg bad">Monthly cap reached</span>';
+    if (info.openrouter?.paused_by_cap) return '<span class="field-msg bad">Monthly cap reached. <a href="#/settings/openrouter">Change the cap</a>.</span>';
     return info.openrouter?.ready
       ? '<span class="field-msg ok">✓ API key is saved</span>'
-      : '<span class="field-msg bad">Add an API key in Settings before the first run.</span>';
+      : '<span class="field-msg bad"><a href="#/settings/openrouter">Add an OpenRouter key</a> before the first run.</span>';
   }
   if (agent === 'codex') {
     const c = info.codex;
     if (!c) return '<span class="muted">Checking…</span>';
     if (state.serverMode && !(c.installed && c.loggedIn)) {
-      return `<span class="field-msg bad">ChatGPT is not ${c.installed ? 'signed in' : 'installed'} on the server yet. The server's administrator sets it up.</span>`;
+      return `<span class="field-msg bad">ChatGPT is not ${c.installed ? 'signed in' : 'installed'} on the server yet. <a href="#/settings/chatgpt">Open ChatGPT settings</a> for the server setup.</span>`;
     }
-    if (!c.installed) return '<span class="field-msg bad">Codex CLI (for ChatGPT) is not installed on this computer. <a href="#/settings">Set it up in Settings</a>.</span>';
-    if (!c.loggedIn) return '<span class="field-msg bad">Codex CLI is not signed in with ChatGPT on this computer. <a href="#/settings">Sign in from Settings</a>.</span>';
+    if (!c.installed) return '<span class="field-msg bad">Codex CLI (for ChatGPT) is not installed on this computer. <a href="#/settings/chatgpt">Set it up in Settings</a>.</span>';
+    if (!c.loggedIn) return '<span class="field-msg bad">Codex CLI is not signed in with ChatGPT on this computer. <a href="#/settings/chatgpt">Sign in from Settings</a>.</span>';
     return `<span class="field-msg ok">✓ Ready (Codex ${esc(c.version ?? '?')}${c.plan ? `, ChatGPT ${esc(planName(c.plan))}` : ''}) · default model: ${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')}</span>`;
   }
   if (agent === 'gemini') {
@@ -1683,14 +1756,15 @@ function agentStatusHtml(agent, info) {
     if (!g) return '<span class="muted">Checking…</span>';
     return g.installed && g.loggedIn
       ? `<span class="field-msg ok">✓ Ready (version ${esc(g.version ?? '?')})</span>`
-      : `<span class="field-msg bad">${esc(g.message)}</span>`;
+      : `<span class="field-msg bad">${esc(g.message)} <a href="#/settings/gemini">Open Gemini settings</a>.</span>`;
   }
   const k = info.kimi;
+  if (!k) return '<span class="muted">Checking…</span>';
   if (state.serverMode && !(k.installed && k.loggedIn)) {
-    return `<span class="field-msg bad">Kimi is not ${k.installed ? 'logged in' : 'installed'} on the server yet. The server's administrator sets it up.</span>`;
+    return `<span class="field-msg bad">Kimi is not ${k.installed ? 'logged in' : 'installed'} on the server yet. <a href="#/settings/kimi">Open Kimi settings</a> for server setup.</span>`;
   }
-  if (!k.installed) return '<span class="field-msg bad">Kimi Code CLI is not installed on this computer. <a href="#/settings">Set it up in Settings</a>.</span>';
-  if (!k.loggedIn) return '<span class="field-msg bad">Kimi Code CLI is not logged in on this computer. <a href="#/settings">Log in from Settings</a>.</span>';
+  if (!k.installed) return '<span class="field-msg bad">Kimi Code CLI is not installed on this computer. <a href="#/settings/kimi">Set it up in Settings</a>.</span>';
+  if (!k.loggedIn) return '<span class="field-msg bad">Kimi Code CLI is not logged in on this computer. <a href="#/settings/kimi">Log in from Settings</a>.</span>';
   return `<span class="field-msg ok">✓ Ready (version ${esc(k.version ?? '?')}) · best model: ${esc(kimiModelName(k, k.preferredModel) ?? 'default')}</span>`;
 }
 
@@ -1751,21 +1825,10 @@ async function renderNewProject() {
 
       <label>2. Who should do the work? <span class="hint">You choose this once. It cannot be changed later.</span></label>
       <div class="agent-choices">
-        <label class="agent-card"><input type="radio" name="agent" value="claude"/>
-          <div><div class="agent-card-title">${agentIcon('claude', { size: 28, label: false })}<b>Claude</b></div><span class="muted small">uses your Anthropic API key · you pay per use</span>
-          <div class="small" data-agent-status="claude"><span class="muted">Checking…</span></div></div></label>
-        <label class="agent-card"><input type="radio" name="agent" value="kimi"/>
-          <div><div class="agent-card-title">${agentIcon('kimi', { size: 28, label: false })}<b>Kimi Code CLI</b></div><span class="muted small">uses your Kimi subscription · no per-use cost</span>
-          <div class="small" data-agent-status="kimi"><span class="muted">Checking Kimi…</span></div></div></label>
-        <label class="agent-card"><input type="radio" name="agent" value="codex"/>
-          <div><div class="agent-card-title">${agentIcon('codex', { size: 28, label: false })}<b>ChatGPT</b></div><span class="muted small">OpenAI's Codex, on your ChatGPT subscription · no per-use cost</span>
-          <div class="small" data-agent-status="codex"><span class="muted">Checking ChatGPT…</span></div></div></label>
-        <label class="agent-card"><input type="radio" name="agent" value="gemini"/>
-          <div><div class="agent-card-title">${agentIcon('gemini', { size: 28, label: false })}<b>Gemini</b></div><span class="muted small">Uses your Google account quota</span>
-          <div class="small" data-agent-status="gemini"><span class="muted">Checking Gemini…</span></div></div></label>
-        <label class="agent-card"><input type="radio" name="agent" value="openrouter"/>
-          <div><div class="agent-card-title">${agentIcon('openrouter', { size: 28, label: false })}<b>OpenRouter</b></div><span class="muted small">Pays per use from your OpenRouter credits</span>
-          <div class="small" data-agent-status="openrouter"><span class="muted">Checking…</span></div></div></label>
+        ${AGENTS.map(({ id, label, description }) => `<label class="agent-card">
+          <input type="radio" name="agent" value="${id}"/>
+          <div><div class="agent-card-title">${agentIcon(id, { size: 28, label: false })}<b>${esc(label)}</b></div><span class="muted small">${esc(description)}</span>
+          <div class="small" data-agent-status="${id}"><span class="muted">Checking…</span></div></div></label>`).join('')}
       </div>
       <div id="agent-options"></div>
 
@@ -1778,7 +1841,7 @@ async function renderNewProject() {
       <input id="github-repo" type="text" name="repo" placeholder="owner/name or GitHub URL"/>
       <label for="github-base">Base branch <span class="hint">optional, uses the repository’s default branch</span></label>
       <input id="github-base" type="text" name="base"/>
-      <p class="muted small">GitHub projects use a new or empty folder. Add your token in <a href="#/settings">Settings</a>.</p>
+      <p class="muted small">GitHub projects use a new or empty folder. Add your token in <a href="#/settings/github">Settings</a>.</p>
 
       <label>${state.serverMode ? 3 : 4}. What should be built? <span class="hint">Describe it in your own words. The agent reads this at the start of every session.</span></label>
       <textarea name="brief" class="big" placeholder="For example: A simple personal website for me with a short introduction, my hobbies, a photo gallery and a contact section. It should look clean and work on phones."></textarea>
@@ -1817,7 +1880,7 @@ async function renderNewProject() {
   loadAgents(true).then((info) => {
     if (stale()) return;
     agentsInfo = info;
-    for (const agent of ['claude', 'kimi', 'codex', 'gemini', 'openrouter']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
+    for (const { id: agent } of AGENTS) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
     showAgentOptions();
   });
 
@@ -1853,7 +1916,7 @@ async function renderNewProject() {
     e.preventDefault();
     if (!form.name.value.trim()) return toast('Give the project a name', 'error');
     const agent = $('[name=agent]:checked', form)?.value;
-    if (!agent) return toast('Choose Claude, Kimi, ChatGPT, Gemini or OpenRouter.', 'error');
+    if (!agent) return toast('Choose an agent.', 'error');
     if (form.brief.value.trim().length < 15) return toast('Describe what should be built (a few sentences are enough)', 'error');
     if (form.folder && !(await checkFolderField(form.folder, msg))) return toast('Please fix the folder first', 'error');
     const { schedule, timezone } = readSchedule($('#schedule-box'));
@@ -2093,7 +2156,7 @@ function editScheduleModal(p) {
   modal(
     `<h2>When should ${esc(agentLabel(p.agent))} work on ${esc(p.name)}?</h2>
      <div id="schedule-box">${scheduleEditorHtml(p.schedule, p.timezone)}</div>
-     <p class="muted small">${state.serverMode ? 'The server runs day and night, so scheduled sessions happen even when nobody has the app open.' : 'Scheduled sessions only happen while this app is running. If the computer was off at a scheduled time, the app runs once when it starts again (you can turn this off in Settings).'}</p>
+     <p class="muted small">${state.serverMode ? 'The server runs day and night, so scheduled sessions happen even when nobody has the app open.' : 'Scheduled sessions only happen while this app is running. Use <a href="#/settings/general/catch-up">Catch up missed runs</a> to run once at startup if a run was missed.'}</p>
      <div class="row" style="justify-content:flex-end"><button data-close>Cancel</button><button class="primary" id="save-schedule">Save schedule</button></div>`,
     (el, close) => {
       const box = $('#schedule-box', el);
@@ -2483,631 +2546,80 @@ async function showHistory(entryPath) {
 
 // ---------------- settings ----------------
 
-/** The command that adds this app to Claude Code, as an MCP server it reaches over HTTP. */
-const mcpCommand = (url, token) =>
-  `claude mcp add --transport http --scope user agent-runner ${url}${token ? ` --header "Authorization: Bearer ${token}"` : ''}`;
+let settingsNav;
+let settingsWrites;
 
-const commandBox = (command) =>
-  `<div class="command-box"><code>${esc(command)}</code><button type="button" class="small" data-copy="${esc(command)}">Copy</button></div>`;
-
-function wireCopyButtons(root) {
-  $$('[data-copy]', root).forEach((b) =>
-    b.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(b.dataset.copy);
-        b.textContent = 'Copied';
-        setTimeout(() => (b.textContent = 'Copy'), 2000);
-      } catch {
-        // No clipboard access: select the command, so Ctrl+C copies it.
-        const range = document.createRange();
-        range.selectNodeContents(b.previousElementSibling);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-        toast('Press Ctrl+C to copy the selected command.');
-      }
-    })
-  );
-}
-
-/** Settings → Use from Claude Code, in the web version: making and removing access tokens. */
-function wireAccessTokens() {
-  const showTokens = async () => {
-    const tokens = await api('GET', '/api/access-tokens').catch(() => null);
-    const box = $('#token-list');
-    if (!box) return;
-    if (!tokens) {
-      box.innerHTML = '<p class="field-msg bad">The access tokens could not be loaded.</p>';
-      return;
-    }
-    box.innerHTML = tokens.length
-      ? `<ul class="plain">${tokens
-          .map(
-            (t) => `<li class="row" style="justify-content:space-between"><span><b>${esc(t.name)}</b>
-              <span class="muted small">made ${esc(fmtTime(t.created_at))} · ${t.last_used ? `last used ${esc(timeAgo(t.last_used))}` : 'not used yet'} · ${t.sessions ?? 0} session${t.sessions === 1 ? '' : 's'} started</span></span>
-              <button type="button" class="small" data-revoke="${t.id}">Remove</button></li>`
-          )
-          .join('')}</ul>`
-      : '<p class="muted small">No access tokens yet.</p>';
-    $$('[data-revoke]', box).forEach((b) =>
-      b.addEventListener('click', async () => {
-        const t = tokens.find((x) => String(x.id) === b.dataset.revoke);
-        const ok = await confirmModal('Remove this access token?', `Claude Code on <b>${esc(t.name)}</b> can no longer use the agents here.`, 'Remove');
-        if (!ok) return;
-        if (await attempt(() => api('DELETE', `/api/access-tokens/${t.id}`), 'The access token was removed.')) showTokens();
-      })
-    );
+function saveSetting(method, url, body) {
+  const key = Object.keys(body)[0];
+  const save = async () => {
+    const updated = await api(method, url, body);
+    stateRequest++;
+    state.settings[key] = updated[key];
+    return updated;
   };
-  showTokens();
-  $('#token-make').addEventListener('click', async () => {
-    const r = await attempt(() => api('POST', '/api/access-tokens', { name: $('#token-name').value.trim() }));
-    if (!r || !$('#token-result')) return;
-    $('#token-name').value = '';
-    $('#token-result').innerHTML = `<div class="hint-box" style="margin-top:12px">
-      <b>Run this once in a terminal on ${esc(r.name)}.</b> The token is shown only now; if it gets lost, make a new one.
-      ${commandBox(mcpCommand(`${state.publicUrl}/api/mcp`, r.token))}
-      <span class="muted small">Then ask Claude Code, for example: "Use agent-runner to have Kimi build a small to-do website, and check its work."</span></div>`;
-    wireCopyButtons($('#token-result'));
-    showTokens();
-  });
+  const write = settingsWrites ? settingsWrites.then(save, save) : save();
+  settingsWrites = write;
+  const finished = () => { if (settingsWrites === write) settingsWrites = null; };
+  write.then(finished, finished);
+  return write;
 }
 
-const sizeText = (bytes) =>
-  bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-/** What a restore did, in plain words (the report of POST /api/backup/import). */
-function restoreReportHtml(r) {
-  const from = `${r.from.made_by === 'web' ? 'the web version' : 'the app on a computer'}${r.from.app_version ? `, version ${esc(r.from.app_version)}` : ''}${r.from.created_at ? `, ${esc(fmtTime(r.from.created_at))}` : ''}`;
-  const parts = [`<p class="field-msg ${r.imported.length ? 'ok' : ''}">${r.imported.length ? `✓ ${plural(r.imported.length, 'project')} restored` : 'No projects were added'} from the backup (made by ${from}).</p>`];
-  if (r.imported.length) {
-    parts.push(`<h3>Restored</h3><ul class="plain">${r.imported.map((p) => `<li><a href="#/project/${p.id}">${esc(p.name)}</a> ${agentBadge(p.agent)}
-      <div class="muted small">${p.number_note ? esc(p.number_note) : `Number ${p.id}, as before.`} Memory: ${plural(p.memory_entries, 'entry', 'entries')}.${p.files == null ? '' : ` Files: ${p.files}.`} Folder: <span class="mono">${esc(p.folder)}</span></div></li>`).join('')}</ul>`);
-  }
-  if (r.skipped.length) {
-    parts.push(`<h3>Skipped</h3><ul class="plain">${r.skipped.map((p) => `<li><b>${esc(p.name)}</b>${p.old_id ? ` <span class="muted small">(number ${p.old_id})</span>` : ''}<div class="muted small">${esc(p.reason)}</div></li>`).join('')}</ul>`);
-  }
-  parts.push(r.settings_changed.length
-    ? `<h3>Settings changed</h3><ul class="plain">${r.settings_changed.map((s) => `<li>${esc(s.label)}: ${esc(s.from)} → <b>${esc(s.to)}</b></li>`).join('')}</ul>`
-    : '<p class="muted small">The settings here were already the same as in the backup.</p>');
-  if (r.problems.length) parts.push(`<h3>Problems</h3><ul class="plain">${r.problems.map((t) => `<li class="field-msg bad">${esc(t)}</li>`).join('')}</ul>`);
-  if (r.set_again.length) parts.push(`<div class="hint-box" style="margin-top:14px"><b>Set these up again here:</b><ul>${r.set_again.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`);
-  return parts.join('');
-}
-
-/** The project files a backup leaves out (another program has them open, or they are links), in plain words. */
-function leftOutText(leftOut) {
-  if (!leftOut.length) return '';
-  const count = leftOut.reduce((sum, p) => sum + p.count, 0);
-  const names = leftOut.map((p) => `"${p.project}": ${p.files.join(', ')}${p.count > p.files.length ? ', …' : ''}`).join('; ');
-  return ` Left out: ${plural(count, 'file')} that another program has open, or that ${count === 1 ? 'is a link' : 'are links'}: ${names}. Links never come along; for a file that is open, close that program and download the backup again.`;
-}
-
-/** Settings → Move or back up: downloading a backup, and restoring one. */
-function wireBackup() {
-  const msg = $('#backup-msg');
-  api('GET', '/api/backup/info')
-    .then((info) => {
-      if (info.projects_folder && $('#restore-folder') && !$('#restore-folder').value) $('#restore-folder').value = info.projects_folder;
-    })
-    .catch(() => {});
-  $('#backup-download').addEventListener('click', async () => {
-    const withFiles = $('#backup-files').checked;
-    msg.className = 'field-msg';
-    msg.textContent = withFiles ? 'Counting the project files…' : '';
-    let info;
-    try {
-      info = await api('GET', `/api/backup/info?files=${withFiles ? 1 : 0}`);
-    } catch (err) {
-      msg.className = 'field-msg bad';
-      msg.textContent = err.message;
-      return;
-    }
-    if (withFiles && (info.too_large || info.too_many || info.busy.length)) {
-      msg.className = 'field-msg bad';
-      msg.textContent = info.too_large
-        ? `The project files are ${sizeText(info.file_bytes)} together, more than a backup can hold (${sizeText(info.limit_bytes)}). Download the backup without project files, and copy the large project folders separately.`
-        : info.too_many
-          ? `The projects hold ${info.file_count} files together, more than a backup can hold (${info.max_files} files). Download the backup without project files, and copy the project folders with many files separately.`
-          : `An agent is working on ${info.busy.join(', ')} right now, so its files are changing. Wait until it has finished (or stop it), then download the backup with project files.`;
-      return;
-    }
-    // The browser saves the file and stays on this page.
-    const link = document.createElement('a');
-    link.href = `/api/backup?files=${withFiles ? 1 : 0}`;
-    link.download = '';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    msg.className = 'field-msg ok';
-    msg.textContent = `✓ The backup is being downloaded: ${plural(info.projects, 'project')}, ${withFiles ? `with ${plural(info.file_count, 'project file')} (${sizeText(info.file_bytes)})` : 'without project files'}. Keep it private: the project files and the memory may hold things only you should see.${leftOutText(info.files_left_out ?? [])}`;
-  });
-  $('#restore-browse').addEventListener('click', () => browseFolder($('#restore-folder'), $('#restore-browse')));
-  $('#restore-start').addEventListener('click', async () => {
-    const button = $('#restore-start');
-    const out = $('#restore-report');
-    const file = $('#restore-file').files[0];
-    if (!file) {
-      out.innerHTML = '<p class="field-msg bad">Choose the backup file first (a ZIP file made with "Download backup").</p>';
-      return;
-    }
-    const folder = state.serverMode ? '' : $('#restore-folder').value.trim();
-    const ok = await confirmModal(
-      'Restore from this backup?',
-      `<b>${esc(file.name)}</b> (${sizeText(file.size)}): the projects that are not here yet are added, with their schedules switched off. Projects with the same name as one here are skipped. The settings in the backup replace the ones here.${folder ? `<br/><br/>The project folders go into <span class="mono">${esc(folder)}</span>.` : ''}`,
-      'Restore',
-      false
-    );
-    if (!ok) return;
-    button.disabled = true;
-    out.innerHTML = `<p class="field-msg">Restoring the backup (${sizeText(file.size)})… This can take a while for a large backup.</p>`;
-    let r;
-    try {
-      r = await api('POST', `/api/backup/import${folder ? `?folder=${encodeURIComponent(folder)}` : ''}`, file);
-    } catch (err) {
-      if ($('#restore-report')) out.innerHTML = `<p class="field-msg bad">${esc(uploadProblem(err))}</p>`;
-      return;
-    } finally {
-      button.disabled = false;
-    }
-    if (!$('#restore-report')) return;
-    refreshSidebar();
-    // The settings form above still shows the values from before the restore, and "Save settings" would put them back.
-    if (r.settings_changed.length) {
-      await renderSettings().catch(() => {});
-      $('#backup')?.scrollIntoView({ block: 'start' });
-    }
-    const report = $('#restore-report');
-    if (report) report.innerHTML = restoreReportHtml(r);
-    if ($('#restore-file')) $('#restore-file').value = '';
-  });
-}
-
-/** A restore that got no answer from the app itself (the upload was cut off on the way), in plain words. */
-function uploadProblem(err) {
-  const again = 'Try again: projects that came through already are skipped, never added twice.';
-  if (err instanceof TypeError) return `The connection was lost before the restore had finished. ${again}`;
-  const status = Number(err.message.match(/^Request failed \((\d+)\)$/)?.[1]);
-  if (status === 413) return 'The web server in front of the app does not let a file this large through. Ask its administrator to allow large uploads for restoring a backup (deploy/HANDOVER.md, section 9).';
-  if ([408, 502, 504].includes(status)) return `The upload took too long, or was cut off on the way. ${again} A backup without project files is much smaller.`;
-  return err.message;
-}
-
-async function renderSettings() {
+async function renderSettings(route, focus) {
   const stale = routeGuard();
-  await refreshState();
-  const s = state.settings;
-  const models = await loadModels();
+  if (settingsWrites) await settingsWrites.catch(() => {});
+  if (!state.settings) await refreshState();
   if (stale()) return;
-  view.innerHTML = `
-    <h1>Settings</h1>
-    <form id="settings-form">
-      <div class="panel">
-        <h2 class="agent-heading" style="margin-top:0">${agentIcon('claude', { size: 20, label: false })}<span>Claude API key</span></h2>
-        <p class="muted small">Create a key in the <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>. Usage is billed per token to that account. The key is stored only on ${state.serverMode ? 'the server' : 'this computer'}, in the app's database, and is never shown again.</p>
-        <div class="row"><input type="password" name="api_key" autocomplete="off" placeholder="${s.has_api_key ? `Saved key: ${esc(s.api_key_masked)} – type a new key to replace it` : 'Paste your key here (it starts with sk-ant-)'}" style="flex:1"/>
-          <button type="button" id="test-key">Test key</button></div>
-        <div class="field-msg" id="key-msg"></div>
-        ${s.api_key_source?.startsWith('file:') ? `<p class="muted small">The saved key was loaded from the file <b>${esc(s.api_key_source.slice(5))}</b> next to start.bat.</p>` : ''}
-      </div>
-      <div class="panel">
-        <h2 style="margin-top:0">Defaults for runs</h2>
-        <label>Default Claude model</label>
-        <select name="default_model">${modelOptions(models, s.default_model, false)}</select>
-        ${state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
-        <div class="row" style="gap:28px">
-          <div><label>Step limit per run</label><input type="number" name="default_turn_limit" min="0" value="${esc(s.default_turn_limit)}"/></div>
-          <div><label>Budget per run (USD, Claude only)</label><input type="number" name="default_budget_usd" min="0" step="0.1" value="${esc(s.default_budget_usd)}"/></div>
-          <div><label>Time limit per run (minutes)</label><input type="number" name="default_max_minutes" min="0" value="${esc(s.default_max_minutes)}"/></div>
-        </div>
-        <p class="muted small">0 means no limit. A Claude run without a budget still stops at the monthly cap.</p>
-        <div class="row" style="gap:28px">
-          <div><label>Stop a stuck run after (minutes without any sign of work)</label><input type="number" name="stuck_minutes" min="0" value="${esc(s.stuck_minutes)}"/></div>
-          <div><label>Stop a run that does the same thing (times in a row)</label><input type="number" name="loop_repeats" min="0" value="${esc(s.loop_repeats)}"/></div>
-        </div>
-        <p class="muted small">A stuck agent stops by itself, also without limits: when it shows no sign of work for that long (for example a command or a server that never ends), or keeps doing the same step with the same result. Its changes stay in the folder, and a message lets it go on. 0 turns a check off.</p>
-        <label>Monthly budget cap for Claude (USD) <span class="hint">Claude schedules pause until next month when they reach this cap</span></label>
-        <input type="number" name="monthly_cap_usd" min="1" step="1" value="${esc(s.monthly_cap_usd)}"/>
-        <p class="muted small">Spent this month: ${fmtCost(state.monthCost)}</p>
-        <label for="openrouter-run-budget">OpenRouter budget per run (USD)</label>
-        <input id="openrouter-run-budget" type="number" name="openrouter_default_budget_usd" min="0" step="0.01" value="${esc(s.openrouter_default_budget_usd)}"/>
-        <label for="openrouter-monthly-cap">OpenRouter monthly cap (USD)</label>
-        <input id="openrouter-monthly-cap" type="number" name="openrouter_monthly_cap_usd" min="1" step="0.01" value="${esc(s.openrouter_monthly_cap_usd)}"/>
-        <p class="muted small">OpenRouter spent ${fmtCost(state.openRouterMonthCost)} this month. Sessions pause when spending reaches the cap.</p>
-      </div>
-      <div class="panel">
-        <h2 style="margin-top:0">App</h2>
-        <label class="inline-choice"><input type="checkbox" role="switch" name="switch_accounts_on_limit" aria-describedby="account-switch-warning" ${s.switch_accounts_on_limit ? 'checked' : ''}/> When an account reaches its usage limit, continue on the next signed-in account of the same agent</label>
-        <p class="muted small" id="account-switch-warning">Some vendors' terms do not allow moving to another account to get around a usage limit. Turning this on may put those accounts at risk.</p>
-        <label class="inline-choice"><input type="checkbox" name="catch_up_missed" ${s.catch_up_missed ? 'checked' : ''}/> Run once at startup if a scheduled run was missed while the app was closed</label>
-        <label class="inline-choice desktop-only"><input type="checkbox" name="start_with_windows" ${s.start_with_windows ? 'checked' : ''}/> Start the app automatically when I log in to Windows (runs in the background)</label>
-        ${state.trayAvailable ? `<label class="inline-choice"><input type="checkbox" name="tray_icon" ${s.tray_icon ? 'checked' : ''}/> Show an icon next to the clock while the app runs (blue dot: working, red dot: needs your attention)</label>` : ''}
-        <label>Backup size limit (MB) <span class="hint">zip restore points are skipped for bigger folders</span></label>
-        <input type="number" name="backup_size_limit_mb" min="10" value="${esc(s.backup_size_limit_mb)}"/>
-        <label class="desktop-only">Port <span class="hint">takes effect after restarting the app</span></label>
-        <input class="desktop-only" type="number" name="port" min="1024" max="65535" value="${esc(s.port)}"/>
-      </div>
-      <div class="row"><button class="primary" type="submit">Save settings</button></div>
-    </form>
-    ${openRouterSettings(s)}
-    <form class="panel" id="github-settings" style="margin-top:24px">
-      <h2 style="margin-top:0">GitHub</h2>
-      <p class="muted small">Create a <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">fine-grained token</a> for the repositories you choose. Set <b>Contents</b> and <b>Pull requests</b> to <b>Read and write</b>. A classic token with the <b>repo</b> scope also works.</p>
-      <label for="github-token">GitHub token</label>
-      <div class="row">
-        <input id="github-token" name="token" type="password" autocomplete="off" style="flex:1"/>
-        <button class="primary" type="submit">Save</button>
-        <button type="button" id="github-remove">Remove</button>
-        <button type="button" id="github-check">Check again</button>
-      </div>
-      <div class="field-msg" id="github-msg" role="status"></div>
-    </form>
-    <div class="panel" style="margin-top:24px">
-      <div class="spread"><h2 class="agent-heading" style="margin-top:0">${agentIcon('kimi', { size: 20, label: false })}<span>Kimi Code CLI</span></h2><button id="kimi-check">Check again</button></div>
-      <p class="muted small">Projects that use Kimi run on your Kimi subscription, through the Kimi Code CLI installed on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key. Checking does not use any of your quota.</p>
-      <dl class="kv" id="kimi-info"><dt>Checking…</dt><dd></dd></dl>
-      <div class="row" id="kimi-actions" style="margin-top:12px"></div>
-      <div id="kimi-accounts"></div>
-    </div>
-    <div class="panel" style="margin-top:24px">
-      <div class="spread"><h2 class="agent-heading" style="margin-top:0">${agentIcon('codex', { size: 20, label: false })}<span>ChatGPT (Codex CLI)</span></h2><button id="codex-check">Check again</button></div>
-      <p class="muted small">Projects that use ChatGPT run on your ChatGPT subscription, through OpenAI's Codex CLI on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key; your plan's Codex usage limits apply. The app signs Codex in separately from any Codex you use yourself, so your own Codex settings and history stay apart. Checking does not use any of your quota.</p>
-      <dl class="kv" id="codex-info"><dt>Checking…</dt><dd></dd></dl>
-      <div class="row" id="codex-actions" style="margin-top:12px"></div>
-      <div id="codex-accounts"></div>
-    </div>
-    ${geminiSettingsHtml}
-    <div class="panel server-only" style="margin-top:24px">
-      <h2 style="margin-top:0">Share the app</h2>
-      <p>Send your family and friends this address and the password: <b class="mono">${esc(state.publicUrl ?? '')}</b></p>
-      <p class="muted small">They sign in once in their browser, which then stays signed in for 30 days while they use it. Everybody sees and works on the same projects.</p>
-    </div>
-    <div class="panel server-only" style="margin-top:24px">
-      <h2 style="margin-top:0">Sign-in password</h2>
-      <p class="muted small">Everybody uses the same password. Changing it signs everybody else out; they then sign in with the new one.</p>
-      <form id="password-form">
-        <label>Current password</label>
-        <input type="password" name="current" autocomplete="current-password"/>
-        <label>New password <span class="hint">at least 8 characters</span></label>
-        <input type="password" name="password" autocomplete="new-password"/>
-        <label>New password again</label>
-        <input type="password" name="again" autocomplete="new-password"/>
-        <div class="row" style="margin-top:14px"><button class="primary" type="submit">Change password</button></div>
-        <div class="field-msg" id="password-msg"></div>
-      </form>
-    </div>
-    <div class="panel" id="claude-code" style="margin-top:24px">
-      <h2 style="margin-top:0">Use from Claude Code</h2>
-      <p class="muted small">Claude Code can give the agents here coding work, chat with them back and forth and check what they did. Their work is paid by this app: Claude through the API key above, Kimi through your Kimi subscription.</p>
-      ${state.serverMode
-        ? `<p>Claude Code connects with an access token. Make one for each person or computer, and use a name that says whose it is, so Usage can show who started each session:</p>
-           <div class="row"><input type="text" id="token-name" maxlength="60" placeholder="Name, for example: Berk's laptop" style="flex:1"/><button type="button" class="primary" id="token-make">Make an access token</button></div>
-           <div id="token-result"></div>
-           <div id="token-list"></div>
-           <p class="muted small">Keep a token private, like the password: with it, anyone can use the agents and spend from the Claude budget. Changing the sign-in password removes all tokens.</p>`
-        : `<p>Run this once in a terminal on this computer:</p>
-           ${commandBox(mcpCommand(`http://127.0.0.1:${location.port || 4280}/api/mcp`))}
-           <p class="muted small">Then ask Claude Code, for example: "Use agent-runner to have Kimi build a small to-do website, and check its work." It works while this app is running.</p>`}
-    </div>
-    <div class="panel" id="backup" style="margin-top:24px">
-      <h2 style="margin-top:0">Move or back up</h2>
-      <p class="muted small">A backup is one ZIP file with your settings and every project: its brief, standing task, agent, model, limits and schedule, and its memory. Restore it in another copy of the app, for example to move from the app on your computer to the web version, or back. Your API key, password, agent logins, run history and conversations stay in this copy of the app.</p>
-      <label class="inline-choice"><input type="checkbox" id="backup-files"/> Include project files (without node_modules folders, which the agent installs again)</label>
-      <div class="row" style="margin-top:14px"><button class="primary" type="button" id="backup-download">Download backup</button></div>
-      <div class="field-msg" id="backup-msg"></div>
-      <h3>Restore from a backup</h3>
-      <p class="muted small">Projects that are not here yet are added, under their old numbers where those are free here, and with their schedules switched off. A project with the same name as one here is skipped, never overwritten. The settings in the backup (limits per run, monthly cap and the others above) replace the ones here.</p>
-      <div class="desktop-only">
-        <label>Put the project folders in <span class="hint">each project gets a new folder in it, named after the project</span></label>
-        <div class="row"><input type="text" id="restore-folder" style="flex:1"/><button type="button" id="restore-browse">Browse…</button></div>
-      </div>
-      <div class="row" style="margin-top:14px"><input type="file" id="restore-file" accept=".zip,application/zip"/><button type="button" id="restore-start">Restore</button></div>
-      <div id="restore-report"></div>
-    </div>
-    <div class="panel desktop-only" style="margin-top:24px">
-      <h2 style="margin-top:0">Moving the app to another computer</h2>
-      <p class="muted small">Everything lives in the app folder: the app, its settings and API key, the memory and run history of every project, and the project folders in its "projects" folder. To move to the web version instead, use <b>Move or back up</b> above.</p>
-      <ol class="steps">
-        <li>Press <b>Shut down app</b> below, so everything is saved.</li>
-        <li>Copy the whole app folder to the other computer, for example with a USB stick:<br/><span class="mono small" id="app-folder">…</span> <button class="small" id="open-app">Open app folder</button></li>
-        <li>On the other computer, double-click <b>start.bat</b> in the copied folder. A desktop icon is created there.</li>
-        <li>If you use Kimi, ChatGPT or Gemini, open Settings there to check each agent's sign-in.</li>
-      </ol>
-      <div id="outside-projects"></div>
-    </div>
-    <div class="panel desktop-only" style="margin-top:24px">
-      <h2 style="margin-top:0">Share the app with family and friends</h2>
-      <p class="muted small">Makes one ZIP file of this app for another computer. They unzip it and double-click <b>start.bat</b>, just like you did. Your projects, their history and your settings stay here.</p>
-      <label class="inline-choice"><input type="checkbox" id="share-key" ${s.has_api_key ? 'checked' : 'disabled'}/> Include my Claude API key: they use your Anthropic account, and their Claude use is billed to you${s.has_api_key ? '' : ' (no key is saved yet)'}</label>
-      <label>Monthly Claude limit on their computer (USD) <span class="hint">they can change it there; leave it empty for the usual $100</span></label>
-      <input type="number" id="share-cap" min="1" step="1" value="20"/>
-      <div class="hint-box" style="margin-top:14px">Send the file only privately, for example on a USB stick or in a private message. Never upload it anywhere public: a Claude API key found online is blocked within minutes, and then the app stops working on every computer that uses it.<br/>For Kimi, they press <b>Log in to Kimi</b> in Settings on their computer and sign in with your Kimi account; for ChatGPT, <b>Log in with ChatGPT</b> with your ChatGPT account. Everyone then shares your subscriptions' usage limits.</div>
-      <div class="row" style="margin-top:14px"><button class="primary" id="share-make">Create the ZIP file</button></div>
-      <div class="field-msg" id="share-result"></div>
-    </div>
-    <div class="panel" style="margin-top:24px">
-      <h2 style="margin-top:0">Help &amp; troubleshooting</h2>
-      <dl class="kv" id="diag"><dt>Checking…</dt><dd></dd></dl>
-      <div class="row" style="margin-top:14px">
-        <button class="desktop-only" id="open-logs">Open log folder</button>
-        <button class="desktop-only" id="open-data">Open data folder</button>
-        ${state.canRestart ? '<button id="restart">Restart app</button>' : ''}
-        <button class="danger desktop-only" id="shutdown">Shut down app</button>
-      </div>
-      <p class="muted small desktop-only">Shutting down stops the app and any active run. Scheduled runs only happen while the app is running. Start it again with the "Claude Agent Runner" icon on your desktop or start.bat.</p>
-      <p class="muted small server-only">Restarting stops any active run and starts the app again within a few seconds.</p>
-    </div>`;
-  const form = $('#settings-form');
-  const githubForm = $('#github-settings');
-  const githubMsg = $('#github-msg', githubForm);
-  const githubRemove = $('#github-remove', githubForm);
-  const githubCheck = $('#github-check', githubForm);
-  let githubMasked = s.github_token_masked;
-  const showGitHubToken = () => {
-    githubForm.token.placeholder = githubMasked ? `Saved token ${githubMasked}` : 'Paste your token here';
-    githubRemove.disabled = !githubMasked;
+  const { page, row } = route;
+  const refresh = () => refreshState().catch(() => {});
+  const refreshModels = async (root) => {
+    const models = await loadModels();
+    if (!root.isConnected) return;
+    const select = $('#default_model', root);
+    const current = select.value;
+    select.innerHTML = modelOptions(models, current, false);
+    $('[data-model-error]', root).textContent = state.models?.error ? `Could not load the model list: ${state.models.error}` : '';
   };
-  const githubRequest = async (method, body) => {
-    const buttons = $$('button', githubForm);
-    for (const button of buttons) button.disabled = true;
-    githubMsg.className = 'field-msg';
-    githubMsg.textContent = method === 'DELETE' ? 'Removing token…' : 'Checking token…';
-    const result = await api(method, '/api/settings/github', body).catch((err) => ({ error: err.message }));
-    if (stale()) return;
-    if ('masked' in result) {
-      githubMasked = result.masked;
-      if (method !== 'GET') githubForm.token.value = '';
-    }
-    for (const button of buttons) button.disabled = false;
-    showGitHubToken();
-    githubMsg.className = `field-msg ${result.error ? 'bad' : result.login ? 'ok' : ''}`;
-    githubMsg.textContent = result.error || (result.login ? `Connected as ${result.login}` : 'No GitHub token is saved.');
-  };
-  showGitHubToken();
-  githubForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const token = githubForm.token.value.trim();
-    if (!token) return githubForm.token.focus();
-    githubRequest('PUT', { token });
-  });
-  githubRemove.addEventListener('click', () => githubRequest('DELETE'));
-  githubCheck.addEventListener('click', () => githubRequest('GET'));
-  if (githubMasked) githubRequest('GET');
-  const testKey = async (keyText) => {
-    const msg = $('#key-msg');
-    msg.className = 'field-msg';
-    msg.textContent = 'Testing the key…';
-    const r = await api('POST', '/api/settings/test-key', { api_key: keyText }).catch((e) => ({ ok: false, message: e.message }));
-    if (r.ok && keyText) {
-      // A typed key that works is saved right away, so nobody forgets to press "Save settings".
-      const saved = await api('PUT', '/api/settings', { api_key: keyText }).then(() => true, () => false);
-      if (saved) {
-        form.api_key.value = '';
-        await refreshState();
-        form.api_key.placeholder = `Saved key: ${state.settings.api_key_masked} – type a new key to replace it`;
-        msg.className = 'field-msg ok';
-        msg.textContent = '✓ The key works and has been saved.';
-        return;
-      }
-    }
-    msg.className = `field-msg ${r.ok ? 'ok' : 'bad'}`;
-    msg.textContent = r.ok ? `✓ ${r.message}` : r.message;
-  };
-  $('#test-key').addEventListener('click', () => testKey(form.api_key.value.trim()));
-  if (s.has_api_key) testKey('');
-
-  api('GET', '/api/diagnostics')
-    .then((d) => {
-      const ok = (v) => (v ? '✓' : '✗');
-      $('#diag').innerHTML = `
-        <dt>App version</dt><dd>${esc(d.app_version)}</dd>
-        <dt>Claude engine</dt><dd>${ok(d.agent_engine.binaryFound)} Claude Agent SDK ${esc(d.agent_engine.version ?? 'missing')}</dd>
-        <dt>Node.js</dt><dd>${esc(d.node_version)}</dd>
-        <dt>Git</dt><dd>${d.git_version ? `✓ ${esc(d.git_version)}` : 'not installed (the agent uses PowerShell instead)'}</dd>
-        <dt>Windows</dt><dd>${esc(d.platform)}</dd>
-        <dt>Free disk space</dt><dd>${d.free_disk_gb == null ? '—' : `${d.free_disk_gb} GB`}${d.free_disk_gb != null && d.free_disk_gb < 2 ? ' <span class="field-msg bad">(low)</span>' : ''}</dd>
-        <dt>App folder</dt><dd class="mono">${esc(d.app_folder)}</dd>
-        <dt>Data folder</dt><dd class="mono">${esc(d.data_folder)}</dd>`;
-      if ($('#app-folder')) $('#app-folder').textContent = d.app_folder;
-    })
-    .catch(() => ($('#diag').innerHTML = '<dt>Diagnostics</dt><dd>not available</dd>'));
-  const showKimi = async (refresh) => {
-    const box = $('#kimi-info');
-    if (!box) return;
-    box.innerHTML = '<dt>Checking…</dt><dd></dd>';
-    const info = await loadAgents(refresh);
-    const k = info?.kimi;
-    if (!k || !$('#kimi-info')) return;
-    const yes = (v) => (v ? '✓' : '✗');
-    box.innerHTML = k.installed
-      ? `<dt>Installed</dt><dd>${yes(true)} version ${esc(k.version ?? '?')} <span class="muted small mono">${esc(k.path ?? '')}</span></dd>
-         <dt>Logged in</dt><dd>${k.loggedIn ? '✓ yes' : `<span class="field-msg bad">${k.message?.startsWith('Kimi Code CLI did not respond') ? esc(k.message) : 'Not logged in yet.'}</span>`}</dd>
-         ${k.loggedIn ? `<dt>Models</dt><dd>${k.models.map((m) => esc(m.name)).join(', ') || '—'}</dd>
-         <dt>Used for new Kimi projects</dt><dd>${esc(kimiModelName(k, k.preferredModel) ?? 'Kimi default')} with Max thinking${k.hasK31 ? '' : '<div class="muted small">K3.1 Pro is not in your Kimi model list yet. Press "Log in to Kimi again" to refresh the list.</div>'}</dd>` : ''}`
-      : `<dt>Installed</dt><dd><span class="field-msg bad">Not installed on this computer.</span></dd>`;
-    const actions = $('#kimi-actions');
-    if (!actions) return;
-    if (state.serverMode) {
+  const context = {
+    ...state,
+    port: location.port || 4280,
+    modelOptions: modelOptions(state.models?.models ?? [], state.settings.default_model, false),
+    loadAgent, browseFolder, refreshSidebar, refresh, saveSetting,
+    onSave() {
       renderBanner();
-      return;
-    }
-    actions.innerHTML = !k.installed
-      ? `<button class="primary" data-kimi-setup="install">Install Kimi Code CLI</button><span class="muted small">Opens a window that installs Kimi Code CLI with its official installer, then asks you to log in with your Kimi account.</span>`
-      : !k.loggedIn
-        ? `<button class="primary" data-kimi-setup="login">Log in to Kimi</button><span class="muted small">Opens a window where you log in with your Kimi account.</span>`
-        : k.hasK31
-          ? ''
-          : `<button data-kimi-setup="login">Log in to Kimi again</button>`;
-    $$('[data-kimi-setup]', actions).forEach((b) =>
-      b.addEventListener('click', () =>
-        attempt(() => api('POST', '/api/agents/kimi/setup', { action: b.dataset.kimiSetup })).then((r) => {
-          if (r === undefined) return;
-          modal(
-            `<h2>${b.dataset.kimiSetup === 'install' ? 'Installing Kimi Code CLI' : 'Logging in to Kimi'}</h2>
-             <p>A PowerShell window opened (look for it in the taskbar if you do not see it). Follow the steps in that window:
-             ${b.dataset.kimiSetup === 'install' ? 'it installs Kimi Code CLI and then shows a web page and a code to log in with your Kimi account.' : 'it shows a web page and a code; open the page, log in with your Kimi account and confirm the code.'}</p>
-             <p>When the window says <b>Finished</b>, close it and press <b>Check again</b>.</p>
-             <div class="row" style="justify-content:flex-end"><button class="primary" data-close>OK</button></div>`
-          );
-        })
-      )
-    );
-    renderBanner();
-  };
-  showKimi(false);
-  $('#kimi-check').addEventListener('click', () => showKimi(true));
-  const showCodex = async (refresh) => {
-    const box = $('#codex-info');
-    if (!box) return;
-    box.innerHTML = '<dt>Checking…</dt><dd></dd>';
-    const info = await loadAgents(refresh);
-    const c = info?.codex;
-    if (!c || !$('#codex-info')) return;
-    box.innerHTML = c.installed
-      ? `<dt>Installed</dt><dd>✓ version ${esc(c.version ?? '?')} <span class="muted small mono">${esc(c.path ?? '')}</span></dd>
-         <dt>Signed in</dt><dd>${c.loggedIn ? `✓ with ChatGPT${c.plan ? ` (${esc(planName(c.plan))})` : ''}` : `<span class="field-msg bad">${esc(c.message ?? 'Not signed in yet.')}</span>`}</dd>
-         ${c.loggedIn ? `<dt>Models</dt><dd>${c.models.map((m) => esc(m.name)).join(', ') || 'Codex default'}</dd>
-         <dt>Used for new ChatGPT projects</dt><dd>${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')} with High reasoning</dd>` : ''}`
-      : `<dt>Installed</dt><dd><span class="field-msg bad">Not installed on ${state.serverMode ? 'the server' : 'this computer'}.</span></dd>`;
-    const actions = $('#codex-actions');
-    if (!actions) return;
-    if (state.serverMode) {
-      renderBanner();
-      return;
-    }
-    actions.innerHTML = !c.installed
-      ? `<button class="primary" data-codex-setup="install">Install Codex CLI</button><span class="muted small">Opens a window that installs OpenAI's Codex CLI, then asks you to sign in with your ChatGPT account.</span>`
-      : !c.loggedIn
-        ? `<button class="primary" data-codex-setup="login">Log in with ChatGPT</button><span class="muted small">Opens a window, and your browser, where you sign in with your ChatGPT account.</span>`
-        : `<button data-codex-setup="login">Log in again</button><span class="muted small">For example to use another ChatGPT account.</span>`;
-    $$('[data-codex-setup]', actions).forEach((b) =>
-      b.addEventListener('click', () =>
-        attempt(() => api('POST', '/api/agents/codex/setup', { action: b.dataset.codexSetup })).then((r) => {
-          if (r === undefined) return;
-          modal(
-            `<h2>${b.dataset.codexSetup === 'install' ? 'Installing Codex CLI' : 'Signing in with ChatGPT'}</h2>
-             <p>A PowerShell window opened (look for it in the taskbar if you do not see it). ${b.dataset.codexSetup === 'install' ? 'It installs Codex CLI, then opens' : 'It opens'} your browser: sign in with your ChatGPT account there and allow access.</p>
-             <p>When the window says <b>Finished</b>, close it and press <b>Check again</b>.</p>
-             <div class="row" style="justify-content:flex-end"><button class="primary" data-close>OK</button></div>`
-          );
-        })
-      )
-    );
-    renderBanner();
-  };
-  showCodex(false);
-  $('#codex-check').addEventListener('click', () => showCodex(true));
-  showAccountSettings($('#kimi-accounts'), 'kimi', () => { agentsCache = null; showKimi(false); });
-  showAccountSettings($('#codex-accounts'), 'codex', () => { agentsCache = null; showCodex(false); });
-  wireGeminiSettings($('#gemini-settings'), { loadAgents, serverMode: state.serverMode, onStatus: renderBanner });
-  wireOpenRouterSettings($('#openrouter-settings'), { onChange: () => { agentsCache = null; return refreshState(); } });
-  if (state.serverMode) wireAccessTokens();
-  else wireCopyButtons($('#claude-code'));
-  wireBackup();
-  $('#open-app').addEventListener('click', () => attempt(() => api('POST', '/api/open', { what: 'app' })));
-  $('#password-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = e.currentTarget;
-    const out = $('#password-msg');
-    if (f.password.value !== f.again.value) {
-      out.className = 'field-msg bad';
-      out.textContent = 'The two new passwords are different.';
-      return;
-    }
-    try {
-      await api('POST', '/api/password', { current: f.current.value, password: f.password.value });
-      f.reset();
-      out.className = 'field-msg ok';
-      out.textContent = '✓ The password was changed. Everybody else signs in again with the new one.';
-    } catch (err) {
-      out.className = 'field-msg bad';
-      out.textContent = err.message;
-    }
-  });
-  $('#share-make').addEventListener('click', async () => {
-    const button = $('#share-make');
-    const out = $('#share-result');
-    button.disabled = true;
-    out.className = 'field-msg';
-    out.textContent = 'Creating the ZIP file…';
-    try {
-      const r = await api('POST', '/api/share-copy', { include_key: $('#share-key').checked, monthly_cap_usd: $('#share-cap').value });
-      out.className = 'field-msg ok';
-      out.innerHTML = `✓ Saved on your Desktop: <b>${esc(r.file)}</b> (${(r.bytes / 1024 / 1024).toFixed(1)} MB, ${r.include_key ? 'with your Claude API key' : 'without an API key'}${r.monthly_cap_usd ? `, monthly limit $${esc(r.monthly_cap_usd)}` : ''}). <button type="button" class="small" id="share-show">Show in folder</button>`;
-      $('#share-show').addEventListener('click', () => attempt(() => api('POST', '/api/share-copy/show')));
-    } catch (err) {
-      out.className = 'field-msg bad';
-      out.textContent = err.message;
-    } finally {
-      button.disabled = false;
-    }
-  });
-  const showOutsideProjects = async () => {
-    const box = $('#outside-projects');
-    if (!box) return;
-    const projects = await api('GET', '/api/projects').catch(() => []);
-    const outside = projects.filter((p) => !p.folder_in_app);
-    if (!$('#outside-projects')) return;
-    box.innerHTML = outside.length
-      ? `<div class="hint-box"><b>Not copied along:</b> ${outside.length === 1 ? 'this project keeps its folder' : 'these projects keep their folders'} outside the app folder.
-          Move ${outside.length === 1 ? 'it' : 'them'} into the app folder first, or copy ${outside.length === 1 ? 'that folder' : 'those folders'} separately.
-          <ul class="plain">${outside.map((p) => `<li class="row" style="justify-content:space-between"><span><a href="#/project/${p.id}/setup">${esc(p.name)}</a> <span class="muted small mono">${esc(p.folder)}</span></span>
-            ${p.folder_exists ? `<button class="small" data-move="${p.id}" ${p.active_run_id ? 'disabled title="Wait until the active run has finished"' : ''}>Move into the app folder</button>` : '<span class="muted small">folder not found</span>'}</li>`).join('')}</ul></div>`
-      : '<p class="field-msg ok">✓ All project folders are inside the app folder, so they are copied along.</p>';
-    $$('[data-move]', box).forEach((b) =>
-      b.addEventListener('click', async () => {
-        const p = outside.find((x) => String(x.id) === b.dataset.move);
-        const ok = await confirmModal(
-          'Move the project folder into the app folder?',
-          `<b>${esc(p.folder)}</b> moves into the app's "projects" folder. Its contents stay exactly the same.<br/><br/>Close any window or program that has this folder open first. The next run of <b>${esc(p.name)}</b> starts a fresh session; the project memory carries everything over.`,
-          'Move folder',
-          false
-        );
-        if (!ok) return;
-        b.disabled = true;
-        await attempt(() => api('POST', `/api/projects/${p.id}/move-into-app`), `"${p.name}" was moved into the app folder.`);
-        showOutsideProjects();
-      })
-    );
-  };
-  showOutsideProjects();
-  $('#open-logs').addEventListener('click', () => attempt(() => api('POST', '/api/open', { what: 'logs' })));
-  $('#open-data').addEventListener('click', () => attempt(() => api('POST', '/api/open', { what: 'data' })));
-  $('#restart')?.addEventListener('click', async () => {
-    if (!(await confirmModal('Restart the app?', 'Any active run will be stopped. The page reconnects by itself after a few seconds.', 'Restart', false))) return;
-    await api('POST', '/api/restart').catch(() => {});
-    toast('Restarting…');
-  });
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const body = {
-      default_model: form.default_model.value,
-      default_turn_limit: formNumber(form.default_turn_limit.value, 50),
-      default_budget_usd: formNumber(form.default_budget_usd.value, 5),
-      default_max_minutes: formNumber(form.default_max_minutes.value, 60),
-      stuck_minutes: formNumber(form.stuck_minutes.value, 30),
-      loop_repeats: formNumber(form.loop_repeats.value, 25),
-      monthly_cap_usd: Number(form.monthly_cap_usd.value) || 100,
-      openrouter_default_budget_usd: formNumber(form.openrouter_default_budget_usd.value, 5),
-      openrouter_monthly_cap_usd: Number(form.openrouter_monthly_cap_usd.value) || 20,
-      switch_accounts_on_limit: form.switch_accounts_on_limit.checked,
-      catch_up_missed: form.catch_up_missed.checked,
-      start_with_windows: form.start_with_windows.checked,
-      backup_size_limit_mb: Number(form.backup_size_limit_mb.value) || 500,
-      port: Number(form.port.value) || 4280,
-    };
-    if (form.api_key.value.trim()) body.api_key = form.api_key.value.trim();
-    if (form.tray_icon) body.tray_icon = form.tray_icon.checked;
-    if (await attempt(() => api('PUT', '/api/settings', body), 'Settings saved')) {
+      if (root.isConnected) updateSpending(root, page, state);
+      refresh();
+    },
+    async onClaudeKeyChanged(root) {
       state.models = null;
-      await renderSettings();
-    }
-  });
-  $('#shutdown').addEventListener('click', async () => {
-    if (!(await confirmModal('Shut down the app?', 'Scheduled runs will stop until you start the app again by double-clicking start.bat.', 'Shut down'))) return;
-    state.shutdownRequested = true;
-    await api('POST', '/api/shutdown').catch(() => {});
-    view.innerHTML = '<div class="empty panel"><h2>The app has been shut down</h2><p>To start it again, double-click the "Claude Agent Runner" icon on your desktop (or start.bat).</p></div>';
-  });
+      allAgentsLoaded = false;
+      await refresh();
+      if (root.isConnected) await refreshModels(root);
+    },
+    onOpenRouterKeyChanged() {
+      allAgentsLoaded = false;
+      return refresh();
+    },
+    onStatus: renderBanner,
+    onRows() {
+      if (!revealed && row && root.isConnected) revealed = revealSetting(root, row);
+    },
+    async shutdown() {
+      if (!await confirmModal('Shut down the app?', 'Active runs and schedules stop until you start the app again.', 'Shut down')) return;
+      state.shutdownRequested = true;
+      await api('POST', '/api/shutdown').catch(() => {});
+      if (!stale()) root.innerHTML = '<h1>The app has been shut down</h1><p>To start it again, double-click the Claude Agent Runner desktop icon or start.bat.</p>';
+    },
+  };
+  view.innerHTML = settingsPageHtml(page, context);
+  view.scrollTop = 0;
+  const root = $('.settings-page', view);
+  let revealed = row && revealSetting(root, row);
+  if (focus && !revealed) {
+    if (route.index && matchMedia('(max-width: 760px)').matches) $('#settings-heading').focus();
+    else $('h1', root).focus({ preventScroll: true });
+  }
+  wireSettingsPage(root, page, context);
+  if (page === 'claude') refreshModels(root);
 }
 
 // ---------------- live updates ----------------

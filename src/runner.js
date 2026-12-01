@@ -659,7 +659,7 @@ async function executeRun(project, runId, ctx) {
     } else if (main === 'max_turns' || main === 'max_budget') {
       status = 'limit_reached';
       if (main === 'max_turns') error = limits.maxTurns ? `Step limit reached (${limits.maxTurns} steps).` : 'The agent stopped at its own step limit.';
-      else if (r.monthlyLimit) error = 'OpenRouter reached its monthly budget cap. Raise it in Settings or wait until next month.';
+      else if (r.monthlyLimit) error = 'OpenRouter reached its monthly budget cap. Raise it under Settings → OpenRouter or wait until next month.';
       else error = budget.fromCap ? `This month's cap for Claude ($${getSetting('monthly_cap_usd')}) was reached during the run.` : `Budget limit for one run reached ($${limits.budgetUsd}).`;
     } else {
       status = 'failed';

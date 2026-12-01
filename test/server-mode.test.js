@@ -168,6 +168,18 @@ async function signIn(ip = '203.0.113.4', userAgent = '') {
   }));
 }
 
+test('Settings can refresh just one subscription agent and get its server sign-in command', async () => {
+  const cookie = await signIn();
+  for (const [agent, command] of [['codex', /codex .*login --device-auth/], ['kimi', /kimi login/], ['gemini', /gemini/]]) {
+    const res = await call(web, 'GET', `/api/agents?agent=${agent}&refresh=1`, { cookie });
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(res.json), [agent]);
+    assert.match(res.json[agent].login_command, command);
+  }
+  assert.equal((await call(web, 'GET', '/api/agents?agent=claude', { cookie })).status, 404);
+  assert.equal((await call(web, 'GET', '/api/agents?agent=kimi')).status, 401);
+});
+
 test('subscription account routes require sign-in and manage only the selected agent', async () => {
   const codex = '/api/agents/codex/accounts';
   const kimi = '/api/agents/kimi/accounts';

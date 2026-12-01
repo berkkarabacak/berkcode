@@ -124,13 +124,13 @@ web servers stream without changes.
   - The app made one at its first start: three words and a number, in `/var/lib/agent-runner/app/initial-password.txt`
     (with another data folder: `<data folder>/app/initial-password.txt`).
   - Give it to Berk **privately**: a direct message to him, never a group, ticket or log.
-  - He changes it in the app (Settings → Sign-in password), which deletes the file.
-- **Claude:** Berk signs in and enters his Claude API key under Settings → Claude API key → Test key.
+  - He changes it in the app (Settings → Password), which deletes the file.
+- **Claude:** Berk signs in and enters his Claude API key under Settings → Claude → Replace → Save.
 - **Kimi:**
   - Run `docker exec -it agent-runner kimi login`. It prints a web address and a code. If your shell has no terminal,
     leave out `-it`.
   - Send both to Berk. He confirms the code with his Kimi account (his phone is fine), and the command ends by itself.
-  - Then, in the app: Settings → Kimi Code CLI → Check again.
+  - Then, in the app: Settings → Kimi → Check again.
 - **ChatGPT** (when Berk wants it):
   - First Berk allows sign-in with a code, once: in ChatGPT, Settings → Security → turn on *device code sign-in for
     Codex*.
@@ -138,11 +138,10 @@ web servers stream without changes.
     15 minutes). If your shell has no terminal, leave out `-it`.
   - Send both to Berk. He opens the address, signs in with his ChatGPT account and enters the code; the command ends
     by itself.
-  - Then, in the app: Settings → ChatGPT (Codex CLI) → Check again.
-- **Gemini:** Berk runs the command shown in Settings → Gemini CLI from the server terminal. Choose **Sign in with Google**, open the link Gemini prints, and paste Google's authorization code back into the terminal. Then press **Check again** in Settings.
-- **Claude Code** (Berk, when he wants it): Settings → Use from Claude Code → Make an access token.
-- **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Move
-  or back up → Download backup, then here Settings → Move or back up → Restore from a backup. Nothing to do on the
+  - Then, in the app: Settings → ChatGPT → Check again.
+- **Gemini:** Berk runs the command shown in Settings → Gemini from the server terminal. Choose **Sign in with Google**, open the link Gemini prints, and paste Google's authorization code back into the terminal. Then press **Check again** in Settings.
+- **Claude Code** (Berk, when he wants it): Settings → Claude Code → Make an access token.
+- **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Backup and restore → Download backup, then here Settings → Backup and restore → Restore from a backup. Nothing to do on the
   server, except that a web server in front must let the upload through (the nginx and Apache lines for
   `/api/backup/import` in section 9; Caddy needs nothing).
 - **Sharing:** Berk gives his family and friends the address and the password.
@@ -190,12 +189,12 @@ checks (the "CI" workflow) is brought to this server by itself.
 | State and limits | `docker ps --filter name=agent-runner` and `docker stats --no-stream agent-runner` |
 | Version | `curl -s http://127.0.0.1:4280/api/ping` |
 | Logs | `docker logs --tail 100 agent-runner` (Caddy: `docker logs --tail 50 agent-runner-https`) |
-| Restart | `docker restart agent-runner` (or Settings → Restart app in the app) |
+| Restart | `docker restart agent-runner` (or Settings → Help and troubleshooting → Restart app in the app) |
 | New random password, signs everybody out | `docker exec agent-runner node src/cli.js new-password`. It is saved in the same file, never printed. |
 | Choose a password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
 | Kimi logged out | `docker exec -it agent-runner kimi login` (then as in section 6) |
 | ChatGPT signed out | `docker exec -it agent-runner codex login --device-auth` (then as in section 6) |
-| Gemini signed out | Use the command in Settings → Gemini CLI (see section 6). |
+| Gemini signed out | Use the command in Settings → Gemini (see section 6). |
 | Stop / start | `docker stop agent-runner` / `docker start agent-runner` |
 | Remove completely | `docker rm -f agent-runner agent-runner-https`; `docker volume rm agent-runner-caddy-data agent-runner-caddy-config`; the site in the web server (5b, 5c) and a reload; `/etc/agent-runner`; the data folder, which holds all projects and their history: ask Berk first. |
 

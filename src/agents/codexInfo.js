@@ -22,13 +22,13 @@ export const CODEX_SERVER_LOGIN = 'docker exec -it agent-runner codex login --de
 const MESSAGES = {
   notInstalled: SERVER_MODE
     ? 'Codex CLI (for ChatGPT) is not installed on the server.'
-    : 'Codex CLI (for ChatGPT) is not installed on this computer. In Settings, press "Install Codex CLI".',
+    : 'Codex CLI (for ChatGPT) is not installed on this computer. Under Settings → ChatGPT, press "Install Codex CLI".',
   notLoggedIn: SERVER_MODE
     ? `ChatGPT is not signed in on the server yet. Its administrator signs it in once, with: ${CODEX_SERVER_LOGIN}`
-    : 'Codex CLI is installed but not signed in with ChatGPT. In Settings, press "Log in with ChatGPT".',
+    : 'Codex CLI is installed but not signed in with ChatGPT. Under Settings → ChatGPT, press "Log in with ChatGPT".',
   apiKey: SERVER_MODE
     ? `Codex CLI on the server is signed in with an OpenAI API key (billed per use), not with ChatGPT. Its administrator signs it in with ChatGPT: ${CODEX_SERVER_LOGIN}`
-    : 'Codex CLI is signed in with an OpenAI API key, which is billed per use. In Settings, press "Log in with ChatGPT" to use your ChatGPT subscription instead.',
+    : 'Codex CLI is signed in with an OpenAI API key, which is billed per use. Under Settings → ChatGPT, press "Log in with ChatGPT" to use your ChatGPT subscription instead.',
 };
 
 /**

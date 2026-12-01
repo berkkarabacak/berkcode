@@ -107,7 +107,7 @@ test('not signed in, or signed in with an API key: a plain message, and Codex is
   try {
     const s = await codexStatus({ refresh: true });
     assert.equal(s.loggedIn, false);
-    assert.match(s.message, /not signed in with ChatGPT\. In Settings, press "Log in with ChatGPT"/);
+    assert.match(s.message, /not signed in with ChatGPT\. Under Settings → ChatGPT, press "Log in with ChatGPT"/);
     const before = execStarts().length;
     const run = await runAndWait(project.id);
     assert.equal(run.status, 'failed');
@@ -369,7 +369,7 @@ test('a lost sign-in, the usage limit and other Codex problems are explained pla
     const project = newProject('codex-401');
     const run = await runAndWait(project.id);
     assert.equal(run.status, 'failed');
-    assert.match(run.error, /not signed in with ChatGPT\. In Settings, press "Log in with ChatGPT"\. Then start the run again\./);
+    assert.match(run.error, /not signed in with ChatGPT\. Under Settings → ChatGPT, press "Log in with ChatGPT"\. Then start the run again\./);
     assert.ok(!run.logs.some((l) => /Reconnecting/.test(l.content)));
   } finally {
     delete process.env.FAKE_CODEX_EXEC_AUTH;

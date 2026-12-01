@@ -21,7 +21,7 @@ function explainApiError(code, model) {
     case 'billing_error':
       return 'The Anthropic account behind the API key has a billing problem (for example no credit left). Check the Claude Console (console.anthropic.com → Billing).';
     case 'model_not_found':
-      return `The model "${model}" is not available for this API key. Choose another model in the project's Setup tab or in Settings.`;
+      return `The model "${model}" is not available for this API key. Choose another model in the project's Setup tab or under Settings → Claude.`;
     case 'rate_limit':
       return 'The Anthropic API is limiting requests right now. The app retried several times and then gave up. The next run will try again.';
     case 'overloaded':

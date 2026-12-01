@@ -30,7 +30,7 @@ class GitHubError extends Error {
 
 function tokenForGitHub() {
   const token = getSetting('github_token');
-  if (!token) throw new GitHubError('Add a GitHub token in Settings.');
+  if (!token) throw new GitHubError('Add a GitHub token under Settings → GitHub.');
   return token;
 }
 
@@ -53,7 +53,7 @@ async function api(token, endpoint, { body, action = 'GitHub request' } = {}) {
   }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    if (response.status === 401) throw new GitHubError('GitHub rejected the token. Check it in Settings.', 401);
+    if (response.status === 401) throw new GitHubError('GitHub rejected the token. Check it under Settings → GitHub.', 401);
     const draftUnavailable = /draft pull requests?(?: are| is)? (?:not supported|not available)|does not support draft pull requests?/i
       .test([data?.message, ...(Array.isArray(data?.errors) ? data.errors.map((e) => e?.message) : [])].join(' '));
     throw new GitHubError(`${action} failed (GitHub returned ${response.status}).`, response.status, draftUnavailable);

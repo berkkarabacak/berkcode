@@ -1007,7 +1007,7 @@ test('a Gemini project restores with its model, files and memory; its Google log
   const report = await ok(target, 'POST', '/api/backup/import', { raw: download.buffer });
   const restored = report.imported.find((p) => p.name === project.name);
   assert.equal(restored.agent, 'gemini');
-  assert.ok(report.set_again.some((t) => /Settings → Gemini CLI/.test(t)));
+  assert.ok(report.set_again.some((t) => /Settings → Gemini/.test(t)));
   const saved = await ok(target, 'GET', `/api/projects/${restored.id}`);
   assert.equal(saved.model, 'gemini-2.5-pro');
   assert.equal(fs.readFileSync(path.join(saved.folder, 'gemini.txt'), 'utf8'), 'Project file');

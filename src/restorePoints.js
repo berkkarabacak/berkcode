@@ -146,7 +146,7 @@ async function createZipRestorePoint(project, runId, sizeLimitMb) {
   if (total > sizeLimitMb * 1024 * 1024) {
     return {
       type: 'none',
-      warning: `The project folder is ${(total / 1024 / 1024).toFixed(0)} MB, above the ${sizeLimitMb} MB backup limit (dependency folders such as node_modules are already left out). No restore point was made for this run. You can raise the limit in Settings.`,
+      warning: `The project folder is ${(total / 1024 / 1024).toFixed(0)} MB, above the ${sizeLimitMb} MB backup limit (dependency folders such as node_modules are already left out). No restore point was made for this run. You can raise the limit under Settings → Runs and limits.`,
     };
   }
   const projectDir = path.join(BACKUP_DIR, `project-${projectId}`);
