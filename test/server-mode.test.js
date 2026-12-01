@@ -25,6 +25,7 @@ function launchServer(name, extraEnv) {
     RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
     RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-kimi.mjs')]),
     FAKE_KIMI_STATE: dir,
+    FAKE_KIMI_VERSION_PATH: '1',
     RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
     FAKE_CODEX_STATE: dir,
     RUNNER_PUBLIC_URL: ORIGIN,
@@ -167,6 +168,19 @@ async function signIn(ip = '203.0.113.4', userAgent = '') {
     headers: { 'X-Forwarded-For': ip, ...(userAgent ? { 'User-Agent': userAgent } : {}) },
   }));
 }
+
+test('Settings can refresh just one subscription agent and get its server sign-in command', async () => {
+  const cookie = await signIn();
+  for (const [agent, command] of [['codex', /codex .*login --device-auth/], ['kimi', /kimi login/], ['gemini', /gemini/]]) {
+    const res = await call(web, 'GET', `/api/agents?agent=${agent}&refresh=1`, { cookie });
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(res.json), [agent]);
+    assert.match(res.json[agent].login_command, command);
+    if (agent === 'kimi') assert.equal(res.json.kimi.version, '2.8.1');
+  }
+  assert.equal((await call(web, 'GET', '/api/agents?agent=claude', { cookie })).status, 404);
+  assert.equal((await call(web, 'GET', '/api/agents?agent=kimi')).status, 401);
+});
 
 test('subscription account routes require sign-in and manage only the selected agent', async () => {
   const codex = '/api/agents/codex/accounts';

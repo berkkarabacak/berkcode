@@ -23,11 +23,11 @@ claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/
 
 - The app must be running: the user starts it with its desktop icon.
 - It only accepts programs on that computer.
-- If port 4280 was taken, the app uses another one. Its Settings → **Use from Claude Code** shows the exact command.
+- If port 4280 was taken, the app uses another one. Its Settings → **Claude Code** shows the exact command.
 
 **B. The web version** (for example `https://agents.example.com`) needs an access token.
 
-- The user makes one in the app: Settings → Use from Claude Code → **Make an access token**.
+- The user makes one in the app: Settings → Claude Code → **Make an access token**.
 - The app then shows the whole command. `--header` must come last:
 
   ```bash
@@ -284,11 +284,11 @@ The agents cannot see your context, so make every message self-contained:
 | What you see | What to do |
 |---|---|
 | The `agent-runner` tools are missing, or the server shows as failed | Desktop app: ask the user to start it. Web version: the token was removed or the password changed; ask the user for a new token, then `claude mcp remove agent-runner --scope user`, the new `claude mcp add` command, and a new session. |
-| "Kimi Code CLI is not logged in" | Ask the user to log Kimi in: on the desktop app, Settings → Kimi Code CLI; on the web version, the server administrator runs `docker exec -it agent-runner kimi login`. |
-| "not signed in with ChatGPT" or "Codex CLI … is not installed" | Ask the user to set ChatGPT up: on the desktop app, Settings → ChatGPT (Codex CLI) → Install Codex CLI / Log in with ChatGPT; on the web version, the server administrator runs `docker exec -it agent-runner codex login --device-auth`. |
-| "Gemini CLI is not signed in with Google" | The owner runs the sign-in command in Settings → Gemini CLI and follows the Google link and code prompts. |
+| "Kimi Code CLI is not logged in" | Ask the user to log Kimi in: on the desktop app, Settings → Kimi; on the web version, the server administrator runs `docker exec -it agent-runner kimi login`. |
+| "not signed in with ChatGPT" or "Codex CLI … is not installed" | Ask the user to set ChatGPT up: on the desktop app, Settings → ChatGPT → Install Codex CLI / Log in with ChatGPT; on the web version, the server administrator runs `docker exec -it agent-runner codex login --device-auth`. |
+| "Gemini CLI is not signed in with Google" | The owner runs the sign-in command in Settings → Gemini and follows the Google link and code prompts. |
 | "Usage limit reached" (Kimi, ChatGPT or Gemini) | The account has used up its quota. Tell the user when it resets if the app shows a time. |
-| "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude API key. |
+| "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude. |
 | "monthly budget cap reached" | The user can raise the agent’s cap in Settings or wait until next month. |
 | OpenRouter rejected its key, ran out of credit or could not use tools | Check the key under Settings → OpenRouter, check the credit or key limit in OpenRouter, or choose another model in Setup, depending on the error. |
 | "There is no project …" or "Several projects match …" | Call `list_projects` and use the id. |

@@ -15,8 +15,8 @@ const AUTH_VARS = [
 ];
 
 export const GEMINI_INSTALL = 'npm install -g @google/gemini-cli@0.71.1';
-export const GEMINI_SIGN_IN = 'Gemini CLI is not signed in with Google. Open Settings → Gemini CLI for the sign-in command.';
-export const GEMINI_UNAVAILABLE = 'Gemini CLI could not check the Google sign-in. Try Check again in Settings.';
+export const GEMINI_SIGN_IN = 'Gemini CLI is not signed in with Google. Open Settings → Gemini for the sign-in command.';
+export const GEMINI_UNAVAILABLE = 'Gemini CLI could not check the Google sign-in. Try Check again under Settings → Gemini.';
 
 export function geminiHome() {
   return path.resolve(process.env.RUNNER_GEMINI_HOME || process.env.GEMINI_CLI_HOME || path.join(DATA_DIR, 'gemini'));
@@ -129,7 +129,7 @@ async function check(home = geminiHome()) {
   const result = {
     installed: Boolean(cmd), path: cmd?.args[0] ?? cmd?.command ?? null, version: null,
     loggedIn: false, models: [], preferredModel: null,
-    message: cmd ? GEMINI_SIGN_IN : 'Gemini CLI is not installed. Open Settings → Gemini CLI for setup.',
+    message: cmd ? GEMINI_SIGN_IN : 'Gemini CLI is not installed. Open Settings → Gemini for setup.',
   };
   if (!cmd) return result;
 

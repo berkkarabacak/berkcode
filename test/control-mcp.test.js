@@ -662,7 +662,7 @@ async function signIn(ip) {
 test('the web version: only an access token opens /api/mcp, and it opens nothing else', async () => {
   const anonymous = await rpc();
   assert.equal(anonymous.status, 401);
-  assert.match(anonymous.message.error.message, /needs an access token\. Make one in the app under Settings → Use from Claude Code/);
+  assert.match(anonymous.message.error.message, /needs an access token\. Make one in the app under Settings → Claude Code/);
   const wrong = await rpc({ Authorization: 'Bearer arc_not_a_token', 'X-Forwarded-For': '198.51.100.20' });
   assert.equal(wrong.status, 401);
   assert.match(wrong.message.error.message, /This access token is not valid/);

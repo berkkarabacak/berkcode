@@ -1,5 +1,6 @@
 // The Usage page: who started work, which agent and project it used, and the newest sessions.
 import { $$, esc, api, toast, fmtTime, fmtCost, timeAgo, agentBadge, statusChip } from './util.js';
+import { AGENTS } from './agents.js';
 
 let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
@@ -50,7 +51,10 @@ function peopleHtml(rows) {
 }
 
 function agentsHtml(rows) {
-  return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Cost'], rows,
+  const order = new Map(AGENTS.map(({ id }, index) => [id, index]));
+  const rank = (agent) => order.get(agent) ?? AGENTS.length;
+  const sorted = rows.toSorted((a, b) => rank(a.agent) - rank(b.agent));
+  return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Cost'], sorted,
     (row) => [`${agentBadge(row.agent)}${account(row)}<div class="muted small">${esc(model(row))}</div>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd)],
     (row) => `<div class="run-card">${cardTop(`<b>${agentAccount(row)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`])}</div>`);
 }

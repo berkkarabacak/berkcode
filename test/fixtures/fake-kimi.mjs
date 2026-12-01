@@ -11,8 +11,10 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 const args = process.argv.slice(2);
+const version = '2.8.1';
 if (args[0] === '--version') {
-  process.stdout.write('2.8.1\n');
+  if (process.env.FAKE_KIMI_VERSION_PATH === '1') process.stdout.write(`${process.execPath}\n`);
+  process.stdout.write(`${version}\n`);
   process.exit(0);
 }
 if (args[0] !== 'acp') process.exit(2);
@@ -179,7 +181,7 @@ async function handle(msg) {
   const state = loadState();
   switch (method) {
     case 'initialize':
-      return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version: '0.0.1' } };
+      return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version } };
     case 'session/new': {
       if (process.env.FAKE_KIMI_AUTH === '1') throw Object.assign(new Error('Authentication required'), { code: -32000 });
       const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;

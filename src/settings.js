@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { db } from './db.js';
+import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 
 export const DEFAULTS = {
   api_key: '',
@@ -39,21 +40,6 @@ export const DEFAULTS = {
   access_password_hash: '',
 };
 
-/** Allowed ranges for numeric settings; out-of-range or non-numeric values fall back to the default. */
-const NUMERIC = {
-  // The limits per run: 0 means no limit.
-  default_turn_limit: [0, 500],
-  default_budget_usd: [0, 1000],
-  default_max_minutes: [0, 24 * 60],
-  monthly_cap_usd: [1, 100000],
-  openrouter_monthly_cap_usd: [1, 100000],
-  openrouter_default_budget_usd: [0, 1000],
-  // The checks for a stuck agent: 0 turns one off.
-  stuck_minutes: [0, 24 * 60],
-  loop_repeats: [0, 1000],
-  port: [1024, 65535],
-  backup_size_limit_mb: [10, 100000],
-};
 const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted']);
 const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
 
@@ -68,9 +54,9 @@ const getStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
 const setStmt = db.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
 
 function normalize(key, value) {
-  if (key in NUMERIC) {
+  if (Object.hasOwn(SETTINGS_RANGES, key)) {
     const n = Number(value);
-    const [min, max] = NUMERIC[key];
+    const [min, max] = SETTINGS_RANGES[key];
     if (!Number.isFinite(n)) return DEFAULTS[key];
     return Math.min(max, Math.max(min, n));
   }

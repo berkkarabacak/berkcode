@@ -1,0 +1,157 @@
+import { AGENTS } from './agents.js';
+
+const row = (id, name, description = '', options = {}) => ({ id, name, description, ...options });
+const desktop = { mode: 'desktop' };
+const web = { mode: 'web' };
+const tray = { mode: 'desktop', tray: true };
+const subscriptionRows = [
+  row('installed-version', 'Installed version', '', { keywords: 'cli install path' }),
+  row('sign-in', 'Sign-in status', '', { keywords: 'login plan ready account authentication' }),
+  row('default-model', 'Default model', 'Used for new projects.'),
+  row('agent-setup', 'Set up the agent', '', { keywords: 'install login sign-in command terminal' }),
+  row('accounts', 'Accounts', 'Ready, signed out and resting accounts.'),
+  row('add-account', 'Add account', 'Set up another subscription account.'),
+];
+
+export const SETTINGS_PAGES = {
+  general: {
+    title: 'General', icon: 'settings', subtitle: 'Choose how the app behaves.',
+    rows: [
+      row('switch-accounts', 'Switch accounts at usage limits', 'Continue on the next signed-in account of the same agent.'),
+      row('catch-up', 'Catch up missed runs', 'Run once at startup if a scheduled run was missed while the app was closed.'),
+      row('start-with-windows', 'Start with Windows', 'Start the app in the background when you sign in to Windows.', desktop),
+      row('tray-icon', 'Icon next to the clock', 'A blue dot means the app is working. A red dot means it needs your attention.', { ...tray, keywords: 'system tray' }),
+      row('port', 'Port', 'Takes effect after restarting the app.', { ...desktop, keywords: 'network address' }),
+    ],
+  },
+  limits: {
+    title: 'Runs and limits', icon: 'gauge', subtitle: 'Set run limits, stuck-run checks and the size of restore points.',
+    rows: [
+      row('step-limit', 'Step limit', 'Maximum steps per run. 0 means no limit.', { keywords: 'turns' }),
+      row('time-limit', 'Time limit', 'Maximum minutes per run. 0 means no limit.', { keywords: 'duration timeout' }),
+      row('stuck-minutes', 'Minutes without any sign of work', 'Stop a run that goes quiet for this long. 0 turns the check off.', { keywords: 'stuck idle hang' }),
+      row('loop-repeats', 'Same step this many times in a row', 'Stop a run repeating the same step with the same result. 0 turns the check off.', { keywords: 'stuck loop repeats' }),
+      row('restore-size', 'Restore point size limit', 'Folders above this size are skipped when the app makes ZIP restore points.', { keywords: 'backup size limit MB' }),
+    ],
+  },
+  ...Object.fromEntries(AGENTS.filter((agent) => agent.subscription).map((agent) =>
+    [agent.page, { title: agent.label, subtitle: agent.description, agent: agent.id, rows: subscriptionRows }]
+  )),
+  claude: {
+    title: 'Claude', subtitle: 'Manage your Anthropic API key and spending limits.', agent: 'claude',
+    rows: [
+      row('api-key', 'Claude API key', 'Manage the key that pays for Claude runs.', { keywords: 'anthropic console test replace' }),
+      row('default-model', 'Default model', 'Used for new Claude projects.'),
+      row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
+      row('monthly-cap', 'Monthly cap', 'Claude schedules pause when spending reaches this amount.', { keywords: 'USD budget spending' }),
+      row('spending', 'Spent this month', '', { keywords: 'resume schedules cost usage' }),
+    ],
+  },
+  openrouter: {
+    title: 'OpenRouter', subtitle: 'Manage your OpenRouter key and spending limits.', agent: 'openrouter',
+    rows: [
+      row('api-key', 'OpenRouter API key', 'Pay per use from your OpenRouter credits.', { keywords: 'key check replace remove balance credit' }),
+      row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
+      row('monthly-cap', 'Monthly cap', 'Sessions pause when spending reaches this amount.', { keywords: 'USD budget spending' }),
+      row('spending', 'Spent this month', '', { keywords: 'cost usage credit' }),
+    ],
+  },
+  github: {
+    title: 'GitHub', icon: 'github', subtitle: 'Connect GitHub to work on repositories from the app.',
+    rows: [row('github-token', 'GitHub token', 'Use a token with permission to read and write contents and pull requests.', { keywords: 'repositories permissions account' })],
+  },
+  'claude-code': {
+    title: 'Claude Code', icon: 'terminal', subtitle: 'Use Claude Code to give the agents work and check their results.',
+    rows: [
+      row('connection', 'Connection command', 'Connect Claude Code to the app from a terminal.', { keywords: 'MCP copy' }),
+      row('access-tokens', 'Access tokens', 'Manage who can connect from Claude Code.', web),
+      row('make-token', 'Make an access token', 'Give the token a name so you can identify its sessions in Usage.', web),
+    ],
+  },
+  password: {
+    title: 'Password', icon: 'lock', mode: 'web', subtitle: 'Manage the password people use to sign in.',
+    rows: [row('password', 'Sign-in password', 'Changing it signs everybody else out. They sign in again with the new password.')],
+  },
+  share: {
+    title: 'Share the app', icon: 'share', subtitle: 'Give family or friends access to the app.',
+    rows: [
+      row('app-address', 'App address', 'Send the address and password to people you want to share with.', { ...web, keywords: 'share link URL copy' }),
+      row('include-key', 'Include my Claude API key', 'Claude runs on their computer are billed to your Anthropic account.', desktop),
+      row('share-cap', 'Monthly Claude limit', 'They can change this on their computer. Leave it empty for the usual $100.', { ...desktop, keywords: 'cap USD budget' }),
+      row('share-zip', 'Create the ZIP file', 'Make a copy of the app for another computer.', desktop),
+    ],
+  },
+  backup: {
+    title: 'Backup and restore', icon: 'archive', subtitle: 'Save your projects and settings in a ZIP file or restore them from one.',
+    rows: [
+      row('backup-files', 'Include project files', 'Leaves out node_modules folders. The agent can install those again.'),
+      row('download', 'Download backup', 'The ZIP holds your settings, project setup, schedules and memory.'),
+      row('restore-folder', 'Project folders', 'Each restored project gets a new folder named after it.', desktop),
+      row('restore', 'Restore from a backup', 'Add projects from a backup and apply its settings.', { keywords: 'import upload zip' }),
+    ],
+  },
+  move: {
+    title: 'Move to another computer', icon: 'laptop', mode: 'desktop', subtitle: 'Copy the app and its projects to another Windows computer.',
+    rows: [
+      row('shut-down', 'Shut down the app', 'Save the app data before copying the folder.'),
+      row('app-folder', 'Copy the app folder', 'Copy the entire folder to the other computer.'),
+      row('start', 'Start the app on the other computer', 'Double-click start.bat in the copied folder.'),
+      row('outside-folders', 'Project folders outside the app', 'Move these into the app folder or copy them separately.'),
+    ],
+  },
+  help: {
+    title: 'Help and troubleshooting', icon: 'life-buoy', subtitle: 'Check the app’s status and manage the running app.',
+    rows: [
+      row('app-version', 'App version'),
+      row('claude-engine', 'Claude engine'),
+      row('node-version', 'Node.js'),
+      row('git-version', 'Git'),
+      row('platform', 'Operating system', '', { keywords: 'windows platform linux' }),
+      row('disk-space', 'Free disk space'),
+      row('app-folder', 'App folder'),
+      row('data-folder', 'Data folder'),
+      row('logs', 'Open log folder', '', desktop),
+      row('open-data', 'Open data folder', '', desktop),
+      row('restart', 'Restart app', 'Stops active runs and starts the app again in a few seconds.', { restart: true }),
+      row('shutdown', 'Shut down app', 'Stops active runs and schedules until you open the app again.', desktop),
+    ],
+  },
+};
+
+const agentPages = (subscription) => AGENTS.filter((agent) => agent.subscription === subscription).map((agent) => agent.page);
+
+export const SETTINGS_GROUPS = [
+  { title: 'App', pages: ['general', 'limits'] },
+  { title: 'Subscription agents', pages: agentPages(true) },
+  { title: 'Pay-per-use agents', pages: agentPages(false) },
+  { title: 'Integrations', pages: ['github', 'claude-code'] },
+  { title: 'Access', pages: ['password', 'share'] },
+  { title: 'Data and help', pages: ['backup', 'move', 'help'] },
+];
+
+export function settingsAvailable(entry, flags = {}) {
+  return (entry.mode !== 'desktop' || !flags.serverMode) &&
+    (entry.mode !== 'web' || Boolean(flags.serverMode)) &&
+    (!entry.tray || Boolean(flags.trayAvailable)) && (!entry.restart || Boolean(flags.canRestart));
+}
+
+export function searchSettings(query, flags) {
+  const wordsIn = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const words = wordsIn(query);
+  if (!words.length) return [];
+  const matches = (text) => {
+    const terms = wordsIn(text);
+    return words.every((word) => terms.some((term) => term.startsWith(word)));
+  };
+  return SETTINGS_GROUPS.flatMap((group) => group.pages.flatMap((page) => {
+    const entry = SETTINGS_PAGES[page];
+    if (!settingsAvailable(entry, flags)) return [];
+    const results = matches(entry.title) ? [{ page, title: entry.title, rank: 0 }] : [];
+    for (const { id, name, description, keywords, ...availability } of entry.rows) {
+      if (settingsAvailable(availability, flags) && matches([entry.title, name, description, keywords].join(' '))) {
+        results.push({ page, row: id, title: name, rank: matches(name) ? 0 : 1 });
+      }
+    }
+    return results;
+  })).sort((a, b) => a.rank - b.rank).map(({ rank, ...result }) => result);
+}

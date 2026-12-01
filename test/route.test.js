@@ -5,10 +5,19 @@ import { parseRoute, MEMORY_SECTIONS } from '../public/js/route.js';
 
 test('the pages of the app', () => {
   for (const hash of ['', '#', '#/', '#/nonsense']) assert.deepEqual(parseRoute(hash), { name: 'home' }, hash);
-  assert.deepEqual(parseRoute('#/settings'), { name: 'settings' });
   assert.deepEqual(parseRoute('#/schedules'), { name: 'schedules' });
   assert.deepEqual(parseRoute('#/usage'), { name: 'usage' });
   assert.deepEqual(parseRoute('#/new'), { name: 'new' });
+});
+
+test('Settings has an index, a route for every page and row links for search', () => {
+  const pages = ['general', 'limits', 'chatgpt', 'kimi', 'gemini', 'claude', 'openrouter', 'github', 'claude-code', 'password', 'share', 'backup', 'move', 'help'];
+  assert.deepEqual(parseRoute('#/settings'), { name: 'settings', page: 'general', index: true });
+  for (const page of pages) assert.deepEqual(parseRoute(`#/settings/${page}`), { name: 'settings', page, index: false });
+  assert.deepEqual(parseRoute('#/settings/unknown'), { name: 'settings', page: 'general', index: false });
+  assert.deepEqual(parseRoute('#/settings/constructor'), { name: 'settings', page: 'general', index: false });
+  assert.deepEqual(parseRoute('#/settings/claude/monthly-cap'), { name: 'settings', page: 'claude', index: false, row: 'monthly-cap' });
+  assert.deepEqual(parseRoute('#/settings/claude/no-row'), { name: 'settings', page: 'general', index: false });
 });
 
 test("a project's chat, its conversations and its sessions", () => {

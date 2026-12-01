@@ -1,6 +1,7 @@
 // Shared helpers for the browser UI: DOM, API calls, formatting, dialogs and icons.
 
 import { agentIcon } from './agentIcons.js';
+import { AGENTS } from './agents.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -8,7 +9,7 @@ export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-if (window.marked) {
+if (globalThis.window?.marked) {
   window.marked.use({ renderer: { html: (token) => esc(token.text ?? token.raw ?? '') } });
 }
 export const md = (s) => (window.marked ? tidyLinks(window.marked.parse(String(s ?? ''))) : `<pre>${esc(s)}</pre>`);
@@ -127,8 +128,8 @@ export const shortAgo = (iso) => {
   return `${Math.round(diff / 86400)}d`;
 };
 
-const AGENT_LABELS = { claude: 'Claude', kimi: 'Kimi', codex: 'ChatGPT', gemini: 'Gemini', openrouter: 'OpenRouter' };
-const agentClass = (agent) => (AGENT_LABELS[agent] ? agent : 'claude');
+const AGENT_LABELS = Object.fromEntries(AGENTS.map(({ id, label }) => [id, label]));
+const agentClass = (agent) => (Object.hasOwn(AGENT_LABELS, agent) ? agent : 'claude');
 export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
 export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentIcon(agent, { size: 14 })}</span>`;
 /** These agents use account quotas. */

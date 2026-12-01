@@ -12,9 +12,9 @@ Every session remembers what the earlier sessions did and carries on from there.
 - A Windows 10 or Windows 11 computer with an internet connection.
 - At least one of these agents:
   - **Claude**: a Claude API key from the Claude Console (<https://console.anthropic.com/settings/keys>). Claude's work is billed to that account, per use.
-  - **Kimi**: a Kimi Code subscription (<https://www.kimi.com/code>). No per-use cost and no API key. Kimi Code CLI must be installed and logged in on the computer; the app can do both for you (Settings → **Kimi Code CLI**).
-  - **ChatGPT**: a ChatGPT plan that includes Codex, such as Plus or Pro (<https://chatgpt.com/codex>). No per-use cost and no API key. OpenAI's Codex CLI must be installed and signed in with your ChatGPT account on the computer; the app can do both for you (Settings → **ChatGPT (Codex CLI)**).
-  - **Gemini** uses the free or subscription quota of your Google account through Gemini CLI. Open Settings → **Gemini CLI** for the installation and sign-in commands.
+  - **Kimi**: a Kimi Code subscription (<https://www.kimi.com/code>). No per-use cost and no API key. Kimi Code CLI must be installed and logged in on the computer; the app can do both for you (Settings → **Kimi**).
+  - **ChatGPT**: a ChatGPT plan that includes Codex, such as Plus or Pro (<https://chatgpt.com/codex>). No per-use cost and no API key. OpenAI's Codex CLI must be installed and signed in with your ChatGPT account on the computer; the app can do both for you (Settings → **ChatGPT**).
+  - **Gemini** uses the free or subscription quota of your Google account through Gemini CLI. Open Settings → **Gemini** for the installation and sign-in commands.
 
 Nothing else. The app downloads everything else it needs by itself the first time it starts (about 400 MB).
 
@@ -31,13 +31,13 @@ You choose the agent **once, when you create a project**. It cannot be changed l
 
 All agents share the same project memory system. Each session reads what earlier sessions recorded and writes down what it did.
 
-If you use Kimi: Settings → **Kimi Code CLI** shows whether Kimi is installed and logged in, and which model new projects will use, with **Install Kimi Code CLI** / **Log in to Kimi** buttons when something is missing. If K3.1 Pro is missing from the list, press **Log in to Kimi again** to refresh it.
+If you use Kimi: Settings → **Kimi** shows whether Kimi is installed and logged in, and which model new projects will use, with **Install Kimi Code CLI** / **Log in to Kimi** buttons when something is missing. If K3.1 Pro is missing from the list, press **Log in to Kimi again** to refresh it.
 
-If you use ChatGPT: Settings → **ChatGPT (Codex CLI)** shows whether Codex CLI is installed and signed in with your ChatGPT account, and which models your plan offers, with **Install Codex CLI** / **Log in with ChatGPT** buttons when something is missing. The app signs Codex in separately from any Codex you use yourself: your own Codex settings, history and the apps connected to your ChatGPT account (such as Gmail or Google Drive) are not used by the app's agents. Your plan's Codex usage limits apply.
+If you use ChatGPT: Settings → **ChatGPT** shows whether Codex CLI is installed and signed in with your ChatGPT account, and which models your plan offers, with **Install Codex CLI** / **Log in with ChatGPT** buttons when something is missing. The app signs Codex in separately from any Codex you use yourself: your own Codex settings, history and the apps connected to your ChatGPT account (such as Gmail or Google Drive) are not used by the app's agents. Your plan's Codex usage limits apply.
 
-For Gemini, run the command in Settings → **Gemini CLI**. Choose **Sign in with Google**, open the link Gemini shows, and paste Google's authorization code into the terminal. Then press **Check again** in Settings. Extra accounts each have their own sign-in command.
+For Gemini, run the command in Settings → **Gemini**. Choose **Sign in with Google**, open the link Gemini shows, and paste Google's authorization code into the terminal. Then press **Check again** in Settings. Extra accounts each have their own sign-in command.
 
-For OpenRouter, open **Settings → OpenRouter**, paste a standard [OpenRouter API key](https://openrouter.ai/keys) and choose **Save and check**. OpenRouter shows the remaining spending limit for a capped key. The account-wide balance is in your OpenRouter dashboard. In **Add project** or **Setup**, search for a model and compare its input and output prices per million tokens. If `deepseek/deepseek-v4.1-flash-1017` is unavailable, the default is a cheap tool-capable model from the public catalog.
+For OpenRouter, open **Settings → OpenRouter**, choose **Replace**, paste a standard [OpenRouter API key](https://openrouter.ai/keys) and choose **Save**. OpenRouter shows the remaining spending limit for a capped key. The account-wide balance is in your OpenRouter dashboard. In **Add project** or **Setup**, search for a model and compare its input and output prices per million tokens. If `deepseek/deepseek-v4.1-flash-1017` is unavailable, the default is a cheap tool-capable model from the public catalog.
 
 ## Start the app
 
@@ -108,18 +108,18 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 | --- | --- |
 | The page says **"The app is not running"**, or there is no icon next to the clock | Double-click the **Claude Agent Runner** icon on the desktop (or `start.bat`). |
 | The icon next to the clock has a **red dot** | Click it to open the app, which shows what needs your attention. (Right-clicking the icon lists it too.) |
-| A session failed with **"API key was rejected"** | Settings → paste a fresh key → **Test key**. |
-| OpenRouter rejected its key | Open **Settings → OpenRouter**, paste a working key and choose **Save and check**. |
+| A session failed with **"API key was rejected"** | Settings → **Claude** → **Replace** → **Save**. Use **Test** to check the saved key. |
+| OpenRouter rejected its key | Open **Settings → OpenRouter**, choose **Replace**, paste a working key and choose **Save**. |
 | A session failed with a **billing** message | For Claude, check Billing in the Claude Console. For OpenRouter, add credit or check the key’s limit in OpenRouter. |
 | OpenRouter could not find a provider that supports tools | Choose another OpenRouter model in the project’s **Setup** tab. |
-| A Kimi session failed with **"not logged in"** or **"not installed"** | Settings → **Kimi Code CLI** → **Log in to Kimi** (or **Install Kimi Code CLI**), follow the window, then press **Check again**. |
+| A Kimi session failed with **"not logged in"** or **"not installed"** | Settings → **Kimi** → **Log in to Kimi** (or **Install Kimi Code CLI**), follow the window, then press **Check again**. |
 | A Kimi session failed with **"usage limit"** | Your Kimi subscription's usage window is used up; the next scheduled run tries again. |
-| A ChatGPT session failed with **"not signed in"** or **"not installed"** | Settings → **ChatGPT (Codex CLI)** → **Log in with ChatGPT** (or **Install Codex CLI**), sign in in the browser, then press **Check again**. |
+| A ChatGPT session failed with **"not signed in"** or **"not installed"** | Settings → **ChatGPT** → **Log in with ChatGPT** (or **Install Codex CLI**), sign in in the browser, then press **Check again**. |
 | A ChatGPT session failed with **"usage limit"** | Your ChatGPT plan's Codex limit is used up for now; the next scheduled run tries again. |
 | A project says its **folder was not found** | The folder was moved or not copied along. Open the project → **Setup** → **Browse…** to where it is now → **Save**. |
 | The agent made a mess | In the chat, under that session: **Undo: restore the folder to before this** (older sessions: **Runs** tab → click the session). |
 | `start.bat` shows an error | Check the internet connection and start it again. If it keeps failing, send the file `data\logs\setup.log` to whoever gave you the app. |
-| Anything else | Settings → **Help & troubleshooting** shows a health check, **Open log folder**, **Restart app** and **Shut down app**. |
+| Anything else | Settings → **Help and troubleshooting** shows a health check, **Open log folder**, **Restart app** and **Shut down app**. |
 
 ## Where things are stored
 
@@ -133,7 +133,7 @@ Everything is inside the app folder (the folder with `start.bat`):
 - `data\gemini` holds the Main Gemini account's Google sign-in and sessions. Keep this folder private.
 - `data\openrouter.key` holds the OpenRouter API key. It stays out of database backups and exported backups.
 
-The app's own downloads (Node.js, and Git if your computer has none) are in the `runtime` folder. To remove the app completely, shut it down (Settings → Shut down app), then delete its folder and the desktop icon.
+The app's own downloads (Node.js, and Git if your computer has none) are in the `runtime` folder. To remove the app completely, shut it down (Settings → Help and troubleshooting → Shut down app), then delete its folder and the desktop icon.
 
 If the app folder is inside a **OneDrive** folder, the app installs itself into `%LOCALAPPDATA%\Claude Agent Runner` instead, because syncing would damage its database. The desktop icon opens that copy, and that is the folder to copy when you move the app (Settings shows which folder is in use).
 
@@ -142,24 +142,24 @@ If the app folder is inside a **OneDrive** folder, the app installs itself into 
 The app folder is portable: it contains the app, its settings and API key, the memory and run history of every project, and the project folders in `projects`.
 
 1. **Settings** → **Shut down app**, so everything is saved.
-2. Copy the whole app folder to the other computer (USB stick, network, anywhere you like). Settings → *Moving the app to another computer* shows the folder and has an **Open app folder** button.
+2. Copy the whole app folder to the other computer (USB stick, network, anywhere you like). Settings → *Move to another computer* shows the folder and has an **Open app folder** button.
 3. On the other computer, double-click **`start.bat`** in the copied folder. It starts right away, because everything it needs was copied along, and adds the desktop icon there. (Only if that computer has no Git and the app never needed its own copy before, Git is downloaded once.)
-4. If you use **Kimi**: Kimi Code CLI is installed per computer, not inside the app folder. Settings → **Kimi Code CLI** → **Install Kimi Code CLI** and log in with your Kimi account. The app shows a reminder until this is done.
-   If you use **ChatGPT**: Codex CLI is installed per computer too: Settings → **ChatGPT (Codex CLI)** → **Install Codex CLI**. The ChatGPT sign-in is copied along with the app folder; if Settings still says it is not signed in, press **Log in with ChatGPT**.
+4. If you use **Kimi**: Kimi Code CLI is installed per computer, not inside the app folder. Settings → **Kimi** → **Install Kimi Code CLI** and log in with your Kimi account. The app shows a reminder until this is done.
+   If you use **ChatGPT**: Codex CLI is installed per computer too: Settings → **ChatGPT** → **Install Codex CLI**. The ChatGPT sign-in is copied along with the app folder; if Settings still says it is not signed in, press **Log in with ChatGPT**.
 5. If *Start the app automatically when I log in to Windows* was on, it is set up on the new computer by itself.
 
 Good to know:
 
-- Projects whose folder is **outside** the app folder (for example older projects in *Documents*) are not copied along. Settings → *Moving the app to another computer* lists them, with a **Move into the app folder** button for each (also in each project's **Setup** tab).
+- Projects whose folder is **outside** the app folder (for example older projects in *Documents*) are not copied along. Settings → *Move to another computer* lists them, with a **Move into the app folder** button for each (also in each project's **Setup** tab).
 - The first session of each project on the new computer starts a fresh agent session, because the old one remembers the old location. The project memory carries everything over, so the work simply continues.
 - Copying the folder to a second place on the same computer gives you an independent second copy; it never takes over the original's desktop icon or Windows startup entry.
 
 ## Back up, or move to the web version
 
-Settings → **Move or back up** makes one ZIP file of the app: your settings and every project (its brief, standing task, agent, model, limits, schedule and memory). Restore it in another copy of the app, for example to move from the app on your computer to the web version, or back.
+Settings → **Backup and restore** makes one ZIP file of the app: your settings and every project (its brief, standing task, agent, model, limits, schedule and memory). Restore it in another copy of the app, for example to move from the app on your computer to the web version, or back.
 
 1. Press **Download backup**. Tick **Include project files** to take the project folders along too (without `node_modules` folders, which the agent installs again; `.git` stays). A backup holds at most 2 GB of project files, and at most 200,000 files; copy larger folders separately. Uploading a large backup to the web version may take a while over a slow connection: there is no time limit, as long as the upload keeps going.
-2. In the other copy of the app: Settings → **Move or back up** → **Restore from a backup**: choose the file and press **Restore**. On a computer you choose where the project folders go (the app's `projects` folder unless you pick another one); the web version puts them in its own projects folder. Every project gets a new folder of its own, never one that already has files in it.
+2. In the other copy of the app: Settings → **Backup and restore** → **Restore from a backup**: choose the file and press **Restore**. On a computer you choose where the project folders go (the app's `projects` folder unless you pick another one); the web version puts them in its own projects folder. Every project gets a new folder of its own, never one that already has files in it.
 3. Read the report: which projects were restored and under which number, which were skipped and why, which settings changed, and what to set up again.
 
 Good to know:
@@ -181,9 +181,9 @@ Sharing a copy of the app lets people use the agent accounts configured on their
 1. **Settings** → **Share the app with family and friends** → **Create the ZIP file**. It saves `Claude Agent Runner.zip` on your Desktop: the app, your Claude API key, and a monthly Claude limit for their computer ($20 unless you change it). Your projects, their history and your settings are not in it.
 2. Give them the ZIP **privately**, on a USB stick or in a private message. Never upload it anywhere public, and never add your key to the GitHub repository: the repository is public, and a key published online is blocked within minutes, which stops the app on every computer that uses it.
 3. On their computer: unblock and extract the ZIP, then double-click `start.bat` (the `START HERE.txt` inside explains it). Claude works right away.
-4. For **Kimi**: on their computer, Settings → **Kimi Code CLI** → **Install Kimi Code CLI**, then **Log in to Kimi**, and sign in with your Kimi account. Everyone shares your subscription's usage limits.
-   For **ChatGPT**: on their computer, Settings → **ChatGPT (Codex CLI)** → **Install Codex CLI**, and sign in with your ChatGPT account in the browser. Everyone shares your plan's Codex usage limits.
-   For **Gemini**, follow the commands under Settings → **Gemini CLI** to install it and sign in with Google.
+4. For **Kimi**: on their computer, Settings → **Kimi** → **Install Kimi Code CLI**, then **Log in to Kimi**, and sign in with your Kimi account. Everyone shares your subscription's usage limits.
+   For **ChatGPT**: on their computer, Settings → **ChatGPT** → **Install Codex CLI**, and sign in with your ChatGPT account in the browser. Everyone shares your plan's Codex usage limits.
+   For **Gemini**, follow the commands under Settings → **Gemini** to install it and sign in with Google.
 5. Each computer only counts its own Claude spending against its own limit. To cap the total, set a monthly spend limit in the Claude Console (console.anthropic.com → Settings → Limits).
 
 To share without your key, untick **Include my Claude API key**: they then paste their own key in Settings. The app without any key can also be downloaded from GitHub (Code → Download ZIP).
@@ -202,7 +202,7 @@ Your projects and settings from the app on your computer move along with a backu
 Claude Code can use the agents in this app as its helpers: give them coding work, chat with them back and forth, and
 check what they did. The work uses the app's Claude or OpenRouter key, or the Kimi, ChatGPT and Gemini accounts. Claude Code spends its own tokens on instructions and replies.
 
-1. Settings → **Use from Claude Code** shows a command. Run it once in a terminal:
+1. Settings → **Claude Code** shows a command. Run it once in a terminal:
    - for the app on this computer: `claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/api/mcp`
    - for the web version: press **Make an access token**. The command it shows contains the token
      (`--header "Authorization: Bearer …"`) and is shown only once.

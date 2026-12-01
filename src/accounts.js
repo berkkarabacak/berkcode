@@ -119,6 +119,11 @@ function loginCommand(account) {
   return `$env:${key} = ${quote(home)}; ${command}`;
 }
 
+export function mainLoginCommand(agent) {
+  const main = accountsFor(agent).find((account) => account.is_main);
+  return main ? loginCommand(main) : null;
+}
+
 export async function accountDetails(account, { refresh = false } = {}) {
   const status = await checkAccount(account, refresh).catch(() => null);
   const current = getAccount(account.agent, account.id) ?? account;

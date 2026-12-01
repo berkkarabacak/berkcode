@@ -81,7 +81,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
   const cmd = codexCommand();
   if (!cmd) {
     out.fatal = true;
-    out.error = (await codexStatus({ home }).catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings and press "Install Codex CLI", then start the run again.';
+    out.error = (await codexStatus({ home }).catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings → ChatGPT and press "Install Codex CLI", then start the run again.';
     out.outcomes.push('error');
     return out;
   }

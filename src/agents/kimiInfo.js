@@ -101,18 +101,19 @@ async function probe(cmd, home) {
   });
   const rpc = new JsonRpcConnection(child);
   try {
-    await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 45_000);
+    const handshake = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 45_000);
+    const version = kimiVersion(handshake?.agentInfo?.version);
     let session;
     try {
       session = await rpc.request('session/new', { cwd: dir, mcpServers: [] }, 45_000);
     } catch (err) {
-      if (isAuthError(err)) return { loggedIn: false, models: [] };
+      if (isAuthError(err)) return { loggedIn: false, models: [], version };
       throw err;
     }
     const models = modelOptionsFrom(session.configOptions);
     const current = currentOptionValue(session.configOptions, 'model');
     await rpc.request('session/delete', { sessionId: session.sessionId }, 15_000).catch(() => {});
-    return { loggedIn: true, models, current };
+    return { loggedIn: true, models, current, version };
   } finally {
     child.stdin.end();
     setTimeout(() => killTree(child), 1500).unref();
@@ -121,17 +122,23 @@ async function probe(cmd, home) {
 
 export const { status: kimiStatus, invalidate: invalidateKimiStatus, peek: peekKimiStatus, age: kimiStatusAge } = statusCache(check);
 
+function kimiVersion(output) {
+  return String(output ?? '').match(/^[ \t]*(?:kimi(?:[ -]code)?(?:[ -]cli)?(?: version)?:?[ \t]+)?(v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)[ \t]*\r?$/im)?.[1] ?? null;
+}
+
+async function commandVersion(cmd, home) {
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true, env: kimiEnv(home) });
+    return kimiVersion(stdout) ?? kimiVersion(stderr);
+  } catch {
+    return null;
+  }
+}
+
 async function check(home) {
   const cmd = kimiCommand();
   if (!cmd) {
-    return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. In Settings, press "Install Kimi Code CLI".' };
-  }
-  let version = null;
-  try {
-    const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true, env: home ? kimiEnv(home) : process.env });
-    version = stdout.trim().split('\n')[0];
-  } catch {
-    /* still try the handshake */
+    return { installed: false, loggedIn: false, models: [], message: 'Kimi Code CLI is not installed on this computer. Under Settings → Kimi, press "Install Kimi Code CLI".' };
   }
   try {
     const result = await probe(cmd, home);
@@ -139,15 +146,15 @@ async function check(home) {
     return {
       installed: true,
       path: cmd.command,
-      version,
+      version: result.version ?? await commandVersion(cmd, home),
       loggedIn: result.loggedIn,
       models: result.models,
       currentModel: result.current ?? null,
       preferredModel: pickKimiModel(ids),
       hasK31: ids.includes('kimi-code/k3.1-pro'),
-      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. In Settings, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
+      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. Under Settings → Kimi, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
     };
   } catch (err) {
-    return { installed: true, path: cmd.command, version, loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };
+    return { installed: true, path: cmd.command, version: await commandVersion(cmd, home), loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };
   }
 }

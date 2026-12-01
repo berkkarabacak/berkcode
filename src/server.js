@@ -20,10 +20,10 @@ import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterResto
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
-import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
+import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
-import { geminiHome, geminiLoginCommand, GEMINI_INSTALL } from './agents/geminiInfo.js';
+import { geminiHome, GEMINI_INSTALL } from './agents/geminiInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
@@ -338,7 +338,7 @@ app.put('/api/settings', wrap(async (req) => {
       continue;
     }
     if (key === 'start_with_windows') {
-      // The settings form always sends this box; only touch the Startup folder when it was actually changed.
+      // Only touch the Startup folder when its setting changes.
       const wanted = Boolean(value);
       if (wanted !== Boolean(uiSettings().start_with_windows)) {
         const r = setStartWithWindows(wanted);
@@ -359,7 +359,7 @@ app.put('/api/settings', wrap(async (req) => {
 app.post('/api/settings/test-key', wrap(async (req) => testKey(String(req.body?.api_key || '').trim() || getSetting('api_key'))));
 
 app.post('/api/budget/resume', wrap(() => {
-  if (monthCost() >= getSetting('monthly_cap_usd')) throw httpError(400, "This month's spending is still above the monthly cap. Raise the cap in Settings first.");
+  if (monthCost() >= getSetting('monthly_cap_usd')) throw httpError(400, "This month's spending is still above the monthly cap. Raise it under Settings → Claude first.");
   setSetting('budget_paused_month', '');
   emit('projects-changed', {});
 }));
@@ -395,14 +395,24 @@ app.post('/api/agents/codex/setup', wrap((req) => {
 /** Readiness of the agents for the "Add project" page and Settings. */
 app.get('/api/agents', wrap(async (req) => {
   const refresh = req.query.refresh === '1';
+  const status = async (agent, withLoginCommand = agent === 'gemini') => ({
+    ...await subscriptionStatus(agent, { refresh }),
+    ...(withLoginCommand ? { login_command: mainLoginCommand(agent) } : {}),
+    ...(agent === 'gemini' ? { install_command: GEMINI_INSTALL } : {}),
+  });
+  if (req.query.agent !== undefined) {
+    const agent = req.query.agent;
+    if (!isAccountAgent(agent)) throw httpError(404, 'This agent has no subscription status.');
+    return { [agent]: await status(agent, SERVER_MODE || agent === 'gemini') };
+  }
   const [claudeModels, kimi, codex, gemini] = await Promise.all([
-    listModels(), subscriptionStatus('kimi', { refresh }), subscriptionStatus('codex', { refresh }), subscriptionStatus('gemini', { refresh }),
+    listModels(), status('kimi'), status('codex'), status('gemini'),
   ]);
   return {
     claude: { ready: Boolean(getSetting('api_key')), models: claudeModels.models, default_model: getSetting('default_model') },
     kimi,
     codex,
-    gemini: { ...gemini, login_command: geminiLoginCommand(geminiHome(), SERVER_MODE), install_command: GEMINI_INSTALL },
+    gemini,
     openrouter: { ready: Boolean(getSetting('openrouter_key')), paused_by_cap: budgetPaused('openrouter') },
   };
 }));
@@ -680,7 +690,7 @@ async function ensureAgentReady(p) {
     const kimi = await subscriptionStatus('kimi');
     if (!kimi.installed || !kimi.loggedIn) {
       const fresh = await subscriptionStatus('kimi', { refresh: true });
-      if (!fresh.installed) throw httpError(400, 'Kimi Code CLI is not installed on this computer. Open Settings and press "Install Kimi Code CLI".');
+      if (!fresh.installed) throw httpError(400, 'Kimi Code CLI is not installed on this computer. Open Settings → Kimi and press "Install Kimi Code CLI".');
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
@@ -1325,7 +1335,7 @@ if (SERVER_MODE) {
   fs.mkdirSync(os.homedir(), { recursive: true });
   fs.mkdirSync(codexHome(), { recursive: true });
   const passwordFile = ensurePassword();
-  if (passwordFile) console.log(`A sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it in Settings after signing in.`);
+  if (passwordFile) console.log(`A sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it under Settings → Password after signing in.`);
   console.log(`Web version: ${PUBLIC_URL} (everybody signs in with the shared password).`);
 }
 const running = await existingInstance();

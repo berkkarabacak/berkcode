@@ -275,7 +275,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .banner > button, .banner > .btn { flex-shrink: 0; white-space: nowrap; }
 .banner.danger { background: #f9e0dd; border-color: #e9b4ae; }
 .hint-box { background: #fbf6ec; border: 1px solid #eee0c4; border-radius: 10px; padding: 10px 14px; font-size: 14px; }
-/* A command to copy into a terminal (Settings → Use from Claude Code). */
+/* A command to copy into a terminal. */
 .command-box { display: flex; gap: 10px; align-items: center; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
 .command-box code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .agent-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
@@ -331,13 +331,6 @@ tr.clickable:hover td { background: #faf7f1; }
 .usage-working-title a:hover { text-decoration: underline; }
 .usage-working-facts { display: flex; flex-wrap: wrap; gap: 3px 16px; margin-top: 6px; color: var(--muted); font-size: 13px; }
 .usage-working-facts > span { min-width: 0; overflow-wrap: anywhere; }
-.agent-account-list { display: grid; gap: 8px; }
-.agent-account { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
-.agent-account details { margin-top: 6px; }
-.agent-account-add { margin-top: 12px; }
-.agent-account-add label { margin: 0; }
-.agent-account-add input { flex: 1; min-width: 8rem; }
-
 .kv { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 6px 16px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -628,4 +621,126 @@ body.login-page { overflow: auto; }
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Settings uses its own navigation while keeping the app's shared light theme. */
+.show-settings .app { grid-template-columns: 260px minmax(0, 1fr); height: 100dvh; }
+.show-settings .main { height: 100dvh; }
+.show-settings #banner { display: none; }
+.settings-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding: 18px 12px 0;
+  background: var(--side);
+  border-right: 1px solid var(--border);
+}
+.settings-back { align-self: flex-start; margin: 0 0 14px; padding: 5px 8px; }
+.settings-back.btn, .settings-index-link.btn { color: var(--muted); background: transparent; border-color: transparent; }
+.settings-back.btn:hover, .settings-index-link.btn:hover { background: var(--side-hover); color: var(--text); }
+.settings-sidebar h2 { margin: 0 8px 12px; font-size: 23px; letter-spacing: -.02em; }
+.settings-sidebar h2[tabindex="-1"]:focus { outline: none; }
+.settings-search { flex: 0 0 auto; margin: 0 3px 12px; }
+.settings-search input { padding: 8px 28px 8px 36px; font-size: 14px; }
+.settings-sidebar nav { min-height: 0; overflow-y: auto; padding: 2px 2px 18px; }
+.settings-group + .settings-group { margin-top: 12px; }
+.settings-group h3 { margin: 0 0 4px; padding: 0 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.settings-link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--text);
+  font-size: 14px;
+}
+.settings-link:hover { background: var(--side-hover); }
+.settings-link.active { background: var(--side-active); font-weight: 600; }
+.settings-link-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.settings-link-label small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.settings-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--faint); }
+.settings-dot.ready { background: var(--green); }
+.settings-dot.needed { background: var(--amber); }
+.settings-no-match { margin: 8px; color: var(--muted); font-size: 14px; }
+
+.settings-view { overflow-y: auto; overflow-x: hidden; background: var(--bg); padding: 50px clamp(24px, 5vw, 72px) 72px; }
+.settings-page { max-width: 760px; margin-inline: auto; min-width: 0; overflow-wrap: anywhere; }
+.settings-index-link.btn { display: none; }
+.settings-page-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 20px; margin-bottom: 30px; }
+.settings-page-header > div { flex: 1; min-width: 0; }
+.settings-page-header > button { flex-shrink: 0; }
+.settings-page-header h1 { font-size: 28px; line-height: 1.25; margin: 0 0 6px; }
+.settings-page-header h1:focus { outline: none; }
+.settings-page-header p { color: var(--muted); margin: 0; }
+.settings-section + .settings-section { margin-top: 28px; }
+.settings-section > h2 { margin: 0; padding: 0 0 9px; font-size: 15px; border-bottom: 1px solid var(--border); }
+.settings-note { margin: 10px 0; color: var(--muted); font-size: 13px; }
+.settings-note.bad { color: var(--red); }
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(55%);
+  align-items: center;
+  column-gap: 22px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+  scroll-margin-block: 18px;
+}
+.setting-text, .setting-control, .setting-detail { min-width: 0; }
+.setting-name { display: block; margin: 0; font-size: 14px; font-weight: 600; }
+.setting-description, .setting-detail { color: var(--muted); font-size: 13px; }
+.setting-description { margin-top: 3px; }
+.setting-control { justify-self: end; text-align: right; max-width: min(100%, 340px); }
+.setting-detail, .setting-save { grid-column: 1 / -1; }
+.setting-detail:not(:empty) { margin-top: 7px; }
+.setting-detail p { margin: 7px 0 0; }
+.setting-detail summary { cursor: pointer; }
+.setting-detail .field-msg:empty, .setting-save:empty { display: none; }
+.setting-highlight { animation: setting-highlight 2.2s ease-out; outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 5px; background: var(--accent-soft); }
+@keyframes setting-highlight { 70% { background-color: var(--accent-soft); } 100% { background-color: transparent; } }
+.setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.setting-control .setting-actions { justify-content: flex-end; }
+.setting-actions > input { flex: 1 1 148px; width: auto; min-width: 0; }
+.setting-actions > input[type=file] { min-width: min(180px, 100%); }
+.setting-actions > button { white-space: normal; text-align: left; }
+.setting-detail .setting-actions { margin-top: 8px; }
+.setting-detail .command-box { margin: 5px 0; }
+.setting-detail .command-box code { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; }
+.setting-detail .command-box button { margin-left: auto; flex-shrink: 0; }
+.settings-page button.danger { background: #fbeceb; border-color: transparent; border-radius: 99px; }
+.settings-page button.danger:hover:not(:disabled) { background: #f8dcd9; }
+.setting-number { display: flex; align-items: center; gap: 7px; }
+.setting-number input { width: 88px; }
+.setting-number span { color: var(--muted); font-size: 13px; }
+.setting-control select { max-width: 100%; }
+.settings-page progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--border);
+  overflow: hidden;
+  accent-color: var(--accent);
+}
+.settings-page progress::-webkit-progress-bar { background: var(--border); }
+.settings-page progress::-webkit-progress-value { background: var(--accent); }
+.settings-page progress::-moz-progress-bar { background: var(--accent); }
+.setting-cap-paused { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.setting-outside-folder { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+#password-form { max-width: 320px; }
+
+@media (max-width: 760px) {
+  .show-settings .app { grid-template-columns: minmax(0, 1fr); }
+  .show-settings .settings-sidebar { display: none; }
+  .settings-index .settings-sidebar { display: flex; border-right: 0; }
+  .settings-index .main { display: none; }
+  .settings-index-link.btn { display: inline-flex; margin: 0 0 18px -8px; padding: 4px 8px; }
+  .settings-view { padding: 16px 18px 48px; }
+  .settings-page-header { margin-bottom: 24px; }
+  .setting-row { grid-template-columns: minmax(0, 1fr); }
+  .setting-control { justify-self: start; text-align: left; margin-top: 8px; }
+  .setting-control .setting-actions { justify-content: flex-start; }
 }

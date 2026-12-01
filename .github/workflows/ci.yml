@@ -1,4 +1,4 @@
-# The tests on Linux, and the web version deployed exactly as deploy/HANDOVER.md describes it, on an x86-64 and on an
+# The tests on Linux and Windows, and the web version deployed exactly as deploy/HANDOVER.md describes it, on an x86-64 and on an
 # ARM64 server, on GitHub's own machines. Only the last job, for changes of main that passed all of that, updates
 # Berk's real server (deploy/auto-deploy.sh).
 name: CI
@@ -27,6 +27,19 @@ jobs:
       - run: npm test
       - name: The server scripts pass shellcheck
         run: shellcheck -x -S warning deploy/*.sh .github/container-checks.sh
+
+  tests-windows:
+    name: Tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
 
   container:
     name: Web version on a ${{ matrix.arch }} server
