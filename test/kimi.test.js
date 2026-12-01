@@ -274,7 +274,7 @@ test('a logged-out Kimi gives a clear message', async () => {
   try {
     const run = await runAndWait(project.id);
     assert.equal(run.status, 'failed');
-    assert.match(run.error, /not logged in.*kimi login/);
+    assert.match(run.error, /not signed in.*Settings → Kimi.*Sign in/);
   } finally {
     delete process.env.FAKE_KIMI_AUTH;
   }
@@ -312,7 +312,8 @@ $errors = $null
 Write-Output "errors=$($errors.Count)"`;
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8' });
     assert.match(r.stdout, /errors=0/, `${action} ${kimiPath ?? ''}: ${r.stdout}${r.stderr}`);
-    assert.match(script, /& \$kimi login/);
+    if (action === 'login') assert.match(script, /& \$kimi login/);
+    else assert.doesNotMatch(script, /& \$kimi login/);
     if (action === 'install') assert.match(script, /irm https:\/\/code\.kimi\.com\/kimi-code\/install\.ps1 \| iex/);
   }
 });

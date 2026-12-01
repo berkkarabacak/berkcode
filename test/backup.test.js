@@ -385,7 +385,8 @@ test('a restore keeps free numbers, skips names that are here and switches every
   assert.deepEqual(changed.monthly_cap_usd, ['$100', '$200']);
   assert.deepEqual(changed.stuck_minutes, ['30', '45']);
   assert.ok(report.set_again.some((t) => /Claude API key/.test(t)), 'this app has Claude projects and no key yet');
-  assert.ok(report.set_again.some((t) => /^Kimi: /.test(t)) && report.set_again.some((t) => /^ChatGPT: /.test(t)));
+  assert.ok(report.set_again.some((t) => /Settings → Kimi.*Sign in/.test(t)));
+  assert.ok(report.set_again.some((t) => /Settings → ChatGPT.*Sign in/.test(t)));
   assert.ok(report.set_again.some((t) => /Schedules: .*"Shop".*"Family site"|Schedules: .*"Family site".*"Shop"/.test(t)));
 
   const projects = await ok(target, 'GET', '/api/projects');

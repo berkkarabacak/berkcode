@@ -975,17 +975,13 @@ function setAgain(report, manifest) {
   if (agents.has('claude') && !getSetting('api_key')) lines.push('The Claude API key: Settings → Claude. A backup never holds it.');
   if (agents.has('openrouter') && !getSetting('openrouter_key')) lines.push('Add your OpenRouter key in Settings → OpenRouter.');
   if (report.imported.some((p) => p.agent === 'kimi')) {
-    lines.push(SERVER_MODE
-      ? 'Kimi: its login is not in a backup. If the Kimi projects say Kimi is not logged in, the server\'s administrator uses the command in Settings → Kimi.'
-      : 'Kimi: its login is not in a backup. If Settings → Kimi says it is not logged in on this computer, press "Log in to Kimi".');
+    lines.push('If Kimi is signed out after the restore, open Settings → Kimi and press Sign in.');
   }
   if (report.imported.some((p) => p.agent === 'codex')) {
-    lines.push(SERVER_MODE
-      ? 'ChatGPT: its login is not in a backup. If the ChatGPT projects say it is not signed in, the server\'s administrator uses the command in Settings → ChatGPT.'
-      : 'ChatGPT: its login is not in a backup. If Settings → ChatGPT says it is not signed in on this computer, press "Log in with ChatGPT".');
+    lines.push('If ChatGPT is signed out after the restore, open Settings → ChatGPT and press Sign in.');
   }
   if (report.imported.some((p) => p.agent === 'gemini')) {
-    lines.push('Gemini: open Settings → Gemini to check the Google sign-in and find the sign-in command.');
+    lines.push('If Gemini is signed out after the restore, open Settings → Gemini and press Sign in.');
   }
   const wasOn = report.imported.filter((p) => p.schedule_was_on).map((p) => `"${p.name}"`);
   if (wasOn.length) lines.push(`Schedules: every restored schedule is switched off. Turn them on again under Scheduled tasks when you are ready: ${wasOn.join(', ')}.`);

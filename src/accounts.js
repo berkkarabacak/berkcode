@@ -70,6 +70,11 @@ function checkAccount(account, refresh = false) {
   return checks.get(account.agent).status({ refresh, home: extraAccountHome(account) });
 }
 
+export function refreshAccountStatus(account) {
+  checks.get(account.agent).invalidate(extraAccountHome(account));
+  return checkAccount(account, true);
+}
+
 /** Reuse the main account's original readiness check when there are no extra accounts. */
 export async function subscriptionStatus(agent, { refresh = false } = {}) {
   const accounts = accountsFor(agent);
@@ -108,15 +113,13 @@ function loginCommand(account) {
     (codex ? codexHome() : process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code'));
   const command = codex ? "codex -c 'cli_auth_credentials_store=\"file\"' login" : 'kimi login';
   if (SERVER_MODE || process.platform !== 'win32') {
-    if (!SERVER_MODE && account.is_main) return null;
     const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
     const login = command + (codex ? ' --device-auth' : '');
     const env = `${key}=${quote(home)}`;
     return SERVER_MODE ? `docker exec -it -e ${env} agent-runner ${login}` : `${env} ${login}`;
   }
-  if (account.is_main) return null;
   const quote = (s) => "'" + s.replaceAll("'", "''") + "'";
-  return `$env:${key} = ${quote(home)}; ${command}`;
+  return `$env:${key} = ${quote(home)}; ${command}${codex ? ' --device-auth' : ''}`;
 }
 
 export function mainLoginCommand(agent) {
@@ -132,6 +135,7 @@ export async function accountDetails(account, { refresh = false } = {}) {
     id: current.id,
     label: current.label,
     main: Boolean(current.is_main),
+    signed_in: Boolean(status?.loggedIn),
     state: resting ? 'resting' : status?.loggedIn ? 'ready' : 'signed_out',
     reset_at: resting && current.reset_known ? new Date(current.rest_until).toISOString() : null,
     login_command: loginCommand(current),

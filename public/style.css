@@ -709,6 +709,34 @@ body.login-page { overflow: auto; }
 .setting-detail .command-box { margin: 5px 0; }
 .setting-detail .command-box code { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0; }
 .setting-detail .command-box button { margin-left: auto; flex-shrink: 0; }
+.agent-login-panel {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.agent-login-panel ol { margin: 0; padding-left: 1.4em; min-width: 0; max-width: 100%; }
+.agent-login-panel li + li { margin-top: 7px; }
+.agent-login-panel pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-login-panel details { min-width: 0; max-width: 100%; }
+.agent-login-code, .agent-login-status { display: inline-flex; align-items: center; gap: 7px; }
+.agent-login-code { flex-wrap: wrap; }
+.agent-login-status .spinner { flex: 0 0 16px; }
+.agent-account-list .setting-description::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--faint);
+}
+.agent-account-list [data-account-state="ready"] .setting-description::before { background: var(--green); }
+.agent-account-list [data-account-state="resting"] .setting-description::before { background: var(--amber); }
 .settings-page button.danger { background: #fbeceb; border-color: transparent; border-radius: 99px; }
 .settings-page button.danger:hover:not(:disabled) { background: #f8dcd9; }
 .setting-number { display: flex; align-items: center; gap: 7px; }

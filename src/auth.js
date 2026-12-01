@@ -8,7 +8,7 @@ import path from 'node:path';
 import { db, now } from './db.js';
 import { getSetting, setSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR } from './paths.js';
-import { PUBLIC_URL } from './serverMode.js';
+import { PUBLIC_URL, SERVER_MODE } from './serverMode.js';
 
 export const SESSION_COOKIE = 'ar_session';
 const SESSION_DAYS = 30;
@@ -156,7 +156,7 @@ export function endSession(req) {
 }
 
 export function sessionCookie(token, req) {
-  const secure = req.secure || PUBLIC_URL.startsWith('https://');
+  const secure = req.secure || (SERVER_MODE && PUBLIC_URL.startsWith('https://'));
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86_400}${secure ? '; Secure' : ''}`;
 }
 

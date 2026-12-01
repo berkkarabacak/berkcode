@@ -15,21 +15,29 @@ const AUTH_VARS = [
 ];
 
 export const GEMINI_INSTALL = 'npm install -g @google/gemini-cli@0.71.1';
-export const GEMINI_SIGN_IN = 'Gemini CLI is not signed in with Google. Open Settings → Gemini for the sign-in command.';
+export const GEMINI_SIGN_IN = 'Gemini CLI is not signed in with Google. Open Settings → Gemini and press Sign in.';
 export const GEMINI_UNAVAILABLE = 'Gemini CLI could not check the Google sign-in. Try Check again under Settings → Gemini.';
 
 export function geminiHome() {
   return path.resolve(process.env.RUNNER_GEMINI_HOME || process.env.GEMINI_CLI_HOME || path.join(DATA_DIR, 'gemini'));
 }
 
-export function geminiLoginCommand(home, serverMode) {
-  const vars = Object.entries({
+function googleLoginVars(home) {
+  return {
     GEMINI_CLI_HOME: home,
     NO_BROWSER: 'true',
     GEMINI_CLI_AUTH_OVERRIDE: GOOGLE_LOGIN,
     GEMINI_CLI_NO_RELAUNCH: 'true',
     GEMINI_FORCE_ENCRYPTED_FILE_STORAGE: 'false',
-  });
+  };
+}
+
+export function geminiLoginEnv(home) {
+  return { ...geminiEnv(home), ...googleLoginVars(home) };
+}
+
+export function geminiLoginCommand(home, serverMode) {
+  const vars = Object.entries(googleLoginVars(home));
   if (!serverMode && process.platform === 'win32') {
     return `${vars.map(([key, value]) => `$env:${key} = '${value.replaceAll("'", "''")}'`).join('; ')}; gemini`;
   }
@@ -107,7 +115,7 @@ export function ensureGeminiSettings(home = geminiHome()) {
   }
 }
 
-function hasGoogleLogin(home) {
+export function hasGoogleLogin(home) {
   try {
     const creds = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'oauth_creds.json'), 'utf8'));
     return Boolean(creds && (!creds.type || creds.type === 'authorized_user') && (

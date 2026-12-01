@@ -1,5 +1,6 @@
 import { $, $$, api, attempt, confirmModal, esc } from './util.js';
-import { commandBox, pageRow, settingRow } from './settingsUi.js';
+import { pageRow, settingRow } from './settingsUi.js';
+import { loginButton, loginDetails } from './agentLogin.js';
 import { AGENTS } from './agents.js';
 
 const clock = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -10,7 +11,7 @@ function stateText(account) {
   return account.reset_at ? `Resting until ${clock.format(new Date(account.reset_at))}` : 'Resting (reset time unknown)';
 }
 
-export async function showAccountSettings(box, agent, refreshAgents, { showMainLogin = true } = {}) {
+export async function showAccountSettings(box, agent, refreshAgents, { bindLogin, onRows } = {}) {
   const { page } = AGENTS.find(({ id }) => id === agent);
   const url = `/api/agents/${agent}/accounts`;
   box.innerHTML = '<p class="settings-note">Checking accounts…</p>';
@@ -42,14 +43,18 @@ export async function showAccountSettings(box, agent, refreshAgents, { showMainL
       name: row.label,
       description: stateText(row),
       control: `<div class="setting-actions">
+            ${loginButton(row)}
             <button type="button" class="small" data-check="${row.id}" aria-label="Check ${esc(row.label)} again">Check again</button>
             <button type="button" class="small" data-move="${i}" data-offset="-1" aria-label="Move ${esc(row.label)} up" ${i === 0 ? 'disabled' : ''}>Up</button>
             <button type="button" class="small" data-move="${i}" data-offset="1" aria-label="Move ${esc(row.label)} down" ${i + 1 === rows.length ? 'disabled' : ''}>Down</button>
             ${row.main ? '' : `<button type="button" class="small danger" data-remove="${row.id}" aria-label="Remove ${esc(row.label)}">Remove</button>`}
           </div>`,
-      detail: row.login_command && (!row.main || showMainLogin) ? `<details ${row.state === 'signed_out' ? 'open' : ''}>
-        <summary>Sign-in command</summary>${commandBox(row.login_command)}</details>` : '',
+      detail: loginDetails(row),
     })).join('');
+    for (const [index, button] of $$('[data-account-login]', list).entries()) {
+      button.closest('.setting-row').dataset.accountState = rows[index].state;
+      bindLogin?.(button, rows[index], 'accounts');
+    }
     for (const button of $$('[data-check]', list)) button.onclick = () => change(async () => {
       const account = await api('POST', `${url}/${button.dataset.check}/check`);
       rows = rows.map((row) => row.id === account.id ? account : row);
@@ -67,6 +72,16 @@ export async function showAccountSettings(box, agent, refreshAgents, { showMainL
         change(() => api('DELETE', `${url}/${row.id}`));
       }
     };
+    onRows?.(rows);
+  }
+
+  let version = 0;
+  async function refreshRows() {
+    const request = ++version;
+    const updated = await api('GET', url);
+    if (!box.isConnected || version !== request) return;
+    rows = updated;
+    renderRows();
   }
 
   async function change(action, reload = true) {
@@ -74,9 +89,9 @@ export async function showAccountSettings(box, agent, refreshAgents, { showMainL
     buttons.forEach((button) => { button.disabled = true; });
     await attempt(async () => {
       await action();
-      if (reload) rows = await api('GET', url);
+      if (reload) await refreshRows();
       if (box.isConnected) {
-        renderRows();
+        if (!reload) renderRows();
         refreshAgents();
       }
     });
@@ -84,4 +99,5 @@ export async function showAccountSettings(box, agent, refreshAgents, { showMainL
   }
 
   renderRows();
+  return refreshRows;
 }

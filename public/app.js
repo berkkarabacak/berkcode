@@ -136,19 +136,15 @@ function renderBanner() {
   }
   const kimi = agentsCache?.kimi;
   if (counts.kimi > 0 && kimi && !(kimi.installed && kimi.loggedIn)) {
-    parts.push(state.serverMode
-      ? `<div class="banner"><span>Kimi is not ${kimi.installed ? 'logged in' : 'installed'} on the server, so the Kimi projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings/kimi">Settings</a></div>`
-      : `<div class="banner"><span>${kimi.installed ? 'Kimi Code CLI is not logged in on this computer' : 'Kimi Code CLI is not installed on this computer'}, so your Kimi projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings/kimi">Set up Kimi</a></div>`);
+    parts.push(`<div class="banner"><span>Kimi Code CLI is not ${kimi.installed ? 'signed in' : 'installed'}.</span><a class="btn small" href="#/settings/kimi">${kimi.installed ? 'Sign in to Kimi' : 'Set up Kimi'}</a></div>`);
   }
   const codex = agentsCache?.codex;
   if (counts.codex > 0 && codex && !(codex.installed && codex.loggedIn)) {
-    parts.push(state.serverMode
-      ? `<div class="banner"><span>ChatGPT is not ${codex.installed ? 'signed in' : 'installed'} on the server, so the ChatGPT projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings/chatgpt">Settings</a></div>`
-      : `<div class="banner"><span>${codex.installed ? 'Codex CLI is not signed in with ChatGPT on this computer' : 'Codex CLI (for ChatGPT) is not installed on this computer'}, so your ChatGPT projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings/chatgpt">Set up ChatGPT</a></div>`);
+    parts.push(`<div class="banner"><span>${codex.installed ? 'ChatGPT is not signed in.' : 'Codex CLI is not installed.'}</span><a class="btn small" href="#/settings/chatgpt">${codex.installed ? 'Sign in to ChatGPT' : 'Set up ChatGPT'}</a></div>`);
   }
   const gemini = agentsCache?.gemini;
   if (counts.gemini > 0 && gemini && !(gemini.installed && gemini.loggedIn)) {
-    parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings/gemini">Settings</a></div>`);
+    parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings/gemini">Open Gemini settings</a></div>`);
   }
   if (counts.openrouter > 0 && !state.settings.openrouter_key_masked) {
     parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings/openrouter">Settings</a></div>');
@@ -1757,11 +1753,8 @@ function agentStatusHtml(agent, info) {
   if (agent === 'codex') {
     const c = info.codex;
     if (!c) return '<span class="muted">Checking…</span>';
-    if (state.serverMode && !(c.installed && c.loggedIn)) {
-      return `<span class="field-msg bad">ChatGPT is not ${c.installed ? 'signed in' : 'installed'} on the server yet. <a href="#/settings/chatgpt">Open ChatGPT settings</a> for the server setup.</span>`;
-    }
-    if (!c.installed) return '<span class="field-msg bad">Codex CLI (for ChatGPT) is not installed on this computer. <a href="#/settings/chatgpt">Set it up in Settings</a>.</span>';
-    if (!c.loggedIn) return '<span class="field-msg bad">Codex CLI is not signed in with ChatGPT on this computer. <a href="#/settings/chatgpt">Sign in from Settings</a>.</span>';
+    if (!c.installed) return '<span class="field-msg bad">Codex CLI is not installed. <a href="#/settings/chatgpt">Open ChatGPT settings</a>.</span>';
+    if (!c.loggedIn) return '<span class="field-msg bad">ChatGPT is not signed in. <a href="#/settings/chatgpt">Sign in from Settings</a>.</span>';
     return `<span class="field-msg ok">✓ Ready (Codex ${esc(c.version ?? '?')}${c.plan ? `, ChatGPT ${esc(planName(c.plan))}` : ''}) · default model: ${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')}</span>`;
   }
   if (agent === 'gemini') {
@@ -1773,11 +1766,8 @@ function agentStatusHtml(agent, info) {
   }
   const k = info.kimi;
   if (!k) return '<span class="muted">Checking…</span>';
-  if (state.serverMode && !(k.installed && k.loggedIn)) {
-    return `<span class="field-msg bad">Kimi is not ${k.installed ? 'logged in' : 'installed'} on the server yet. <a href="#/settings/kimi">Open Kimi settings</a> for server setup.</span>`;
-  }
-  if (!k.installed) return '<span class="field-msg bad">Kimi Code CLI is not installed on this computer. <a href="#/settings/kimi">Set it up in Settings</a>.</span>';
-  if (!k.loggedIn) return '<span class="field-msg bad">Kimi Code CLI is not logged in on this computer. <a href="#/settings/kimi">Log in from Settings</a>.</span>';
+  if (!k.installed) return '<span class="field-msg bad">Kimi Code CLI is not installed. <a href="#/settings/kimi">Open Kimi settings</a>.</span>';
+  if (!k.loggedIn) return '<span class="field-msg bad">Kimi is not signed in. <a href="#/settings/kimi">Sign in from Settings</a>.</span>';
   return `<span class="field-msg ok">✓ Ready (version ${esc(k.version ?? '?')}) · best model: ${esc(kimiModelName(k, k.preferredModel) ?? 'default')}</span>`;
 }
 
@@ -1820,7 +1810,7 @@ function agentOptionsHtml(agent, info, project = {}) {
   const effort = project.effort || 'max';
   return `<div class="row" style="gap:28px;align-items:flex-start">
       <div><label>Kimi model</label><select name="model">${options.join('')}</select>
-        ${kimi && kimi.loggedIn && !kimi.hasK31 ? '<div class="muted small">K3.1 Pro is not in your Kimi model list yet. In Kimi, type /logout and then /login to refresh it.</div>' : ''}</div>
+        ${kimi && kimi.loggedIn && !kimi.hasK31 ? '<div class="muted small">K3.1 Pro is missing. <a href="#/settings/kimi">Sign in again from Kimi settings</a> to refresh the model list.</div>' : ''}</div>
       <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${e === 'max' ? 'Max (best results)' : e === 'high' ? 'High' : 'Low (fastest)'}</option>`).join('')}</select></div>
     </div>`;
 }

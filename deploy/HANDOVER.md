@@ -126,20 +126,10 @@ web servers stream without changes.
   - Give it to Berk **privately**: a direct message to him, never a group, ticket or log.
   - He changes it in the app (Settings → Password), which deletes the file.
 - **Claude:** Berk signs in and enters his Claude API key under Settings → Claude → Replace → Save.
-- **Kimi:**
-  - Run `docker exec -it agent-runner kimi login`. It prints a web address and a code. If your shell has no terminal,
-    leave out `-it`.
-  - Send both to Berk. He confirms the code with his Kimi account (his phone is fine), and the command ends by itself.
-  - Then, in the app: Settings → Kimi → Check again.
-- **ChatGPT** (when Berk wants it):
-  - First Berk allows sign-in with a code, once: in ChatGPT, Settings → Security → turn on *device code sign-in for
-    Codex*.
-  - Run `docker exec -it agent-runner codex login --device-auth`. It prints a web address and a one-time code (valid for
-    15 minutes). If your shell has no terminal, leave out `-it`.
-  - Send both to Berk. He opens the address, signs in with his ChatGPT account and enters the code; the command ends
-    by itself.
-  - Then, in the app: Settings → ChatGPT → Check again.
-- **Gemini:** Berk runs the command shown in Settings → Gemini from the server terminal. Choose **Sign in with Google**, open the link Gemini prints, and paste Google's authorization code back into the terminal. Then press **Check again** in Settings.
+- **Kimi:** Berk opens Settings → Kimi → **Sign in**, opens the link and confirms the code with his Kimi account.
+- **ChatGPT:** Berk enables *device code sign-in for Codex* in his ChatGPT Security settings. He opens Settings → ChatGPT → **Sign in** in the app, opens the link and enters the code.
+- **Gemini:** Berk opens Settings → Gemini → **Sign in**. He opens the Google link, pastes the authorization code Google gives him into the app and presses **Done**.
+- These steps also work for extra accounts in the Accounts list. If the panel fails, **Use a terminal instead** shows the account-specific `docker exec` command.
 - **Claude Code** (Berk, when he wants it): Settings → Claude Code → Make an access token.
 - **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Backup and restore → Download backup, then here Settings → Backup and restore → Restore from a backup. Nothing to do on the
   server, except that a web server in front must let the upload through (the nginx and Apache lines for
@@ -192,8 +182,9 @@ checks (the "CI" workflow) is brought to this server by itself.
 | Restart | `docker restart agent-runner` (or Settings → Help and troubleshooting → Restart app in the app) |
 | New random password, signs everybody out | `docker exec agent-runner node src/cli.js new-password`. It is saved in the same file, never printed. |
 | Choose a password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
-| Kimi logged out | `docker exec -it agent-runner kimi login` (then as in section 6) |
-| ChatGPT signed out | `docker exec -it agent-runner codex login --device-auth` (then as in section 6) |
+| Kimi signed out | Settings → Kimi → **Sign in** |
+| ChatGPT signed out | Settings → ChatGPT → **Sign in** |
+| Gemini signed out | Settings → Gemini → **Sign in** |
 | Gemini signed out | Use the command in Settings → Gemini (see section 6). |
 | Stop / start | `docker stop agent-runner` / `docker start agent-runner` |
 | Remove completely | `docker rm -f agent-runner agent-runner-https`; `docker volume rm agent-runner-caddy-data agent-runner-caddy-config`; the site in the web server (5b, 5c) and a reload; `/etc/agent-runner`; the data folder, which holds all projects and their history: ask Berk first. |
@@ -413,7 +404,6 @@ When you are done, send Berk:
 2. **The version** (`curl -s https://agents.example.com/api/ping`) and the last line of both smoke tests
    (`All checks passed.`).
 3. **How HTTPS is done** (5a, 5b or 5c), and that the certificate renews by itself.
-4. **Privately:** the password. Also the Kimi login address and code, or that the Kimi login is still to do; the same
-   for ChatGPT, if Berk wants it.
+4. **Privately:** the password and which agent accounts still need to be signed in.
 5. **Backups:** whether the data folder is in the server's backups.
 6. **The update command** from section 7.

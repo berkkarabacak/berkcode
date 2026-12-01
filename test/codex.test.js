@@ -107,7 +107,7 @@ test('not signed in, or signed in with an API key: a plain message, and Codex is
   try {
     const s = await codexStatus({ refresh: true });
     assert.equal(s.loggedIn, false);
-    assert.match(s.message, /not signed in with ChatGPT\. Under Settings → ChatGPT, press "Log in with ChatGPT"/);
+    assert.match(s.message, /not signed in with ChatGPT\. Under Settings → ChatGPT, press "Sign in"/);
     const before = execStarts().length;
     const run = await runAndWait(project.id);
     assert.equal(run.status, 'failed');
@@ -369,7 +369,7 @@ test('a lost sign-in, the usage limit and other Codex problems are explained pla
     const project = newProject('codex-401');
     const run = await runAndWait(project.id);
     assert.equal(run.status, 'failed');
-    assert.match(run.error, /not signed in with ChatGPT\. Under Settings → ChatGPT, press "Log in with ChatGPT"\. Then start the run again\./);
+    assert.match(run.error, /not signed in with ChatGPT\. Under Settings → ChatGPT, press "Sign in"\. Then start the run again\./);
     assert.ok(!run.logs.some((l) => /Reconnecting/.test(l.content)));
   } finally {
     delete process.env.FAKE_CODEX_EXEC_AUTH;
@@ -410,7 +410,8 @@ Write-Output "errors=$($errors.Count)"`;
     const script = `$Host.UI.RawUI.WindowTitle = 'Log in with ChatGPT'\n${codexSetupScript(action, cmd)}`;
     const r = parse(script);
     assert.match(r.stdout, /errors=0/, `${action} ${cmd?.args?.[0] ?? cmd?.command ?? ''}: ${r.stdout}${r.stderr}`);
-    assert.match(script, /& \$exe @rest @base login/);
+    if (action === 'login') assert.match(script, /& \$exe @rest @base login/);
+    else assert.doesNotMatch(script, /& \$exe @rest @base login/);
     if (action === 'install' || !cmd) assert.match(script, /install -g @openai\/codex@latest/);
   }
 
