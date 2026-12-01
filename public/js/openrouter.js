@@ -1,6 +1,19 @@
 import { $, api, esc, fmtCost } from './util.js';
 import { credentialHtml, wireCredential } from './credentialSettings.js';
 
+export function openRouterProviderHtml(current = 'automatic') {
+  const selected = ['automatic', 'throughput', 'price', 'latency'].includes(current) ? current : 'automatic';
+  const options = [
+    ['automatic', 'Automatic (default)'],
+    ['throughput', 'Fastest'],
+    ['price', 'Cheapest'],
+    ['latency', 'Lowest latency'],
+  ];
+  return `<div class="openrouter-provider"><label for="openrouter-provider-sort">Provider preference</label>
+    <select id="openrouter-provider-sort" name="provider_sort">${options.map(([value, label]) => `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    <div class="muted small">How OpenRouter chooses between providers that support the selected model.</div></div>`;
+}
+
 export function openRouterModelHtml(current = '') {
   return `<div data-openrouter-model>
     <label for="openrouter-model-search">Find an OpenRouter model</label>

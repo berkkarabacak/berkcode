@@ -9,7 +9,8 @@ import { agentIcon } from './js/agentIcons.js';
 import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
-import { openRouterModelHtml, wireOpenRouterModel } from './js/openrouter.js';
+import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
+import { agentStatusHtml, newProjectFormHtml } from './js/newProject.js';
 import { AGENTS } from './js/agents.js';
 import { settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
 import { settingsNavigation, revealSetting } from './js/settingsNav.js';
@@ -1716,7 +1717,6 @@ function loadAgent(agent, refresh = false) {
 }
 
 const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;
-const planName = (plan) => (plan ? String(plan).charAt(0).toUpperCase() + String(plan).slice(1) : '');
 
 /** ChatGPT's reasoning levels; each model offers some of them. */
 const CODEX_EFFORT_LABELS = { low: 'Low (fastest)', medium: 'Medium', high: 'High (recommended)', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra (slowest)' };
@@ -1737,43 +1737,9 @@ function wireCodexEffort(root, info) {
   if (model && effort) model.addEventListener('change', () => (effort.innerHTML = codexEffortOptions(info?.codex, model.value, effort.value)));
 }
 
-function agentStatusHtml(agent, info) {
-  if (!info) return '<span class="muted">Checking…</span>';
-  if (agent === 'claude') {
-    return info.claude.ready
-      ? '<span class="field-msg ok">✓ API key is set</span>'
-      : '<span class="field-msg bad">No API key yet. <a href="#/settings/claude">Add a Claude key</a> before the first run.</span>';
-  }
-  if (agent === 'openrouter') {
-    if (info.openrouter?.paused_by_cap) return '<span class="field-msg bad">Monthly cap reached. <a href="#/settings/openrouter">Change the cap</a>.</span>';
-    return info.openrouter?.ready
-      ? '<span class="field-msg ok">✓ API key is saved</span>'
-      : '<span class="field-msg bad"><a href="#/settings/openrouter">Add an OpenRouter key</a> before the first run.</span>';
-  }
-  if (agent === 'codex') {
-    const c = info.codex;
-    if (!c) return '<span class="muted">Checking…</span>';
-    if (!c.installed) return '<span class="field-msg bad">Codex CLI is not installed. <a href="#/settings/chatgpt">Open ChatGPT settings</a>.</span>';
-    if (!c.loggedIn) return '<span class="field-msg bad">ChatGPT is not signed in. <a href="#/settings/chatgpt">Sign in from Settings</a>.</span>';
-    return `<span class="field-msg ok">✓ Ready (Codex ${esc(c.version ?? '?')}${c.plan ? `, ChatGPT ${esc(planName(c.plan))}` : ''}) · default model: ${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')}</span>`;
-  }
-  if (agent === 'gemini') {
-    const g = info.gemini;
-    if (!g) return '<span class="muted">Checking…</span>';
-    return g.installed && g.loggedIn
-      ? `<span class="field-msg ok">✓ Ready (version ${esc(g.version ?? '?')})</span>`
-      : `<span class="field-msg bad">${esc(g.message)} <a href="#/settings/gemini">Open Gemini settings</a>.</span>`;
-  }
-  const k = info.kimi;
-  if (!k) return '<span class="muted">Checking…</span>';
-  if (!k.installed) return '<span class="field-msg bad">Kimi Code CLI is not installed. <a href="#/settings/kimi">Open Kimi settings</a>.</span>';
-  if (!k.loggedIn) return '<span class="field-msg bad">Kimi is not signed in. <a href="#/settings/kimi">Sign in from Settings</a>.</span>';
-  return `<span class="field-msg ok">✓ Ready (version ${esc(k.version ?? '?')}) · best model: ${esc(kimiModelName(k, k.preferredModel) ?? 'default')}</span>`;
-}
-
 /** Model (and, for Kimi and ChatGPT, thinking effort) fields for the chosen agent. */
 function agentOptionsHtml(agent, info, project = {}) {
-  if (agent === 'openrouter') return openRouterModelHtml(project.model || '');
+  if (agent === 'openrouter') return openRouterModelHtml(project.model || '') + openRouterProviderHtml(project.provider_sort);
   if (agent === 'claude') {
     const models = info?.claude?.models ?? state.models?.models ?? [];
     return `<label>Claude model</label><select name="model">${modelOptions(models, project.model || '', true)}</select>`;
@@ -1819,60 +1785,35 @@ async function renderNewProject() {
   const stale = routeGuard();
   const [templates] = await Promise.all([api('GET', '/api/templates'), loadModels()]);
   if (stale()) return;
-  view.innerHTML = `
-    <h1>Add a project</h1>
-    <p class="muted">Set this up once. The agent you choose then works on the project when you chat with it, and by itself on your schedule, one step at a time.</p>
-    <form id="new-form" class="panel">
-      <label>1. Project name</label>
-      <input type="text" name="name" placeholder="For example: My website" maxlength="200" required autofocus/>
-
-      <label>2. Who should do the work? <span class="hint">You choose this once. It cannot be changed later.</span></label>
-      <div class="agent-choices">
-        ${AGENTS.map(({ id, label, description }) => `<label class="agent-card">
-          <input type="radio" name="agent" value="${id}"/>
-          <div><div class="agent-card-title">${agentIcon(id, { size: 28, label: false })}<b>${esc(label)}</b></div><span class="muted small">${esc(description)}</span>
-          <div class="small" data-agent-status="${id}"><span class="muted">Checking…</span></div></div></label>`).join('')}
-      </div>
-      <div id="agent-options"></div>
-
-      ${state.serverMode ? '' : `<label>3. Folder on this computer <span class="hint">The agent only works inside this folder. A new folder in the app's "projects" folder is suggested, so the project moves along if you ever copy the app to another computer.</span></label>
-      <div class="row"><input type="text" name="folder" style="flex:1"/>
-        <button type="button" id="browse-folder">Browse…</button></div>
-      <div class="field-msg" id="folder-msg"></div>`}
-
-      <label for="github-repo">GitHub repository <span class="hint">optional</span></label>
-      <input id="github-repo" type="text" name="repo" placeholder="owner/name or GitHub URL"/>
-      <label for="github-base">Base branch <span class="hint">optional, uses the repository’s default branch</span></label>
-      <input id="github-base" type="text" name="base"/>
-      <p class="muted small">GitHub projects use a new or empty folder. Add your token in <a href="#/settings/github">Settings</a>.</p>
-
-      <label>${state.serverMode ? 3 : 4}. What should be built? <span class="hint">Describe it in your own words. The agent reads this at the start of every session.</span></label>
-      <textarea name="brief" class="big" placeholder="For example: A simple personal website for me with a short introduction, my hobbies, a photo gallery and a contact section. It should look clean and work on phones."></textarea>
-      <div class="muted small" style="margin-top:6px"><a href="javascript:void 0" id="use-template">Use a detailed template instead</a></div>
-
-      <h2>${state.serverMode ? 4 : 5}. When should it work on it?</h2>
-      <p class="muted small" style="margin-top:-6px">You can change this any time later under Scheduled tasks.</p>
-      <div id="schedule-box">${scheduleEditorHtml(null, 'Europe/Istanbul')}</div>
-      <label class="inline-choice" style="margin-top:16px"><input type="checkbox" name="enabled" checked/> Turn the schedule on now</label>
-
-      <details class="advanced">
-        <summary>Advanced options</summary>
-        <label>Standing instruction for every session</label>
-        <textarea name="task_prompt">${esc(templates.task_prompt)}</textarea>
-      </details>
-
-      <div class="row" style="margin-top:22px"><button class="primary big" type="submit">Create project</button><a class="btn" href="#/">Cancel</a></div>
-    </form>`;
+  view.innerHTML = newProjectFormHtml({
+    serverMode: state.serverMode,
+    settings: state.settings ?? {},
+    taskPrompt: templates.task_prompt,
+    scheduleHtml: scheduleEditorHtml(null, 'Europe/Istanbul'),
+  });
   state.editing = false;
   wireScheduleEditor($('#schedule-box'));
   const form = $('#new-form');
   const msg = $('#folder-msg');
   let folderTouched = false;
   let agentsInfo = null;
+  let optionsAgent = null;
+  const githubEnabled = $('#github-enabled');
+  githubEnabled.addEventListener('change', () => {
+    $('#github-fields').hidden = !githubEnabled.checked;
+    for (const input of $$('input', $('#github-fields'))) input.disabled = !githubEnabled.checked;
+  });
 
   const showAgentOptions = () => {
     const agent = $('[name=agent]:checked', form)?.value;
-    $$('.agent-card', form).forEach((card) => card.classList.toggle('selected', $('input', card).checked));
+    $$('.new-project-agent', form).forEach((card) => card.classList.toggle('selected', $('input', card).checked));
+    const budget = $('[data-new-project-budget]', form);
+    budget.hidden = !agent || isSubscription(agent);
+    if (agent !== optionsAgent) {
+      form.budget_usd.value = state.settings?.[agent === 'openrouter' ? 'openrouter_default_budget_usd' : 'default_budget_usd'] ?? 5;
+      form.budget_usd.step = agent === 'openrouter' ? '0.01' : '0.1';
+      optionsAgent = agent;
+    }
     const options = $('#agent-options');
     if (agent === 'openrouter' && $('[data-openrouter-model]', options)) return;
     options.innerHTML = agent ? agentOptionsHtml(agent, agentsInfo) : '';
@@ -1930,12 +1871,16 @@ async function renderNewProject() {
         name: form.name.value.trim(),
         agent,
         folder: form.folder?.value.trim(),
-        repo: form.repo.value.trim(),
-        base: form.base.value.trim(),
+        repo: githubEnabled.checked ? form.repo.value.trim() : '',
+        base: githubEnabled.checked ? form.base.value.trim() : '',
         brief: form.brief.value,
         task_prompt: form.task_prompt.value,
         model: form.model?.value || '',
         effort: form.effort?.value || undefined,
+        provider_sort: form.provider_sort?.value,
+        turn_limit: form.turn_limit.value,
+        max_minutes: form.max_minutes.value,
+        budget_usd: isSubscription(agent) ? undefined : form.budget_usd.value,
         schedule,
         timezone,
         enabled: form.enabled.checked,
@@ -2053,6 +1998,7 @@ async function renderSetupTab(el) {
       folder: form.folder?.value.trim(),
       task_prompt: form.task_prompt.value,
       model: form.model?.value ?? '',
+      provider_sort: form.provider_sort?.value,
       restore_mode: $('[name=restore_mode]:checked', form)?.value || 'zip',
       turn_limit: form.turn_limit.value,
       max_minutes: form.max_minutes.value,

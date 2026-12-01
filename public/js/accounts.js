@@ -11,7 +11,7 @@ function stateText(account) {
   return account.reset_at ? `Resting until ${clock.format(new Date(account.reset_at))}` : 'Resting (reset time unknown)';
 }
 
-export async function showAccountSettings(box, agent, refreshAgents, { bindLogin, onRows } = {}) {
+export async function showAccountSettings(box, agent, refreshAgents, { bindLogin, onRows, isInstalled = () => true } = {}) {
   const { page } = AGENTS.find(({ id }) => id === agent);
   const url = `/api/agents/${agent}/accounts`;
   box.innerHTML = '<p class="settings-note">Checking accounts…</p>';
@@ -39,17 +39,18 @@ export async function showAccountSettings(box, agent, refreshAgents, { bindLogin
   });
 
   function renderRows() {
+    const installed = isInstalled();
     list.innerHTML = rows.map((row, i) => settingRow({
       name: row.label,
       description: stateText(row),
       control: `<div class="setting-actions">
-            ${loginButton(row)}
+            ${installed ? loginButton(row) : ''}
             <button type="button" class="small" data-check="${row.id}" aria-label="Check ${esc(row.label)} again">Check again</button>
             <button type="button" class="small" data-move="${i}" data-offset="-1" aria-label="Move ${esc(row.label)} up" ${i === 0 ? 'disabled' : ''}>Up</button>
             <button type="button" class="small" data-move="${i}" data-offset="1" aria-label="Move ${esc(row.label)} down" ${i + 1 === rows.length ? 'disabled' : ''}>Down</button>
             ${row.main ? '' : `<button type="button" class="small danger" data-remove="${row.id}" aria-label="Remove ${esc(row.label)}">Remove</button>`}
           </div>`,
-      detail: loginDetails(row),
+      detail: installed ? loginDetails(row) : '',
     })).join('');
     for (const [index, button] of $$('[data-account-login]', list).entries()) {
       button.closest('.setting-row').dataset.accountState = rows[index].state;

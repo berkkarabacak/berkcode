@@ -231,7 +231,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
           reply = await completeWithRetry({
             key, signal, touch: () => ctx.touch?.(), log, recordCost, budgetReached,
             body: { model: out.model, messages: [system, ...history], tools: tools.definitions, stream: true,
-              provider: { require_parameters: true } },
+              provider: { require_parameters: true, ...(limits.providerSort ? { sort: limits.providerSort } : {}) } },
           });
         } catch (error) {
           if (error.contextLimit && restartForContext()) continue;

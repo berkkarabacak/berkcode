@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS projects (
   turn_limit INTEGER,
   budget_usd REAL,
   max_minutes INTEGER,
+  provider_sort TEXT NOT NULL DEFAULT 'automatic',
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   paused_reason TEXT,
   created_by_kind TEXT,
@@ -225,6 +226,7 @@ addColumnIfMissing('runs', 'agent_note', 'TEXT');
 addColumnIfMissing('projects', 'agent', "TEXT NOT NULL DEFAULT 'claude'");
 // Thinking effort for agents that support it (Kimi: low / high / max; ChatGPT: low to ultra, see projects.js).
 addColumnIfMissing('projects', 'effort', 'TEXT');
+addColumnIfMissing('projects', 'provider_sort', "TEXT NOT NULL DEFAULT 'automatic'");
 addColumnIfMissing('runs', 'agent', 'TEXT');
 addColumnIfMissing('runs', 'model', 'TEXT');
 addColumnIfMissing('runs', 'effort', 'TEXT');

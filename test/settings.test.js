@@ -6,6 +6,7 @@ import { agentReadiness } from '../public/js/settingsNav.js';
 import { settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
 import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
+import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
 import { wireCredential } from '../public/js/credentialSettings.js';
 
 const desktop = { settings: {}, trayAvailable: true, canRestart: true, port: 4280, modelOptions: '<option>Default</option>' };
@@ -191,6 +192,38 @@ test('agent dots use cached CLI results and saved-key flags', () => {
   assert.equal(agentReadiness('openrouter', settings, cached)[0], 'needed');
 });
 
+test("ChatGPT's installed version does not include the program path", () => {
+  const html = statusRows('chatgpt', {
+    installed: true, loggedIn: true, version: '0.8.1', path: 'C:\\Tools\\codex.exe', models: [],
+  });
+  assert.match(html, /Installed version/);
+  assert.match(html, /0\.8\.1/);
+  assert.doesNotMatch(html, /C:\\Tools\\codex\.exe/);
+});
+
+test('uninstalled CLIs show installation without sign-in controls in status or account rows', async (t) => {
+  for (const page of ['chatgpt', 'kimi', 'gemini']) {
+    const info = { installed: false, loggedIn: false, path: '/missing/cli', install_command: 'install the CLI' };
+    const status = statusRows(page, info);
+    assert.match(status, /Not installed/);
+    assert.doesNotMatch(status, /Sign-in status|Default model|data-account-login/);
+    const setup = setupRows(page, info, false);
+    assert.match(setup, /Install/);
+    assert.doesNotMatch(setup, /Sign in|data-account-login/);
+  }
+  const main = { id: 1, label: 'Main', main: true, state: 'signed_out', signed_in: false };
+  assert.equal(mainAccountHtml(main, false), '');
+  assert.match(mainAccountHtml(main, true), /data-account-login="1"/);
+
+  t.mock.method(globalThis, 'fetch', async () => Response.json([main]));
+  const list = { querySelectorAll: () => [] };
+  const children = { '.agent-account-list': list, '.agent-account-add': { addEventListener() {} } };
+  const accounts = { isConnected: true, querySelector: (selector) => children[selector] };
+  await showAccountSettings(accounts, 'codex', () => {}, { isInstalled: () => false });
+  assert.match(list.innerHTML, /Check again/);
+  assert.doesNotMatch(list.innerHTML, /data-account-login|Sign in|Use a terminal instead/);
+});
+
 function control(name, type, value) {
   const listeners = new Map();
   return {
@@ -248,12 +281,12 @@ test('numbers save on blur or Enter, preserve zero, and revert on validation or 
   await input.fire('change');
   await input.fire('blur');
   assert.equal(input.value, '0');
-  assert.match(status.textContent, /0 to 500/);
+  assert.equal(status.textContent, '', 'restoring a valid value clears the number error');
   assert.equal(calls.length, 1);
   input.value = '-1';
   input.fire('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(input.value, '0');
-  assert.match(status.textContent, /0 to 500/);
+  assert.equal(status.textContent, '', 'restoring with Enter also clears the number error');
   assert.equal(calls.length, 1);
   input.value = '49';
   await input.fire('blur');
@@ -269,4 +302,23 @@ test('numbers save on blur or Enter, preserve zero, and revert on validation or 
     ['PUT', '/api/settings', { default_turn_limit: 49 }],
     ['PUT', '/api/settings', { default_turn_limit: 88 }],
   ]);
+});
+
+
+test('a number error clears as soon as the value is valid again', async () => {
+  const input = control('default_turn_limit', 'number', '50');
+  const status = {};
+  bindInstantSetting(input, status, { async request(method, url, body) { return body; } });
+  input.value = '99999';
+  input.fire('input');
+  assert.match(status.textContent, /0 to 500/);
+  input.value = '51';
+  input.fire('input');
+  assert.equal(status.textContent, '');
+  assert.equal(status.className, 'field-msg setting-save');
+  input.value = '99999';
+  input.fire('input');
+  await input.fire('change');
+  assert.equal(input.value, '50');
+  assert.equal(status.textContent, '');
 });

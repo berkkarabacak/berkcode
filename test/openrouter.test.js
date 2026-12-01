@@ -74,11 +74,12 @@ function fakeOpenRouter() {
     assert.equal(streaming, true);
     assert.equal(req.body.usage, undefined);
     assert.equal(req.body.stream_options, undefined);
-    assert.deepEqual(provider, { require_parameters: true });
     assert.ok(tools.every(({ function: tool }) => tool.parameters.type === 'object'));
     assert.equal(JSON.stringify(messages).includes(key), false);
     assert.equal(messages[0].role, 'system');
     const task = messages.findLast(({ role }) => role === 'user').content;
+    const preference = task.match(/Provider preference (automatic|throughput|price|latency)/g)?.at(-1)?.split(' ').at(-1);
+    assert.deepEqual(provider, { require_parameters: true, ...(preference && preference !== 'automatic' ? { sort: preference } : {}) });
     const last = messages.at(-1);
     const id = `gen-${requests.push(req.body)}`;
     requestTimes.push(Date.now());
@@ -348,6 +349,36 @@ test('OpenRouter model selection works through MCP and project Setup', async () 
   assert.equal(reply.session.cost_usd, 0.000045);
 });
 
+test('OpenRouter provider preference is saved per project and sent as provider.sort', async () => {
+  const p = await project('OpenRouter provider preference', {
+    provider_sort: 'automatic', turn_limit: 23, max_minutes: 34, budget_usd: 2.5,
+  });
+  assert.equal(p.provider_sort, 'automatic');
+  assert.equal(p.turn_limit, 23);
+  assert.equal(p.max_minutes, 34);
+  assert.equal(p.budget_usd, 2.5);
+  for (const value of ['automatic', 'throughput', 'price', 'latency']) {
+    const updated = await call('PUT', `/api/projects/${p.id}`, { provider_sort: value });
+    assert.equal(updated.provider_sort, value);
+    const before = requests.length;
+    const { run } = await ended(await chat(p, `Provider preference ${value}.`));
+    assert.equal(run.status, 'success', run.error);
+    assert.equal(requests.length, before + 1);
+    assert.deepEqual(requests.at(-1).provider, {
+      require_parameters: true,
+      ...(value === 'automatic' ? {} : { sort: value }),
+    });
+  }
+  const invalid = await call('PUT', `/api/projects/${p.id}`, { provider_sort: 'fastest' }, 400);
+  assert.match(invalid.error, /Automatic, Fastest, Cheapest or Lowest latency/);
+  const claude = await project('Claude provider preference', { agent: 'claude' });
+  const wrongAgent = await call('PUT', `/api/projects/${claude.id}`, { provider_sort: 'throughput' }, 400);
+  assert.match(wrongAgent.error, /only available for OpenRouter/);
+  const database = new DatabaseSync(path.join(data, 'app.db'), { readOnly: true });
+  assert.equal(database.prepare('SELECT provider_sort FROM projects WHERE id = ?').get(p.id).provider_sort, 'latency');
+  database.close();
+});
+
 test('Stop cancels the stream and records the cost from the generation lookup', async () => {
   const p = await project('OpenRouter stopped');
   const run = await chat(p, 'Hold the stream.');
@@ -538,8 +569,8 @@ test('OpenRouter respects step and session budget limits, then pauses at its own
   assert.ok((await call('GET', `/api/projects/${scheduled.id}`)).next_run);
 });
 
-test('Backups carry the project model and cap while leaving the key out', async () => {
-  const p = await project('OpenRouter backup', { model: cheap });
+test('Backups carry the project model, provider preference and cap while leaving the key out', async () => {
+  const p = await project('OpenRouter backup', { model: cheap, provider_sort: 'price' });
   await call('PUT', '/api/settings', { openrouter_monthly_cap_usd: 24 });
   const backup = await call('GET', '/api/backup?files=1');
   const files = await unpack(backup);
@@ -554,6 +585,7 @@ test('Backups carry the project model and cap while leaving the key out', async 
   const imported = restored.imported.find((row) => row.name === p.name);
   assert.equal(imported.agent, 'openrouter');
   assert.equal((await call('GET', `/api/projects/${imported.id}`)).model, cheap);
+  assert.equal((await call('GET', `/api/projects/${imported.id}`)).provider_sort, 'price');
   assert.equal((await call('GET', '/api/settings')).openrouter_monthly_cap_usd, 24);
   assert.ok(restored.set_again.some((line) => /OpenRouter key/.test(line)));
 });

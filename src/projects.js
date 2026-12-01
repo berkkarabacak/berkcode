@@ -40,6 +40,7 @@ export const AGENTS = {
 export const KIMI_EFFORTS = ['low', 'high', 'max'];
 /** Codex's reasoning levels; which of them a model offers is checked when a session starts. */
 export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export const OPENROUTER_PROVIDER_SORTS = ['automatic', 'throughput', 'price', 'latency'];
 /** The thinking levels of the agents that have them, and the one a new project gets. */
 export const EFFORTS = {
   kimi: { options: KIMI_EFFORTS, default: 'max' },
@@ -51,7 +52,7 @@ export const isSubscription = (agent) => AGENTS[agent]?.billing === 'subscriptio
 
 // Columns the owner may change after creation. "agent" is deliberately not here.
 const COLUMNS = [
-  'name', 'folder', 'task_prompt', 'model', 'effort', 'schedule', 'timezone', 'enabled', 'restore_mode',
+  'name', 'folder', 'task_prompt', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
   'fresh_every', 'turn_limit', 'budget_usd', 'max_minutes',
 ];
 
@@ -121,6 +122,7 @@ function serialize(key, value) {
   if (key === 'budget_usd') return value === '' || value == null ? null : Number(value) <= 0 ? 0 : Math.max(0.01, Number(value));
   // Which levels fit the project's agent is checked before saving (checkAgentOptions in server.js).
   if (key === 'effort') return ALL_EFFORTS.has(value) ? value : null;
+  if (key === 'provider_sort') return OPENROUTER_PROVIDER_SORTS.includes(value) ? value : 'automatic';
   return value == null || value === '' ? null : String(value);
 }
 
@@ -148,8 +150,8 @@ export function createProject(data, { id = null } = {}) {
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, github_repo, github_base, created_by_kind, created_by, created_by_id, created_at)
-       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_at)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ...(id == null ? [] : [id]),
@@ -160,11 +162,15 @@ export function createProject(data, { id = null } = {}) {
       agent,
       data.model || null,
       EFFORTS[agent] ? serialize('effort', data.effort || EFFORTS[agent].default) : null,
+      agent === 'openrouter' ? serialize('provider_sort', data.provider_sort || 'automatic') : 'automatic',
       JSON.stringify(data.schedule ?? { type: 'daily', time: '09:00' }),
       data.timezone || 'Europe/Istanbul',
       data.enabled ? 1 : 0,
       !data.github_repo && data.restore_mode === 'git' ? 'git' : 'zip',
       data.fresh_every ?? 10,
+      serialize('turn_limit', data.turn_limit),
+      isSubscription(agent) ? null : serialize('budget_usd', data.budget_usd),
+      serialize('max_minutes', data.max_minutes),
       data.github_repo || null,
       data.github_base || null,
       data.created_by_kind ?? null,
@@ -243,6 +249,7 @@ export function effectiveLimits(project) {
   return {
     model: project.model || (project.agent === 'claude' ? getSetting('default_model') : null),
     effort: efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
+    providerSort: project.agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(project.provider_sort) && project.provider_sort !== 'automatic' ? project.provider_sort : null,
     maxTurns: limitOf(project.turn_limit, 'default_turn_limit'),
     budgetUsd: subscription ? null : limitOf(project.budget_usd, project.agent === 'openrouter' ? 'openrouter_default_budget_usd' : 'default_budget_usd'),
     maxMinutes: limitOf(project.max_minutes, 'default_max_minutes'),

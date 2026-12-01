@@ -70,11 +70,15 @@ export function bindInstantSetting(input, status, { request, onSaved }) {
   const commit = async () => {
     if (pending) return;
     const raw = read();
-    if (raw === saved && !input.validity?.badInput) return;
+    if (raw === saved && !input.validity?.badInput) {
+      showNumberError(numberError(raw));
+      return;
+    }
     const invalid = numberError(raw);
     if (invalid) {
       write(saved);
-      showNumberError(invalid);
+      showingNumberError = false;
+      message('');
       return;
     }
     const value = type === 'number' ? Number(raw) : raw;

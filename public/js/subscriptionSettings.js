@@ -33,7 +33,7 @@ export function subscriptionSettingsHtml(page) {
   };
 }
 
-function setupRows(page, info, serverMode) {
+export function setupRows(page, info, serverMode) {
   if (page === 'gemini') return geminiSetupRows(info, serverMode);
   if (serverMode || info.installed) return '';
   const { install } = cli[page];
@@ -44,19 +44,20 @@ function setupRows(page, info, serverMode) {
   });
 }
 
-function statusRows(page, info) {
+export function statusRows(page, info) {
   const { name, reasoning = '' } = cli[page];
   if (!info) return `<p class="settings-note field-msg bad">Could not check ${name}.</p>`;
+  const version = pageRow(page, 'installed-version', {
+    description: page === 'gemini' ? info.path || '' : '',
+    control: info.installed ? esc(info.version || 'Unknown') : 'Not installed',
+  });
+  if (!info.installed) return version;
   const plan = info.plan ? ` (${info.plan.charAt(0).toUpperCase()}${info.plan.slice(1)})` : '';
   const models = info.models || [];
   const model = models.find(({ id }) => id === info.preferredModel)?.name || info.preferredModel || `${name} default`;
-  return [
-    pageRow(page, 'installed-version', {
-      description: page === 'kimi' ? '' : info.path || '',
-      control: info.installed ? esc(info.version || 'Unknown') : 'Not installed',
-    }),
+  return version + [
     pageRow(page, 'sign-in', {
-      description: info.installed && !info.loggedIn ? info.message : '',
+      description: !info.loggedIn ? info.message : '',
       control: info.loggedIn ? `<span class="field-msg ok">Signed in${esc(plan)}</span>` : 'Not signed in',
     }),
     pageRow(page, 'default-model', {
@@ -65,6 +66,10 @@ function statusRows(page, info) {
       ...(page === 'kimi' && info.loggedIn && !info.hasK31 ? { description: 'K3.1 Pro is missing from your model list. Sign in again to refresh it.' } : {}),
     }),
   ].join('');
+}
+
+export function mainAccountHtml(main, installed) {
+  return !main || !installed ? '' : settingRow({ name: 'Main account', control: loginButton(main), detail: loginDetails(main) });
 }
 
 export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, onStatus, onRows }) {
@@ -78,10 +83,8 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
   let request = 0;
   let reloadAccounts;
   let loadingAccounts;
-  const bindLogin = createLoginPanels(root, agent, () => {
-    show(true);
-    loadAccounts();
-  });
+  let agentInfo;
+  const bindLogin = createLoginPanels(root, agent, () => show(true));
 
   async function show(refresh) {
     const current = ++request;
@@ -89,6 +92,7 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
     const result = await loadAgent(agent, refresh);
     if (!root.isConnected || request !== current) return;
     button.disabled = false;
+    agentInfo = result;
     info.innerHTML = statusRows(page, result);
     actions.innerHTML = result ? setupRows(page, result, serverMode) : '';
     const setup = $('[data-install-agent]', actions);
@@ -101,28 +105,25 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
     };
     onStatus();
     onRows();
+    await loadAccounts();
   }
 
   function showMain(rows) {
     const main = rows.find((row) => row.main);
-    if (!main) return;
-    mainSignIn.innerHTML = settingRow({ name: 'Main account', control: loginButton(main), detail: loginDetails(main) });
-    bindLogin($('[data-account-login]', mainSignIn), main, 'status');
+    mainSignIn.innerHTML = mainAccountHtml(main, Boolean(agentInfo?.installed));
+    const login = $('[data-account-login]', mainSignIn);
+    if (login) bindLogin(login, main, 'status');
     onRows();
   }
 
   function loadAccounts() {
     if (reloadAccounts) return attempt(reloadAccounts);
-    loadingAccounts ??= showAccountSettings(accounts, agent, () => show(false), { bindLogin, onRows: showMain })
+    loadingAccounts ??= showAccountSettings(accounts, agent, () => show(false), { bindLogin, onRows: showMain, isInstalled: () => Boolean(agentInfo?.installed) })
       .then((reload) => { reloadAccounts = reload; })
       .finally(() => { loadingAccounts = null; });
     return loadingAccounts;
   }
 
-  button.onclick = async () => {
-    await show(true);
-    if (root.isConnected) await loadAccounts();
-  };
+  button.onclick = () => show(true);
   show(false);
-  loadAccounts();
 }
