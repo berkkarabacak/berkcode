@@ -74,26 +74,50 @@ function paidAgentPage(page, { settings, modelOptions }) {
 const githubPage = ({ settings }) => settingsSection('Repository access', githubTokenHtml(settings),
   'Create a <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">fine-grained token</a> for the repositories you choose. Set <b>Contents</b> and <b>Pull requests</b> to <b>Read and write</b>. A classic token with the <b>repo</b> scope also works.');
 
-const mcpCommand = (url, token) =>
-  `claude mcp add --transport http --scope user agent-runner ${url}${token ? ` --header "Authorization: Bearer ${token}"` : ''}`;
-
 function claudeCodePage({ serverMode, publicUrl, port }) {
-  const url = serverMode ? `${publicUrl}/api/mcp` : `http://127.0.0.1:${port}/api/mcp`;
-  const connect = pageRow('claude-code', 'connection', { detail: serverMode
-    ? `${commandBox(mcpCommand(url, '<token>'))}<p class="settings-note">Make an access token below to get the full command.</p>`
-    : `${commandBox(mcpCommand(url))}<p class="settings-note">Run this once on this computer. The connection works while the app is running.</p>` });
-  const tokens = serverMode ? settingsSection('Access tokens', `<div id="setting-access-tokens" tabindex="-1"><div id="token-list"></div></div>
+  const base = serverMode ? publicUrl : `http://127.0.0.1:${port}`;
+  const url = `${base}/api/mcp`;
+  const connect = pageRow('claude-code', 'connection', {
+    detail: `${commandBox(`claude mcp add --transport http agent-runner ${url}`)}
+      <p class="settings-note">In Claude Code, use <code>/mcp</code> to connect and approve access in your browser.</p>`,
+  });
+  const connected = settingsSection('Connected apps',
+    '<div id="setting-connected-apps" tabindex="-1"><div id="connected-app-list" aria-live="polite"></div></div>');
+  const tokens = settingsSection('Access tokens for scripts', `<div id="setting-access-tokens" tabindex="-1"><div id="token-list"></div></div>
     <form data-token-create>
       ${pageRow('claude-code', 'make-token', {
         labelFor: 'token-name',
         control: '<div class="setting-actions"><input type="text" id="token-name" maxlength="60" placeholder="Token name" required><button type="submit" class="primary" id="token-make">Make an access token</button></div>',
         detail: '<div id="token-result" role="status"></div>',
       })}
-    </form>`, `Make a separate token for each person or computer. Keep tokens private. Changing the sign-in password removes all tokens. The same token also opens the read-only API at <code>${esc(publicUrl)}/api/v1</code>.`) : '';
-  return `<div id="claude-code">${settingsSection('Connection', connect)}${tokens}</div>`;
+    </form>`, `Use a bearer token in scripts that call <code>${esc(url)}</code> or <code>${esc(base)}/api/v1</code>.`);
+  return `<div id="claude-code">${settingsSection('Connection', connect)}${connected}${tokens}</div>`;
 }
 
-function wireAccessTokens(root, publicUrl) {
+function wireConnectedApps(root) {
+  const box = $('#connected-app-list', root);
+  async function showApps() {
+    const apps = await api('GET', '/api/connected-apps').catch(() => null);
+    if (!root.isConnected) return;
+    if (!apps) {
+      box.innerHTML = '<p class="settings-note field-msg bad">Connected apps could not be loaded.</p>';
+      return;
+    }
+    box.innerHTML = apps.length ? apps.map((app) => settingRow({
+      name: app.name,
+      description: `${app.scope === 'read write' ? 'View and change' : 'View only'} · Connected ${fmtTime(app.created_at)} · ${app.last_used ? `Last used ${fmtTime(app.last_used)}` : 'Not used yet'}`,
+      control: `<button type="button" class="small danger" data-disconnect="${esc(app.id)}">Disconnect</button>`,
+    })).join('') : '<p class="settings-note">No connected apps yet.</p>';
+    for (const disconnect of $$('[data-disconnect]', box)) disconnect.onclick = async () => {
+      const app = apps.find(({ id }) => id === disconnect.dataset.disconnect);
+      const ok = await confirmModal('Disconnect this app?', `<b>${esc(app.name)}</b> will lose its access to Claude Agent Runner.`, 'Disconnect', true);
+      if (ok && await attempt(() => api('DELETE', `/api/connected-apps/${app.id}`), 'App disconnected.')) showApps();
+    };
+  }
+  showApps();
+}
+
+function wireAccessTokens(root) {
   const box = $('#token-list', root);
   const form = $('[data-token-create]', root);
   const name = $('#token-name', root);
@@ -113,7 +137,7 @@ function wireAccessTokens(root, publicUrl) {
     })).join('') : '<p class="settings-note">No access tokens yet.</p>';
     for (const remove of $$('[data-revoke]', box)) remove.onclick = async () => {
       const token = tokens.find(({ id }) => String(id) === remove.dataset.revoke);
-      const ok = await confirmModal('Remove this access token?', `Claude Code on <b>${esc(token.name)}</b> will lose access to the agents here.`, 'Remove', true);
+      const ok = await confirmModal('Remove this access token?', `Scripts using <b>${esc(token.name)}</b> will lose their access.`, 'Remove', true);
       if (ok && await attempt(() => api('DELETE', `/api/access-tokens/${token.id}`), 'Access token removed.')) showTokens();
     };
   }
@@ -125,8 +149,8 @@ function wireAccessTokens(root, publicUrl) {
       const token = await attempt(() => api('POST', '/api/access-tokens', { name: name.value.trim() }));
       if (!token || !root.isConnected) return;
       name.value = '';
-      result.innerHTML = `<p><b>Run this once in a terminal on ${esc(token.name)}.</b> Copy the command now. The token is shown only once.</p>
-        ${commandBox(mcpCommand(`${publicUrl}/api/mcp`, token.token))}`;
+      result.innerHTML = `<p>Copy this header now. The token is shown only once.</p>
+        ${commandBox(`Authorization: Bearer ${token.token}`)}`;
       showTokens();
     } finally {
       make.disabled = false;
@@ -366,7 +390,10 @@ export function wireSettingsPage(root, page, context) {
     }
   }
   if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
-  if (page === 'claude-code' && serverMode) wireAccessTokens(root, context.publicUrl);
+  if (page === 'claude-code') {
+    wireConnectedApps(root);
+    wireAccessTokens(root);
+  }
   if (page === 'password') wirePassword(root);
   if (page === 'share' && !serverMode) wireShare(root);
   if (page === 'backup') wireBackup(root, context);

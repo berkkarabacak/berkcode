@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 import yauzl from 'yauzl';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -193,7 +194,9 @@ before(async () => {
   runner.stderr.on('data', (b) => { output += b; });
   await waitFor(() => request('GET', '/api/ping').then((r) => r.ok, () => false));
   client = new Client({ name: 'GitHub tests', version: '1' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/api/mcp')));
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/api/mcp'), {
+    requestInit: { headers: await desktopScriptAuth(origin) },
+  }));
 });
 
 after(async () => {

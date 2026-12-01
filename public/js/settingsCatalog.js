@@ -64,13 +64,14 @@ export const SETTINGS_PAGES = {
     title: 'Claude Code', icon: 'terminal', subtitle: 'Use Claude Code to give the agents work and check their results.',
     rows: [
       row('connection', 'Connection command', 'Connect Claude Code to the app from a terminal.', { keywords: 'MCP copy' }),
-      row('access-tokens', 'Access tokens', 'Manage who can connect from Claude Code.', web),
-      row('make-token', 'Make an access token', 'Give the token a name so you can identify its sessions in Usage.', web),
+      row('connected-apps', 'Connected apps', 'Review or disconnect apps you have approved.', { keywords: 'OAuth revoke consent' }),
+      row('access-tokens', 'Access tokens for scripts', 'Manage bearer tokens for scripts.'),
+      row('make-token', 'Make an access token', 'Give the token a name so you can identify its sessions in Usage.'),
     ],
   },
   password: {
     title: 'Password', icon: 'lock', mode: 'web', subtitle: 'Manage the password people use to sign in.',
-    rows: [row('password', 'Sign-in password', 'Changing it signs everybody else out. They sign in again with the new password.')],
+    rows: [row('password', 'Sign-in password', 'Changing it signs everybody else out and revokes app connections and access tokens.')],
   },
   share: {
     title: 'Share the app', icon: 'share', subtitle: 'Give family or friends access to the app.',

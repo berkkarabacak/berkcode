@@ -38,6 +38,7 @@ export function attributionFields(value, prefix = 'started_by') {
 /** The signed-in browser or named MCP token behind a request; the desktop app without sign-in is "this computer". */
 export function requestAttribution(req) {
   if (req?.accessToken) return { kind: 'mcp', name: req.accessToken.name, id: String(req.accessToken.id) };
+  if (req?.oauthGrant) return { kind: 'mcp', name: req.oauthGrant.name, id: `oauth:${req.oauthGrant.id}` };
   if (req?.session) {
     return {
       kind: 'web',

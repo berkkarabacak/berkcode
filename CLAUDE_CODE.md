@@ -13,34 +13,31 @@ The app belongs to Berk Karabacak. His family and friends use it too.
 
 ## 1. Connect once
 
-Which case applies? Ask the user if you are not sure.
-
-**A. The app runs on this same computer** (the Windows desktop app at `http://127.0.0.1:4280`):
+Copy the command from Agent Runner under Settings → **Claude Code**. For the web version, it looks like this:
 
 ```bash
-claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/api/mcp
+claude mcp add --transport http agent-runner https://agents.example.com/api/mcp
 ```
 
-- The app must be running: the user starts it with its desktop icon.
-- It only accepts programs on that computer.
-- If port 4280 was taken, the app uses another one. Its Settings → **Claude Code** shows the exact command.
+When Agent Runner runs on this computer, use the local address shown in Settings, usually
+`http://127.0.0.1:4280/api/mcp`. Keep the app running.
 
-**B. The web version** (for example `https://agents.example.com`) needs an access token.
+1. In a Claude Code session, open `/mcp`, select **agent-runner**, and authenticate. If you have an older
+   configuration that uses a header, remove it from the scope where you originally added it, then use the command
+   above. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers)
+2. In the browser, sign in with the app password if asked. **View projects, sessions and usage** is always on.
+   The user can also check **Make changes** before pressing **Allow** to let Claude Code send messages, stop
+   agents, undo work and manage projects.
+3. Check that `/mcp` shows **agent-runner** as connected, then call `status`. View-only connections can read
+   project files, memory and replies. The other tools appear when the user allows changes.
 
-- The user makes one in the app: Settings → Claude Code → **Make an access token**.
-- The app then shows the whole command. `--header` must come last:
+In **claude.ai** or **Claude Desktop**, open **Customize → Connectors**, add a custom web connector, and enter
+the public HTTPS address ending in `/api/mcp`. Choose **Sign in now** and **Register automatically** if prompted.
+Complete the same browser approval. Anthropic's cloud needs to reach the address.
+[Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 
-  ```bash
-  claude mcp add --transport http --scope user agent-runner https://agents.example.com/api/mcp --header "Authorization: Bearer <token>"
-  ```
-
-- Treat the token like a password: never print it, log it or commit it.
-
-**Then:**
-- Start a new Claude Code session, so the tools load.
-- Check the connection: `claude mcp list` shows `agent-runner` as connected, or use `/mcp` in a session.
-- Call the `status` tool.
-- If a server named `agent-runner` already exists, remove it first: `claude mcp remove agent-runner --scope user`.
+To change an app's grant, disconnect it under Settings → **Claude Code → Connected apps** and connect again.
+Changing the app password disconnects all apps and removes script tokens.
 
 **Permissions.** Each tool asks for permission at its first use. To allow all of them, add `"mcp__agent-runner"` to
 `permissions.allow` in `~/.claude/settings.json`. Ask the user before doing that.
@@ -65,10 +62,11 @@ Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/
 
 ## REST API (read-only)
 
-Scripts and other agents can read the same state through version 1 of the REST API. In the web version, use the access
-token from Settings → Claude Code as `Authorization: Bearer <token>`; a signed-in browser session works too. The token
-still opens no other API routes. Only GET is allowed. Responses are JSON with snake_case fields; errors are
-`{"error":"..."}`. This version has no credentials or conversation text.
+Use OAuth with the `/api/v1` resource to read the same state through version 1 of the REST API. For scripts, make a
+token in Settings → **Claude Code → Access tokens for scripts** and send it as `Authorization: Bearer <token>`.
+The same script token works with `/api/mcp`. A signed-in browser can also use the REST API. This API accepts GET
+requests and returns JSON with snake_case fields and `{"error":"..."}` error responses. It excludes credentials
+and conversation text.
 
 ```bash
 export BASE="https://agents.example.com"
@@ -305,7 +303,7 @@ The agents cannot see your context, so make every message self-contained:
 
 | What you see | What to do |
 |---|---|
-| The `agent-runner` tools are missing, or the server shows as failed | Desktop app: ask the user to start it. Web version: the token was removed or the password changed; ask the user for a new token, then `claude mcp remove agent-runner --scope user`, the new `claude mcp add` command, and a new session. |
+| The `agent-runner` tools are missing, or the server shows as failed | Check that Agent Runner is running and open `/mcp` to reconnect. If you only see viewing tools, check the grant under Settings → Claude Code → Connected apps. |
 | "Kimi Code CLI is not signed in" | Open Settings → Kimi and press **Sign in** for the account. |
 | "not signed in with ChatGPT" or "Codex CLI … is not installed" | Open Settings → ChatGPT and press **Sign in**. On desktop, install Codex CLI there first if needed. |
 | "Gemini CLI is not signed in with Google" | Open Settings → Gemini and press **Sign in**. Follow the Google link, paste the authorization code into the panel and press **Done**. |

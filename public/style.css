@@ -545,6 +545,29 @@ body.login-page { overflow: auto; }
 .login input[type=password] { text-align: center; font-size: 16px; padding: 11px 12px; }
 .login button { justify-content: center; }
 
+/* ---------- OAuth consent ---------- */
+body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
+.oauth-consent {
+  max-width: 500px;
+  margin: clamp(0px, 8vh, 80px) auto 24px;
+  padding: clamp(20px, 6vw, 36px);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow-wrap: anywhere;
+}
+.oauth-consent > img { border-radius: 12px; }
+.oauth-consent h1 { font: 500 clamp(25px, 5vw, 30px)/1.2 var(--serif); margin: 14px 0 0; }
+.oauth-consent > p { margin: 10px 0 22px; }
+.oauth-consent fieldset { margin: 0; padding: 4px 14px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.oauth-consent legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
+.oauth-consent label { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; }
+.oauth-consent label + label { border-top: 1px solid var(--border); }
+.oauth-consent label input { flex-shrink: 0; margin: 3px 0 0; width: 18px; height: 18px; accent-color: var(--accent-dark); }
+.oauth-consent label:has(input:not(:disabled)) { cursor: pointer; }
+.oauth-consent-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.oauth-consent-actions button { min-width: 92px; min-height: 44px; justify-content: center; }
+
 @media (min-width: 901px) {
   .banner > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }

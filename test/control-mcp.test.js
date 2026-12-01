@@ -3,14 +3,18 @@
 // (made by a signed-in browser) opens /api/mcp and the read-only API, but no other routes.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
@@ -51,7 +55,8 @@ function startServer(name, extraEnv = {}) {
 
 function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cookie } = {}) {
   return new Promise((resolve, reject) => {
-    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+  const form = body instanceof URLSearchParams;
+  const data = body === undefined ? null : Buffer.from(form ? body.toString() : JSON.stringify(body));
     const req = http.request(
       {
         host: '127.0.0.1',
@@ -61,7 +66,7 @@ function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cook
         headers: {
           Host: host,
           'X-Forwarded-Proto': 'https',
-          ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length, Origin: ORIGIN } : {}),
+          ...(data ? { 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json', 'Content-Length': data.length, Origin: ORIGIN } : {}),
           ...(cookie ? { Cookie: cookie } : {}),
           ...headers,
         },
@@ -115,9 +120,13 @@ before(async () => {
   waits = startServer('waits', { RUNNER_MCP_KEEPALIVE_MS: String(KEEP_ALIVE_MS), RUNNER_MCP_SILENT_MAX_WAIT: String(SILENT_MAX_WAIT) });
   await Promise.all([waitUp(desktop), waitUp(web), waitUp(waits)]);
   client = new Client({ name: 'test-master', version: '1.0.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${desktop.port}/api/mcp`)));
+  const desktopBase = `http://127.0.0.1:${desktop.port}`;
+  desktop.mcpAuth = await desktopScriptAuth(desktopBase);
+  await client.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', desktopBase), { requestInit: { headers: desktop.mcpAuth } }));
   waitsClient = new Client({ name: 'test-waits', version: '1.0.0' });
-  await waitsClient.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${waits.port}/api/mcp`)));
+  const waitsBase = `http://127.0.0.1:${waits.port}`;
+  waits.mcpAuth = await desktopScriptAuth(waitsBase);
+  await waitsClient.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', waitsBase), { requestInit: { headers: waits.mcpAuth } }));
 });
 
 after(async () => {
@@ -251,7 +260,7 @@ test('a long wait sends progress notifications to clients that ask for them', as
  */
 function streamCall(server, name, args, meta) {
   const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }));
-  const headers = { 'Content-Type': 'application/json', 'Content-Length': body.length, Accept: 'application/json, text/event-stream' };
+  const headers = { ...server.mcpAuth, 'Content-Type': 'application/json', 'Content-Length': body.length, Accept: 'application/json, text/event-stream' };
   return new Promise((resolve, reject) => {
     const started = Date.now();
     const req = http.request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/mcp', headers }, (res) => {
@@ -637,7 +646,8 @@ test('mistakes get plain answers, and only programs on this computer reach the t
   const accept = { Accept: 'application/json, text/event-stream' };
   assert.equal((await call(desktop, 'POST', '/api/mcp', { host: 'evil.example', body, headers: accept })).status, 403, 'other host names');
   assert.equal((await call(desktop, 'POST', '/api/mcp', { host: '127.0.0.1', body, headers: { ...accept, Origin: 'https://evil.example' } })).status, 403, 'websites');
-  assert.equal((await call(desktop, 'GET', '/api/mcp', { host: '127.0.0.1' })).status, 405);
+  assert.equal((await call(desktop, 'GET', '/api/mcp', { host: '127.0.0.1' })).status, 401);
+  assert.equal((await call(desktop, 'GET', '/api/mcp', { host: '127.0.0.1', headers: desktop.mcpAuth })).status, 405);
 });
 
 // ---------- The web version ----------
@@ -662,7 +672,7 @@ async function signIn(ip) {
 test('the web version: an access token opens /api/mcp but no browser API routes', async () => {
   const anonymous = await rpc();
   assert.equal(anonymous.status, 401);
-  assert.match(anonymous.message.error.message, /needs an access token\. Make one in the app under Settings → Claude Code/);
+  assert.match(anonymous.message.error.message, /needs an access token\. Sign in from your client/);
   const wrong = await rpc({ Authorization: 'Bearer arc_not_a_token', 'X-Forwarded-For': '198.51.100.20' });
   assert.equal(wrong.status, 401);
   assert.match(wrong.message.error.message, /This access token is not valid/);
@@ -688,7 +698,7 @@ test('the web version: an access token opens /api/mcp but no browser API routes'
 
   assert.equal((await call(web, 'DELETE', `/api/access-tokens/${made.json.id}`, { cookie })).status, 200);
   assert.equal((await rpc(auth)).status, 401, 'a removed token stops working');
-  assert.equal((await call(web, 'GET', '/.well-known/oauth-protected-resource')).status, 404, 'no OAuth here: a plain "not found"');
+  assert.equal((await call(web, 'GET', '/.well-known/unknown')).status, 404);
 });
 
 test('web MCP work keeps the access token name and id, and MCP status and conversations show who started it', async () => {
@@ -766,8 +776,247 @@ test('the web version: a deleted project leaves its files unless asked, and a ne
   }
 });
 
-test('the web version: wrong tokens are held back without locking out the password; a new password removes all tokens', async () => {
-  for (let i = 0; i < 30; i++) await rpc({ Authorization: `Bearer arc_guess_${i}`, 'X-Forwarded-For': '198.51.100.30' });
+const redirectUri = 'http://localhost:26000/callback?test=1';
+const mcpResource = ORIGIN + '/api/mcp';
+const apiResource = ORIGIN + '/api/v1';
+const verifier = 'x'.repeat(43);
+const digest = (value, encoding = 'hex') => crypto.createHash('sha256').update(value).digest(encoding);
+const bearer = (tokens) => ({ Authorization: 'Bearer ' + tokens.access_token });
+const receipt = (page) => page.text.match(/name="request" value="([^"]+)"/)?.[1];
+const cookieOf = (response) => response.headers['set-cookie']?.[0]?.split(';')[0];
+
+const register = (overrides = {}) => call(web, 'POST', '/oauth/register', {
+  body: { client_name: 'Fake <Claude>', redirect_uris: ['http://localhost:4810/callback?test=1'],
+    token_endpoint_auth_method: 'none', ...overrides },
+});
+const authorization = (clientId, overrides = {}) => '/oauth/authorize?' + new URLSearchParams({
+  client_id: clientId, response_type: 'code', redirect_uri: redirectUri, resource: mcpResource,
+  code_challenge_method: 'S256', code_challenge: digest(verifier, 'base64url'), state: 'test-state', ...overrides,
+});
+const consent = (cookie, request, decision = 'allow', write = false, headers) =>
+  call(web, 'POST', '/oauth/consent', { cookie, headers, body: new URLSearchParams({ request, decision, ...(write && { write: 'yes' }) }) });
+const exchange = (clientId, code, overrides = {}) => call(web, 'POST', '/oauth/token', { body: new URLSearchParams({
+  grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirectUri,
+  code_verifier: verifier, resource: mcpResource, ...overrides,
+}) });
+const refresh = (clientId, tokens, overrides = {}) => call(web, 'POST', '/oauth/token', { body: new URLSearchParams({
+  grant_type: 'refresh_token', client_id: clientId, refresh_token: tokens.refresh_token, resource: mcpResource, ...overrides,
+}) });
+const listApps = (cookie) => call(web, 'GET', '/api/connected-apps', { cookie });
+const oauthTool = async (tokens, name, args) => (await rpc(bearer(tokens), {
+  jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args },
+})).message.result;
+
+async function authorizeCode(clientId, cookie, { write = false, resource = mcpResource } = {}) {
+  const page = await call(web, 'GET', authorization(clientId, { resource }), { cookie });
+  assert.equal(page.status, 200);
+  const response = await consent(cookie, receipt(page), 'allow', write);
+  assert.equal(response.status, 303);
+  const callback = new URL(response.headers.location);
+  assert.equal(callback.port, '26000');
+  assert.equal(callback.searchParams.get('test'), '1');
+  assert.equal(callback.searchParams.get('state'), 'test-state');
+  const code = callback.searchParams.get('code');
+  assert.ok(code);
+  return code;
+}
+
+test('OAuth discovery, public registration, normal sign-in and browser consent', async () => {
+  assert.match((await rpc()).headers['www-authenticate'], /oauth-protected-resource\/api\/mcp"/);
+  const v1 = await call(web, 'GET', '/api/v1/overview');
+  assert.equal(v1.status, 401);
+  assert.match(v1.headers['www-authenticate'], /oauth-protected-resource\/api\/v1"/);
+  for (const [metadataPath, resource] of [['', mcpResource], ['/api/mcp', mcpResource], ['/api/v1', apiResource]]) {
+    const metadata = await call(web, 'GET', '/.well-known/oauth-protected-resource' + metadataPath);
+    assert.equal(metadata.status, 200);
+    assert.equal(metadata.json.resource, resource);
+    assert.deepEqual(metadata.json.authorization_servers, [ORIGIN]);
+  }
+  const metadata = (await call(web, 'GET', '/.well-known/oauth-authorization-server')).json;
+  assert.equal(metadata.issuer, ORIGIN);
+  assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
+  assert.deepEqual(metadata.token_endpoint_auth_methods_supported, ['none']);
+  assert.equal(metadata.registration_endpoint, ORIGIN + '/oauth/register');
+  assert.equal(metadata.revocation_endpoint, ORIGIN + '/oauth/revoke');
+  for (const uri of ['http://other.example/cb', 'http://127.1/cb', 'https://other.example/cb#fragment', 'https://name@other.example/cb']) {
+    assert.equal((await register({ redirect_uris: [uri] })).status, 400, uri);
+  }
+  assert.equal((await register({ token_endpoint_auth_method: 'client_secret_basic' })).status, 400);
+  const good = await register({ redirect_uris: [redirectUri, 'http://127.0.0.1:5321/cb', 'http://[::1]:5321/cb', 'https://client.example/cb'] });
+  assert.equal(good.status, 201);
+  const { client_id: id } = good.json;
+  assert.equal(good.json.client_secret, undefined);
+  assert.equal((await call(web, 'GET', authorization(id, { redirect_uri: 'https://another.example/cb' }))).status, 400);
+  const noPkce = await call(web, 'GET', authorization(id, { code_challenge_method: 'plain' }));
+  assert.equal(new URL(noPkce.headers.location).searchParams.get('error'), 'invalid_request');
+  const wrongResource = await call(web, 'GET', authorization(id, { resource: ORIGIN + '/api/projects' }));
+  assert.equal(new URL(wrongResource.headers.location).searchParams.get('error'), 'invalid_target');
+
+  const url = authorization(id);
+  const bounced = await call(web, 'GET', url);
+  const login = new URL(bounced.headers.location, ORIGIN);
+  assert.equal(login.pathname, '/login');
+  assert.equal(login.searchParams.get('continue'), url);
+  assert.equal((await call(web, 'GET', login.pathname + login.search)).status, 200);
+  const password = fs.readFileSync(passwordFile(), 'utf8').trim();
+  const forged = await call(web, 'POST', '/api/login', { body: { password, continue: '//another.example/oauth/authorize' } });
+  assert.equal(forged.json.continue, undefined);
+  const signedIn = await call(web, 'POST', '/api/login', { body: { password, continue: login.searchParams.get('continue') } });
+  const cookie = cookieOf(signedIn);
+  const page = await call(web, 'GET', signedIn.json.continue, { cookie });
+  assert.equal(page.status, 200);
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.equal(page.headers['cache-control'], 'no-store');
+  assert.match(page.text, /width=device-width/);
+  assert.match(page.text, /Fake &lt;Claude&gt; wants to use Claude Agent Runner/);
+  assert.match(page.text, /localhost:26000/);
+  assert.match(page.text, /checkbox" checked disabled/);
+  assert.match(page.text, /checkbox" name="write" value="yes">/);
+
+  const key = receipt(page);
+  assert.equal((await consent(cookie, 'z'.repeat(43))).status, 400, 'require CSRF token');
+  assert.equal((await consent(cookieOf(forged), key)).status, 400, 'bind request to the browser session');
+  assert.equal((await consent(cookie, key, 'allow', false, { Origin: 'https://another.example' })).status, 403);
+  assert.equal((await consent(cookie, key, 'allow', false, { Authorization: 'Bearer arc_example' })).status, 401);
+  const canceled = await consent(cookie, key, 'cancel');
+  assert.equal(canceled.status, 303);
+  const callback = new URL(canceled.headers.location);
+  assert.equal(callback.searchParams.get('error'), 'access_denied');
+  assert.equal(callback.searchParams.get('state'), 'test-state');
+  assert.equal(callback.searchParams.has('code'), false);
+  assert.equal((await consent(cookie, key)).status, 400);
+  assert.deepEqual((await listApps(cookie)).json, []);
+});
+
+test('OAuth tokens enforce read and write scopes, resource binding, code checks, rotation and Disconnect', async () => {
+  const id = (await register()).json.client_id;
+  const cookie = await signIn('198.51.100.40');
+  const code = await authorizeCode(id, cookie);
+  assert.equal((await exchange(id, code, { code_verifier: 'y'.repeat(43) })).json.error, 'invalid_grant');
+  assert.equal((await exchange(id, code, { redirect_uri: 'http://localhost:26001/callback?test=1' })).json.error, 'invalid_grant');
+  assert.equal((await exchange(id, code, { resource: apiResource })).json.error, 'invalid_target');
+  const expiredCode = await authorizeCode(id, cookie);
+  const db = new DatabaseSync(path.join(web.dir, 'data', 'app.db'));
+  try {
+    db.prepare('UPDATE oauth_codes SET expires_at = 0 WHERE code_hash = ?').run(digest(expiredCode));
+  } finally {
+    db.close();
+  }
+  assert.equal((await exchange(id, expiredCode)).json.error, 'invalid_grant');
+  const result = await exchange(id, code);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers['cache-control'], 'no-store');
+  const read = result.json;
+  assert.equal(read.expires_in, 3600);
+  assert.equal(read.scope, 'read');
+  assert.equal((await exchange(id, code)).json.error, 'invalid_grant');
+  const { message } = await rpc(bearer(read), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  assert.deepEqual(message.result.tools.map((tool) => tool.name).sort(),
+    ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_reply']);
+  assert.equal(message.result.tools.find((tool) => tool.name === 'memory').inputSchema.properties.action.const, 'read');
+  for (const [name, args] of [['create_project', {}], ['memory', { action: 'write' }]]) {
+    const denied = await rpc(bearer(read), { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });
+    assert.equal(denied.status, 403);
+    assert.match(denied.headers['www-authenticate'], /scope="read write", error="insufficient_scope"/);
+    assert.match(denied.message.error.message, /requires write access/);
+  }
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(read) })).status, 401);
+  assert.equal((await call(web, 'GET', '/api/connected-apps', { headers: bearer(read) })).status, 401);
+
+  const write = (await exchange(id, await authorizeCode(id, cookie, { write: true }))).json;
+  assert.equal(write.scope, 'read write');
+  const created = await oauthTool(write, 'create_project', { name: 'OAuth fixture', agent: 'kimi', brief: 'A project created to test OAuth permissions.' });
+  assert.ok(!created.isError);
+  const project = JSON.parse(created.content[0].text).id;
+  assert.ok(!(await oauthTool(read, 'files', { project, action: 'list' })).isError);
+  const memory = await oauthTool(read, 'memory', { project, action: 'read', path: '/memories/brief.md' });
+  assert.match(memory.content[0].text, /A project created to test OAuth permissions/);
+  assert.ok(!(await oauthTool(write, 'delete_project', { project, confirm_name: 'OAuth fixture', delete_files: true })).isError);
+
+  const api = (await exchange(id, await authorizeCode(id, cookie, { resource: apiResource }), { resource: apiResource })).json;
+  assert.equal(api.scope, 'read');
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(api) })).status, 200);
+  assert.equal((await rpc(bearer(api))).status, 401);
+  assert.equal((await refresh(id, read, { resource: apiResource })).json.error, 'invalid_target');
+  assert.equal((await refresh(id, read, { scope: 'read write' })).json.error, 'invalid_scope');
+  const rotated = (await refresh(id, read)).json;
+  assert.equal(rotated.scope, 'read');
+  assert.notEqual(rotated.refresh_token, read.refresh_token);
+  assert.notEqual(rotated.access_token, read.access_token);
+  assert.equal((await rpc(bearer(rotated))).status, 200);
+  const stored = new DatabaseSync(path.join(web.dir, 'data', 'app.db'), { readOnly: true });
+  let grant;
+  try {
+    grant = stored.prepare('SELECT * FROM oauth_grants WHERE access_hash = ?').get(digest(rotated.access_token));
+    assert.equal(grant.refresh_hash, digest(rotated.refresh_token));
+    assert.equal(grant.refresh_expires_at - grant.access_expires_at, (30 * 24 - 1) * 3_600_000);
+    assert.equal(stored.prepare('SELECT token_hash FROM oauth_spent_refresh WHERE grant_id = ?').get(grant.id).token_hash, digest(read.refresh_token));
+  } finally {
+    stored.close();
+  }
+  const apps = (await listApps(cookie)).json;
+  assert.equal(apps.length, 3);
+  assert.deepEqual(apps.find((app) => app.id === grant.id), {
+    id: grant.id, name: 'Fake <Claude>', scope: 'read', created_at: grant.created_at, last_used: grant.last_used,
+  });
+  assert.ok(grant.last_used >= grant.created_at);
+  assert.equal((await call(web, 'DELETE', '/api/connected-apps/' + grant.id, { cookie })).status, 200);
+  assert.equal((await rpc(bearer(rotated))).status, 401);
+  assert.equal((await refresh(id, rotated)).json.error, 'invalid_grant');
+  const newWrite = (await refresh(id, write)).json;
+  assert.equal(newWrite.scope, 'read write');
+  assert.equal((await refresh(id, write)).json.error, 'invalid_grant', 'replay revokes the rotated grant');
+  assert.equal((await rpc(bearer(newWrite))).status, 401);
+  const revocation = { body: new URLSearchParams({ client_id: id, token: api.refresh_token }) };
+  assert.equal((await call(web, 'POST', '/oauth/revoke', revocation)).status, 200);
+  assert.equal((await call(web, 'POST', '/oauth/revoke', revocation)).status, 200);
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(api) })).status, 401);
+  assert.deepEqual((await listApps(cookie)).json, []);
+});
+
+test('the desktop app completes OAuth with the pinned SDK client and no app password', async () => {
+  const base = 'http://127.0.0.1:' + desktop.port;
+  const url = new URL('/api/mcp', base);
+  const remote = new Client({ name: 'Desktop OAuth client', version: '1.0.0' });
+  const oauth = {
+    redirectUrl: 'http://[::1]:25822/callback',
+    clientMetadata: { client_name: 'Desktop OAuth client', redirect_uris: ['http://[::1]:25822/callback'], token_endpoint_auth_method: 'none' },
+    clientInformation: () => oauth.registration,
+    saveClientInformation: (info) => { oauth.registration = info; },
+    tokens: () => oauth.credentials,
+    saveTokens: (tokens) => { oauth.credentials = tokens; },
+    redirectToAuthorization: (url) => { oauth.authorizeUrl = url; },
+    saveCodeVerifier: (verifier) => { oauth.verifier = verifier; },
+    codeVerifier: () => oauth.verifier,
+  };
+  const transport = new StreamableHTTPClientTransport(url, { authProvider: oauth });
+  try {
+    await assert.rejects(remote.connect(transport), UnauthorizedError);
+    assert.equal(oauth.authorizeUrl.searchParams.get('resource'), url.href);
+    const consentPage = await fetch(oauth.authorizeUrl, { redirect: 'manual' });
+    assert.equal(consentPage.status, 200);
+    const body = await consentPage.text();
+    assert.match(body, /Desktop OAuth client wants to use Claude Agent Runner/);
+    const approved = await fetch(new URL('/oauth/consent', base), {
+      method: 'POST', redirect: 'manual',
+      headers: { Cookie: consentPage.headers.get('set-cookie').split(';')[0], Origin: base },
+      body: new URLSearchParams({ request: receipt({ text: body }), decision: 'allow' }),
+    });
+    assert.equal(approved.status, 303);
+    await transport.finishAuth(new URL(approved.headers.get('location')).searchParams.get('code'));
+    await remote.connect(new StreamableHTTPClientTransport(url, { authProvider: oauth }));
+    assert.ok((await remote.listTools()).tools.some((tool) => tool.name === 'status'));
+    assert.ok(!(await remote.callTool({ name: 'list_projects', arguments: {} })).isError);
+    const headers = bearer(oauth.credentials);
+    assert.equal((await fetch(new URL('/api/projects', base), { headers })).status, 401);
+    assert.equal((await fetch(new URL('/api/connected-apps', base), { headers })).status, 401);
+  } finally {
+    await remote.close();
+  }
+});
+
+test('wrong OAuth and script tokens share a limit, and changing the password revokes both', async () => {
+  for (let i = 0; i < 30; i++) await rpc({ Authorization: 'Bearer ' + (i % 2 ? 'aro_at_' : 'arc_') + i, 'X-Forwarded-For': '198.51.100.30' });
   const held = await rpc({ Authorization: 'Bearer arc_one_more_guess', 'X-Forwarded-For': '198.51.100.30' });
   assert.equal(held.status, 429);
   const cookie = await signIn('198.51.100.30');
@@ -775,10 +1024,20 @@ test('the web version: wrong tokens are held back without locking out the passwo
 
   const token = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Desk' } })).json.token;
   assert.equal((await rpc({ Authorization: `Bearer ${token}` })).status, 200);
+  const id = (await register()).json.client_id;
+  const oauth = (await exchange(id, await authorizeCode(id, cookie, { write: true }))).json;
+  const unusedCode = await authorizeCode(id, cookie);
+  const pending = receipt(await call(web, 'GET', authorization(id), { cookie }));
+  assert.equal((await rpc(bearer(oauth))).status, 200);
   const current = fs.readFileSync(passwordFile(), 'utf8').trim();
   assert.equal((await call(web, 'POST', '/api/password', { cookie, body: { current, password: 'a brand new password' } })).status, 200);
   assert.equal((await rpc({ Authorization: `Bearer ${token}` })).status, 401, 'whoever knew the old password may have made it');
   assert.deepEqual((await call(web, 'GET', '/api/access-tokens', { cookie })).json, []);
+  assert.equal((await rpc(bearer(oauth))).status, 401);
+  assert.equal((await refresh(id, oauth)).json.error, 'invalid_grant');
+  assert.equal((await exchange(id, unusedCode)).json.error, 'invalid_grant');
+  assert.equal((await consent(cookie, pending)).status, 400);
+  assert.deepEqual((await listApps(cookie)).json, []);
 });
 
 test('Gemini is available in the server API and can be created, listed and messaged through MCP', async () => {
