@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
+import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
 
 const STATE = process.env.FAKE_CODEX_STATE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -21,7 +22,7 @@ const emit = (ev) => process.stdout.write(`${JSON.stringify(ev)}\n`);
 const HOME = process.env.CODEX_HOME;
 const EXTRA = path.basename(path.dirname(HOME ?? '')) === 'codex' &&
   path.basename(path.dirname(path.dirname(HOME ?? ''))) === 'accounts';
-const AUTH = (EXTRA ? process.env.FAKE_CODEX_EXTRA_AUTH : undefined) ?? process.env.FAKE_CODEX_AUTH ?? '1';
+const AUTH = fakeLoginReady(HOME) ? '1' : (EXTRA ? process.env.FAKE_CODEX_EXTRA_AUTH : undefined) ?? process.env.FAKE_CODEX_AUTH ?? '1';
 
 // ---- Command line: -c key=value settings may come before or after the command.
 const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m']);
@@ -279,6 +280,8 @@ if (flags['--version'] || flags['-V']) {
   record({ command: 'login status' });
   process.stderr.write(AUTH === '0' ? 'Not logged in\n' : AUTH === 'apikey' ? 'Logged in using an API key - sk-proj-***\n' : 'Logged in using ChatGPT\n');
   process.exitCode = AUTH === '0' ? 1 : 0;
+} else if (command0 === 'login' && process.env.FAKE_LOGIN_CONTROL) {
+  await fakeLogin('codex', HOME);
 } else if (command0 === 'exec') {
   await exec();
 } else {

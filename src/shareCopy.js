@@ -51,9 +51,9 @@ function startHereText(withKey) {
     withKey
       ? 'Claude is already set up in this copy.'
       : 'For Claude projects: in the app, open Settings and paste a Claude API key.',
-    'For Kimi projects: in the app, open Settings, press "Install Kimi Code CLI", then "Log in to Kimi",',
+    'For Kimi projects: in Settings → Kimi, press "Install Kimi Code CLI", then "Sign in",',
     'and sign in with the Kimi account of the person who gave you the app.',
-    'For ChatGPT projects: in the app, open Settings, press "Install Codex CLI", then "Log in with ChatGPT",',
+    'For ChatGPT projects: in Settings → ChatGPT, press "Install Codex CLI", then "Sign in",',
     'and sign in with the ChatGPT account of the person who gave you the app.',
     'For OpenRouter projects: open Settings → OpenRouter and paste an OpenRouter API key.',
     '',

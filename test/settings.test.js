@@ -52,7 +52,9 @@ test('existing controls and check targets are on the page that uses them', () =>
     help: ['diag', 'open-logs', 'open-data', 'restart', 'shutdown'],
   };
   for (const [page, expected] of Object.entries(oldIds)) {
-    const rendered = ids(settingsPageHtml(page, ['claude-code', 'password'].includes(page) ? web : desktop));
+    const html = settingsPageHtml(page, ['claude-code', 'password'].includes(page) ? web : desktop);
+    assert.doesNotMatch(html, /<[^>]*\sid="[^"]+"[^>]*\sid="/, `${page} has one ID per element`);
+    const rendered = ids(html);
     for (const id of expected) assert.ok(rendered.includes(id), `${page} renders #${id}`);
   }
   for (const target of ['check', 'info', 'sign-in', 'accounts']) assert.match(settingsPageHtml('gemini', desktop), new RegExp(`data-gemini-${target}`));

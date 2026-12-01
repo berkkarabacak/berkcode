@@ -34,8 +34,7 @@ export function kimiCommand() {
 }
 
 /**
- * The PowerShell script for the visible "Install Kimi Code CLI" / "Log in to Kimi" window.
- * Installing uses Kimi's official installer; both actions end with "kimi login" (a device-code login).
+ * The desktop installation window and the older setup route's terminal sign-in.
  */
 export function kimiSetupScript(action, kimiPath = null) {
   const lines = ["$kimi = Join-Path $env:USERPROFILE '.kimi-code\\bin\\kimi.exe'"];
@@ -45,8 +44,9 @@ export function kimiSetupScript(action, kimiPath = null) {
       "Write-Host 'Installing Kimi Code CLI with the official installer from code.kimi.com ...' -ForegroundColor Cyan",
       // A separate process, because the installer ends with "exit", which would close this window.
       'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex"',
-      "$kimi = Join-Path $env:USERPROFILE '.kimi-code\\bin\\kimi.exe'"
+      "if ($LASTEXITCODE -eq 0) { Write-Host 'Finished. Press Check again and Sign in in Settings → Kimi.' -ForegroundColor Green }"
     );
+    return lines.join('\n');
   }
   lines.push(
     'if (Test-Path $kimi) {',
@@ -152,7 +152,7 @@ async function check(home) {
       currentModel: result.current ?? null,
       preferredModel: pickKimiModel(ids),
       hasK31: ids.includes('kimi-code/k3.1-pro'),
-      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not logged in. Under Settings → Kimi, press "Log in to Kimi" (or run "kimi login" in PowerShell).',
+      message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not signed in. Under Settings → Kimi, press "Sign in".',
     };
   } catch (err) {
     return { installed: true, path: cmd.command, version: await commandVersion(cmd, home), loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };

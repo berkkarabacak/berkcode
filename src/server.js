@@ -5,8 +5,8 @@ import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import yazl from 'yazl';
-import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, PUBLIC_ORIGIN, LISTEN_HOST } from './serverMode.js';
-import { mountAuth, ensurePassword } from './auth.js';
+import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, PUBLIC_ORIGIN, LISTEN_HOST, isLoopback } from './serverMode.js';
+import { mountAuth, ensurePassword, createSession, sessionOf, sessionCookie } from './auth.js';
 import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, appVersion, samePath, isInside } from './paths.js';
 import { db, backupDatabaseIfDue } from './db.js';
 import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
@@ -21,8 +21,9 @@ import { listProjects, setProjectOrder, getProject, createProject, updateProject
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
+import { startLogin, loginState, sendLoginCode, cancelLogin, dropAccountLogin, stopLogins } from './loginSessions.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
-import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
+import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from './agents/codexInfo.js';
 import { geminiHome, GEMINI_INSTALL } from './agents/geminiInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -83,6 +84,11 @@ app.use((req, res, next) => {
 const liftBodyTimeLimit = (req) => bodyTimeLimits.get(req)?.();
 
 app.use(express.json({ limit: '5mb' }));
+app.use((err, req, res, next) => {
+  if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
+  // The JSON parser's default error can include the submitted authorization code.
+  res.set('Cache-Control', 'no-store').status(err.status === 413 ? 413 : 400).json({ error: 'Could not read the authorization code.' });
+});
 
 // On a computer only its own browser, on pages served by this app, may use it (protects against other websites poking
 // at localhost). The web version also answers its public address, behind the server's HTTPS proxy.
@@ -101,6 +107,14 @@ app.use('/api', (req, res, next) => {
 });
 // The web version: everybody signs in with the shared password first.
 if (SERVER_MODE) mountAuth(app);
+else app.get(['/', '/index.html'], (req, res, next) => {
+  // The desktop app already trusts its local browser without a password. Give that browser a session
+  // to own its agent sign-ins, without changing how the rest of the desktop API is accessed.
+  if (isLoopback(req.socket.remoteAddress) && !req.headers.authorization && !sessionOf(req)) {
+    res.set('Set-Cookie', sessionCookie(createSession(req), req));
+  }
+  next();
+});
 
 const wrap = (fn) => async (req, res) => {
   try {
@@ -120,7 +134,6 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 function desktopOnly() {
   if (SERVER_MODE) throw httpError(400, 'This is not available in the web version of the app.');
 }
-const KIMI_SERVER_SETUP = 'On the server, Kimi is set up once by its administrator: docker exec -it agent-runner kimi login';
 
 function requireProject(id) {
   const project = getProject(id);
@@ -374,7 +387,7 @@ app.get('/api/models', wrap(() => listModels()));
 app.post('/api/agents/kimi/setup', wrap((req) => {
   const action = req.body?.action;
   if (action !== 'install' && action !== 'login') throw httpError(400, 'Unknown action');
-  if (SERVER_MODE) throw httpError(400, KIMI_SERVER_SETUP);
+  if (SERVER_MODE) throw httpError(400, 'Open Settings → Kimi and press Sign in.');
   const cmd = process.env.RUNNER_KIMI_COMMAND ? null : kimiCommand();
   openPowerShellWindow(action === 'install' ? 'Install Kimi Code CLI' : 'Log in to Kimi Code CLI', kimiSetupScript(action, cmd?.command));
   invalidateKimiStatus();
@@ -387,7 +400,7 @@ app.post('/api/agents/kimi/setup', wrap((req) => {
 app.post('/api/agents/codex/setup', wrap((req) => {
   const action = req.body?.action;
   if (action !== 'install' && action !== 'login') throw httpError(400, 'Unknown action');
-  if (SERVER_MODE) throw httpError(400, `On the server, ChatGPT is signed in once by its administrator, with: ${CODEX_SERVER_LOGIN}`);
+  if (SERVER_MODE) throw httpError(400, 'Open Settings → ChatGPT and press Sign in.');
   const cmd = process.env.RUNNER_CODEX_COMMAND ? null : codexCommand();
   openPowerShellWindow(action === 'install' ? 'Install Codex CLI' : 'Log in with ChatGPT', codexSetupScript(action, cmd));
   invalidateCodexStatus();
@@ -439,8 +452,26 @@ app.post('/api/agents/:agent/accounts', wrap((req) => {
   return { id, label };
 }));
 app.put('/api/agents/:agent/accounts/order', wrap((req) => orderAccounts(requireAccountAgent(req), req.body?.ids)));
-app.delete('/api/agents/:agent/accounts/:id', wrap((req) => removeAccount(requireAccount(req))));
+app.delete('/api/agents/:agent/accounts/:id', wrap((req) => {
+  const account = requireAccount(req);
+  removeAccount(account);
+  dropAccountLogin(account);
+}));
 app.post('/api/agents/:agent/accounts/:id/check', wrap((req) => accountDetails(requireAccount(req), { refresh: true })));
+
+const accountLogin = '/api/agents/:agent/accounts/:id/login';
+const browserLogin = (fn) => wrap((req, res) => {
+  const session = SERVER_MODE ? req.session : isLoopback(req.socket.remoteAddress) && sessionOf(req);
+  res.set('Cache-Control', 'no-store');
+  if (!session || req.headers.authorization) {
+    throw httpError(401, SERVER_MODE ? 'Please sign in again.' : 'Reload the app in your browser and try again.');
+  }
+  return fn(requireAccount(req), session.token_hash, req.body?.code);
+});
+app.post(accountLogin, browserLogin(startLogin));
+app.get(accountLogin, browserLogin(loginState));
+app.post(`${accountLogin}/code`, browserLogin(sendLoginCode));
+app.delete(accountLogin, browserLogin(cancelLogin));
 
 app.get('/api/templates', wrap(() => ({ brief: BRIEF_TEMPLATE, task_prompt: DEFAULT_TASK_PROMPT })));
 
@@ -1295,7 +1326,7 @@ async function shutdown(code = 0) {
   shuttingDown = true;
   trayShuttingDown();
   console.log('Shutting down: stopping active runs…');
-  await stopAllRuns(25_000);
+  await Promise.all([stopAllRuns(25_000), stopLogins()]);
   try {
     const info = JSON.parse(fs.readFileSync(RUNTIME_INFO, 'utf8'));
     if (info.pid === process.pid) fs.rmSync(RUNTIME_INFO, { force: true });

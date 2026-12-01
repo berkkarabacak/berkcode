@@ -315,10 +315,10 @@ test('features for one computer are switched off in the web version', async () =
   }
   const kimi = await call(web, 'POST', '/api/agents/kimi/setup', { cookie, body: { action: 'login' } });
   assert.equal(kimi.status, 400);
-  assert.match(kimi.json.error, /docker exec -it agent-runner kimi login/);
+  assert.match(kimi.json.error, /Settings → Kimi.*Sign in/);
   const codex = await call(web, 'POST', '/api/agents/codex/setup', { cookie, body: { action: 'login' } });
   assert.equal(codex.status, 400);
-  assert.match(codex.json.error, /docker exec -it agent-runner codex login --device-auth/);
+  assert.match(codex.json.error, /Settings → ChatGPT.*Sign in/);
 });
 
 test('changing the password signs everybody else out; signing out ends the session', async () => {

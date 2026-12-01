@@ -7,9 +7,11 @@ export function statusCache(check) {
   function refresh(home) {
     if (!pending.has(home)) {
       const request = check(home).then((value) => {
-        cached.set(home, { value, at: Date.now() });
+        if (pending.get(home) === request) cached.set(home, { value, at: Date.now() });
         return value;
-      }).finally(() => pending.delete(home));
+      }).finally(() => {
+        if (pending.get(home) === request) pending.delete(home);
+      });
       pending.set(home, request);
     }
     return pending.get(home);
@@ -23,6 +25,7 @@ export function statusCache(check) {
     },
     invalidate(home) {
       cached.delete(home);
+      pending.delete(home);
     },
     peek: (home) => cached.get(home)?.value ?? null,
     age,

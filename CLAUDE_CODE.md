@@ -306,9 +306,11 @@ The agents cannot see your context, so make every message self-contained:
 | What you see | What to do |
 |---|---|
 | The `agent-runner` tools are missing, or the server shows as failed | Desktop app: ask the user to start it. Web version: the token was removed or the password changed; ask the user for a new token, then `claude mcp remove agent-runner --scope user`, the new `claude mcp add` command, and a new session. |
-| "Kimi Code CLI is not logged in" | Ask the user to log Kimi in: on the desktop app, Settings → Kimi; on the web version, the server administrator runs `docker exec -it agent-runner kimi login`. |
-| "not signed in with ChatGPT" or "Codex CLI … is not installed" | Ask the user to set ChatGPT up: on the desktop app, Settings → ChatGPT → Install Codex CLI / Log in with ChatGPT; on the web version, the server administrator runs `docker exec -it agent-runner codex login --device-auth`. |
-| "Gemini CLI is not signed in with Google" | The owner runs the sign-in command in Settings → Gemini and follows the Google link and code prompts. |
+| "Kimi Code CLI is not signed in" | Open Settings → Kimi and press **Sign in** for the account. |
+| "not signed in with ChatGPT" or "Codex CLI … is not installed" | Open Settings → ChatGPT and press **Sign in**. On desktop, install Codex CLI there first if needed. |
+| "Gemini CLI is not signed in with Google" | Open Settings → Gemini and press **Sign in**. Follow the Google link, paste the authorization code into the panel and press **Done**. |
+
+Agent sign-in works from the app in a browser on web and desktop. If the panel fails, the selected account's **Use a terminal instead** disclosure shows its fallback command.
 | "Usage limit reached" (Kimi, ChatGPT or Gemini) | The account has used up its quota. Tell the user when it resets if the app shows a time. |
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude. |
 | "monthly budget cap reached" | The user can raise the agent’s cap in Settings or wait until next month. |

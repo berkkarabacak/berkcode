@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fakeLogin } from './fake-login.mjs';
 
 const args = process.argv.slice(2);
 const home = process.env.GEMINI_CLI_HOME;
@@ -26,6 +27,8 @@ if (args.includes('--version')) {
     process.stderr.write('Manual authorization is required but the current session is non-interactive.\n');
     process.exitCode = 1;
   } else console.log(JSON.stringify([{ id: 'auto', name: 'Auto' }, { id: 'gemini-2.5-pro', name: 'Gemini Pro' }]));
+} else if (args[0] === '--screen-reader' && process.env.FAKE_LOGIN_CONTROL) {
+  await fakeLogin('gemini', home);
 } else {
   await chat();
 }

@@ -16,19 +16,12 @@ import { statusCache } from './statusCache.js';
 
 const execFileAsync = promisify(execFile);
 
-/** The server administrator signs Codex in once, with a code (the server has no browser). */
-export const CODEX_SERVER_LOGIN = 'docker exec -it agent-runner codex login --device-auth';
-
 const MESSAGES = {
   notInstalled: SERVER_MODE
     ? 'Codex CLI (for ChatGPT) is not installed on the server.'
     : 'Codex CLI (for ChatGPT) is not installed on this computer. Under Settings → ChatGPT, press "Install Codex CLI".',
-  notLoggedIn: SERVER_MODE
-    ? `ChatGPT is not signed in on the server yet. Its administrator signs it in once, with: ${CODEX_SERVER_LOGIN}`
-    : 'Codex CLI is installed but not signed in with ChatGPT. Under Settings → ChatGPT, press "Log in with ChatGPT".',
-  apiKey: SERVER_MODE
-    ? `Codex CLI on the server is signed in with an OpenAI API key (billed per use), not with ChatGPT. Its administrator signs it in with ChatGPT: ${CODEX_SERVER_LOGIN}`
-    : 'Codex CLI is signed in with an OpenAI API key, which is billed per use. Under Settings → ChatGPT, press "Log in with ChatGPT" to use your ChatGPT subscription instead.',
+  notLoggedIn: 'Codex CLI is installed but not signed in with ChatGPT. Under Settings → ChatGPT, press "Sign in".',
+  apiKey: 'Codex CLI is signed in with an OpenAI API key, which is billed per use. Under Settings → ChatGPT, press "Sign in" to use your ChatGPT subscription.',
 };
 
 /**
@@ -175,9 +168,8 @@ export function codexCommand() {
 }
 
 /**
- * The PowerShell script for the visible "Install Codex CLI" / "Log in with ChatGPT" window. Installing uses npm (from
- * the Node.js the app runs on); both end with "codex login", which signs in with ChatGPT in the browser. The login is
- * kept in the app's own Codex home.
+ * The desktop installation window and the older setup route's terminal sign-in. Installation uses the npm that
+ * comes with Node. The terminal sign-in uses the app's own Codex home.
  */
 export function codexSetupScript(action, cmd = null) {
   const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
@@ -193,7 +185,13 @@ export function codexSetupScript(action, cmd = null) {
       `$npm = ${q(path.join(path.dirname(process.execPath), 'npm.cmd'))}`,
       "if (-not (Test-Path $npm)) { $npm = 'npm' }",
       "Write-Host 'Installing Codex CLI (OpenAI) with npm ...' -ForegroundColor Cyan",
-      '& $npm install -g @openai/codex@latest',
+      '& $npm install -g @openai/codex@latest'
+    );
+    if (action === 'install') {
+      lines.push("if ($LASTEXITCODE -eq 0) { Write-Host 'Finished. Press Check again and Sign in in Settings → ChatGPT.' -ForegroundColor Green }");
+      return lines.join('\n');
+    }
+    lines.push(
       '$root = ((& $npm root -g) | Select-Object -Last 1).Trim()',
       "$codex = @($node, (Join-Path $root '@openai\\codex\\bin\\codex.js'))"
     );

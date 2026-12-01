@@ -1,19 +1,18 @@
-import { $, $$, api, attempt, esc, modal } from './util.js';
+import { $, api, attempt, esc, modal } from './util.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
-import { commandBox, pageRow, settingsSection } from './settingsUi.js';
+import { pageRow, settingRow, settingsSection } from './settingsUi.js';
 import { showAccountSettings } from './accounts.js';
 import { geminiSetupRows } from './geminiSettings.js';
+import { createLoginPanels, loginButton, loginDetails } from './agentLogin.js';
 
 const cli = {
   chatgpt: {
-    name: 'Codex CLI', install: 'Install Codex CLI', login: 'Log in with ChatGPT', again: 'Log in again',
+    name: 'Codex CLI', install: 'Install Codex CLI',
     reasoning: ' with High reasoning',
-    instructions: 'Open your browser from the PowerShell window and sign in with your ChatGPT account.',
   },
   kimi: {
-    name: 'Kimi Code CLI', install: 'Install Kimi Code CLI', login: 'Log in to Kimi', again: 'Log in to Kimi again',
+    name: 'Kimi Code CLI', install: 'Install Kimi Code CLI',
     reasoning: ' with Max thinking',
-    instructions: 'Open the link from the PowerShell window, sign in with your Kimi account and confirm the code.',
   },
   gemini: { name: 'Gemini CLI' },
 };
@@ -28,32 +27,20 @@ export function subscriptionSettingsHtml(page) {
   return {
     actions: `<button type="button" ${check}>Check again</button>`,
     content: `<div${gemini ? ' id="gemini-settings"' : ''}>
-      ${settingsSection('Status', `<div ${info} aria-live="polite"><p class="settings-note">Checking…</p></div><div ${actions}></div>`)}
-      ${settingsSection('Accounts', `<div id="setting-accounts" tabindex="-1" ${accounts}></div>`)}
+      ${settingsSection('Status', `<div ${info} aria-live="polite"><p class="settings-note">Checking…</p></div><div ${actions}></div><div id="setting-agent-setup" tabindex="-1" data-main-sign-in></div>`)}
+      ${settingsSection('Accounts', `<div id="setting-accounts" tabindex="-1"><div ${accounts}></div></div>`)}
     </div>`,
   };
 }
 
 function setupRows(page, info, serverMode) {
   if (page === 'gemini') return geminiSetupRows(info, serverMode);
-  if (serverMode) return pageRow(page, 'agent-setup', {
-    name: 'Sign-in command',
-    description: 'The server administrator runs this command for the Main account.',
-    detail: info.login_command ? commandBox(info.login_command) : '',
-  });
-  const { name, install, login, again } = cli[page];
-  const action = info.installed ? 'login' : 'install';
-  if (page === 'kimi' && info.loggedIn && info.hasK31) {
-    return pageRow(page, 'agent-setup', { name: 'Kimi Code CLI setup', control: 'Complete' });
-  }
-  const label = action === 'install' ? install : info.loggedIn ? again : login;
-  const description = action === 'install'
-    ? `Opens a window to install ${name} and sign in.`
-    : 'Opens a window to sign in to your account.';
+  if (serverMode || info.installed) return '';
+  const { install } = cli[page];
   return pageRow(page, 'agent-setup', {
-    name: action === 'install' ? 'Installation' : 'Sign in',
-    description,
-    control: `<button type="button"${info.loggedIn ? '' : ' class="primary"'} data-${SETTINGS_PAGES[page].agent}-setup="${action}">${label}</button>`,
+    id: undefined,
+    name: 'Installation',
+    control: `<button type="button" data-install-agent>${install}</button>`,
   });
 }
 
@@ -85,9 +72,16 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
   const selector = (part, geminiPart) => agent === 'gemini' ? `[data-gemini-${geminiPart ?? part}]` : `#${agent}-${part}`;
   const info = $(selector('info'), root);
   const actions = $(selector('actions', 'sign-in'), root);
+  const mainSignIn = $('[data-main-sign-in]', root);
   const accounts = $(selector('accounts'), root);
   const button = $(selector('check'), root);
   let request = 0;
+  let reloadAccounts;
+  let loadingAccounts;
+  const bindLogin = createLoginPanels(root, agent, () => {
+    show(true);
+    loadAccounts();
+  });
 
   async function show(refresh) {
     const current = ++request;
@@ -97,25 +91,38 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
     button.disabled = false;
     info.innerHTML = statusRows(page, result);
     actions.innerHTML = result ? setupRows(page, result, serverMode) : '';
-    for (const setup of $$(`[data-${agent}-setup]`, actions)) setup.onclick = async () => {
-      const action = setup.getAttribute(`data-${agent}-setup`);
-      const result = await attempt(() => api('POST', `/api/agents/${agent}/setup`, { action }));
+    const setup = $('[data-install-agent]', actions);
+    if (setup) setup.onclick = async () => {
+      const result = await attempt(() => api('POST', `/api/agents/${agent}/setup`, { action: 'install' }));
       if (result === undefined || !root.isConnected) return;
       modal(`<h2>${esc(setup.textContent)}</h2>
-        <p>A PowerShell window opened. ${cli[page].instructions}</p>
-        <p>When the window says <b>Finished</b>, close it and press <b>Check again</b>.</p>
+        <p>Finish installing in the PowerShell window, then press <b>Check again</b> and <b>Sign in</b> here.</p>
         <button class="primary" data-close>OK</button>`);
     };
     onStatus();
     onRows();
   }
 
-  const showAccounts = () => showAccountSettings(accounts, agent, () => show(false), {
-    showMainLogin: false,
-  }).then(onRows);
+  function showMain(rows) {
+    const main = rows.find((row) => row.main);
+    if (!main) return;
+    mainSignIn.innerHTML = settingRow({ name: 'Main account', control: loginButton(main), detail: loginDetails(main) });
+    bindLogin($('[data-account-login]', mainSignIn), main, 'status');
+    onRows();
+  }
+
+  function loadAccounts() {
+    if (reloadAccounts) return attempt(reloadAccounts);
+    loadingAccounts ??= showAccountSettings(accounts, agent, () => show(false), { bindLogin, onRows: showMain })
+      .then((reload) => { reloadAccounts = reload; })
+      .finally(() => { loadingAccounts = null; });
+    return loadingAccounts;
+  }
+
   button.onclick = async () => {
     await show(true);
-    if (root.isConnected) showAccounts();
+    if (root.isConnected) await loadAccounts();
   };
-  show(false).then(() => { if (root.isConnected) showAccounts(); });
+  show(false);
+  loadAccounts();
 }

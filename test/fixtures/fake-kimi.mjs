@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 
+import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
+
 const args = process.argv.slice(2);
 const version = '2.8.1';
 if (args[0] === '--version') {
@@ -17,8 +19,12 @@ if (args[0] === '--version') {
   process.stdout.write(`${version}\n`);
   process.exit(0);
 }
-if (args[0] !== 'acp') process.exit(2);
 const home = process.env.KIMI_CODE_HOME;
+if (args[0] === 'login' && process.env.FAKE_LOGIN_CONTROL) {
+  await fakeLogin('kimi', home);
+  process.exit();
+}
+if (args[0] !== 'acp') process.exit(2);
 const extra = path.basename(path.dirname(home ?? '')) === 'kimi' && path.basename(path.dirname(path.dirname(home ?? ''))) === 'accounts';
 const stateFile = path.join(process.env.FAKE_KIMI_STATE, extra ? `sessions-${path.basename(home)}.json` : 'sessions.json');
 const loadState = () => (fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { sessions: {}, loads: 0, counter: 0 });
@@ -183,7 +189,7 @@ async function handle(msg) {
     case 'initialize':
       return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version } };
     case 'session/new': {
-      if (process.env.FAKE_KIMI_AUTH === '1') throw Object.assign(new Error('Authentication required'), { code: -32000 });
+      if (process.env.FAKE_KIMI_AUTH === '1' && !fakeLoginReady(home)) throw Object.assign(new Error('Authentication required'), { code: -32000 });
       const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;
       state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3', thinking: 'high', mode: 'default' };
       saveState(state);
