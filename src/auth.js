@@ -304,13 +304,14 @@ export function mountResourceAuth(app) {
 
     const error = (message) => publicApi ? { error: message } : rpcError(message);
     const resource = new URL(mcp ? MCP_PATH : PUBLIC_API_PATH, appOrigin(req));
+    const scope = mcp ? 'read write' : 'read';
     if (req.headers.authorization === undefined) {
       const session = publicApi && browserSession(req);
       if (session) {
         req.session = session;
         return next();
       }
-      return res.set('WWW-Authenticate', bearerChallenge(resource)).status(401)
+      return res.set('WWW-Authenticate', bearerChallenge(resource, scope)).status(401)
         .json(error(`This address needs an access token. ${TOKEN_HELP}`));
     }
 
@@ -325,7 +326,7 @@ export function mountResourceAuth(app) {
       return next();
     }
     tokenFailures.failed(address);
-    return res.set('WWW-Authenticate', bearerChallenge(resource, 'read', 'invalid_token')).status(401)
+    return res.set('WWW-Authenticate', bearerChallenge(resource, scope, 'invalid_token')).status(401)
       .json(error(`This access token is not valid. ${TOKEN_HELP}`));
   });
 }

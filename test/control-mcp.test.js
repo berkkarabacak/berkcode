@@ -784,22 +784,23 @@ const digest = (value, encoding = 'hex') => crypto.createHash('sha256').update(v
 const bearer = (tokens) => ({ Authorization: 'Bearer ' + tokens.access_token });
 const receipt = (page) => page.text.match(/name="request" value="([^"]+)"/)?.[1];
 const cookieOf = (response) => response.headers['set-cookie']?.[0]?.split(';')[0];
+const form = (fields) => new URLSearchParams(Object.entries(fields).filter(([, value]) => value !== undefined));
 
 const register = (overrides = {}) => call(web, 'POST', '/oauth/register', {
   body: { client_name: 'Fake <Claude>', redirect_uris: ['http://localhost:4810/callback?test=1'],
     token_endpoint_auth_method: 'none', ...overrides },
 });
-const authorization = (clientId, overrides = {}) => '/oauth/authorize?' + new URLSearchParams({
+const authorization = (clientId, overrides = {}) => '/oauth/authorize?' + form({
   client_id: clientId, response_type: 'code', redirect_uri: redirectUri, resource: mcpResource,
   code_challenge_method: 'S256', code_challenge: digest(verifier, 'base64url'), state: 'test-state', ...overrides,
 });
 const consent = (cookie, request, decision = 'allow', write = false, headers) =>
   call(web, 'POST', '/oauth/consent', { cookie, headers, body: new URLSearchParams({ request, decision, ...(write && { write: 'yes' }) }) });
-const exchange = (clientId, code, overrides = {}) => call(web, 'POST', '/oauth/token', { body: new URLSearchParams({
+const exchange = (clientId, code, overrides = {}) => call(web, 'POST', '/oauth/token', { body: form({
   grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: redirectUri,
   code_verifier: verifier, resource: mcpResource, ...overrides,
 }) });
-const refresh = (clientId, tokens, overrides = {}) => call(web, 'POST', '/oauth/token', { body: new URLSearchParams({
+const refresh = (clientId, tokens, overrides = {}) => call(web, 'POST', '/oauth/token', { body: form({
   grant_type: 'refresh_token', client_id: clientId, refresh_token: tokens.refresh_token, resource: mcpResource, ...overrides,
 }) });
 const listApps = (cookie) => call(web, 'GET', '/api/connected-apps', { cookie });
@@ -807,8 +808,8 @@ const oauthTool = async (tokens, name, args) => (await rpc(bearer(tokens), {
   jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args },
 })).message.result;
 
-async function authorizeCode(clientId, cookie, { write = false, resource = mcpResource } = {}) {
-  const page = await call(web, 'GET', authorization(clientId, { resource }), { cookie });
+async function authorizeCode(clientId, cookie, { write = false, ...params } = {}) {
+  const page = await call(web, 'GET', authorization(clientId, params), { cookie });
   assert.equal(page.status, 200);
   const response = await consent(cookie, receipt(page), 'allow', write);
   assert.equal(response.status, 303);
@@ -822,10 +823,12 @@ async function authorizeCode(clientId, cookie, { write = false, resource = mcpRe
 }
 
 test('OAuth discovery, public registration, normal sign-in and browser consent', async () => {
-  assert.match((await rpc()).headers['www-authenticate'], /oauth-protected-resource\/api\/mcp"/);
+  assert.match((await rpc()).headers['www-authenticate'], /oauth-protected-resource\/api\/mcp", scope="read write"/);
+  const invalid = await rpc({ Authorization: 'Bearer aro_at_unknown' });
+  assert.match(invalid.headers['www-authenticate'], /scope="read write", error="invalid_token"/);
   const v1 = await call(web, 'GET', '/api/v1/overview');
   assert.equal(v1.status, 401);
-  assert.match(v1.headers['www-authenticate'], /oauth-protected-resource\/api\/v1"/);
+  assert.match(v1.headers['www-authenticate'], /oauth-protected-resource\/api\/v1", scope="read"/);
   for (const [metadataPath, resource] of [['', mcpResource], ['/api/mcp', mcpResource], ['/api/v1', apiResource]]) {
     const metadata = await call(web, 'GET', '/.well-known/oauth-protected-resource' + metadataPath);
     assert.equal(metadata.status, 200);
@@ -835,7 +838,8 @@ test('OAuth discovery, public registration, normal sign-in and browser consent',
   const metadata = (await call(web, 'GET', '/.well-known/oauth-authorization-server')).json;
   assert.equal(metadata.issuer, ORIGIN);
   assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
-  assert.deepEqual(metadata.token_endpoint_auth_methods_supported, ['none']);
+  assert.deepEqual(metadata.token_endpoint_auth_methods_supported, ['none', 'client_secret_post']);
+  assert.deepEqual(metadata.revocation_endpoint_auth_methods_supported, ['none', 'client_secret_post']);
   assert.equal(metadata.registration_endpoint, ORIGIN + '/oauth/register');
   assert.equal(metadata.revocation_endpoint, ORIGIN + '/oauth/revoke');
   for (const uri of ['http://other.example/cb', 'http://127.1/cb', 'https://other.example/cb#fragment', 'https://name@other.example/cb']) {
@@ -852,7 +856,7 @@ test('OAuth discovery, public registration, normal sign-in and browser consent',
   const wrongResource = await call(web, 'GET', authorization(id, { resource: ORIGIN + '/api/projects' }));
   assert.equal(new URL(wrongResource.headers.location).searchParams.get('error'), 'invalid_target');
 
-  const url = authorization(id);
+  const url = authorization(id, { scope: 'read' });
   const bounced = await call(web, 'GET', url);
   const login = new URL(bounced.headers.location, ORIGIN);
   assert.equal(login.pathname, '/login');
@@ -885,6 +889,86 @@ test('OAuth discovery, public registration, normal sign-in and browser consent',
   assert.equal(callback.searchParams.get('state'), 'test-state');
   assert.equal(callback.searchParams.has('code'), false);
   assert.equal((await consent(cookie, key)).status, 400);
+  assert.deepEqual((await listApps(cookie)).json, []);
+});
+
+test('OAuth confidential registration uses the SDK secret for exchange, refresh and revocation', async () => {
+  const registered = await register({ token_endpoint_auth_method: 'client_secret_post' });
+  assert.equal(registered.status, 201);
+  const { client_id: id, client_secret: secret, client_secret_expires_at: expiry } = registered.json;
+  assert.ok(secret?.length >= 32);
+  assert.equal(expiry, 0, 'the client secret can be used as long as the refresh grant stays active');
+  const db = new DatabaseSync(path.join(web.dir, 'data', 'app.db'), { readOnly: true });
+  try {
+    const stored = JSON.parse(db.prepare('SELECT metadata FROM oauth_clients WHERE id = ?').get(id).metadata);
+    assert.ok(stored.client_secret === digest(secret), 'only the secret hash is stored');
+  } finally {
+    db.close();
+  }
+  const cookie = await signIn('198.51.100.41');
+  const code = await authorizeCode(id, cookie);
+  for (const client_secret of [undefined, 'wrong secret', digest(secret)]) {
+    assert.equal((await exchange(id, code, { client_secret })).json.error, 'invalid_client');
+  }
+  const exchanged = await exchange(id, code, { client_secret: secret });
+  assert.equal(exchanged.status, 200);
+  assert.equal((await refresh(id, exchanged.json)).json.error, 'invalid_client');
+  const renewed = await refresh(id, exchanged.json, { client_secret: secret });
+  assert.equal(renewed.status, 200);
+  const revoke = (client_secret) => call(web, 'POST', '/oauth/revoke', {
+    body: form({ client_id: id, token: renewed.json.refresh_token, client_secret }),
+  });
+  assert.equal((await revoke()).json.error, 'invalid_client');
+  assert.equal((await revoke('wrong secret')).json.error, 'invalid_client');
+  assert.equal((await rpc(bearer(renewed.json))).status, 200);
+  assert.equal((await revoke(secret)).status, 200);
+  assert.equal((await rpc(bearer(renewed.json))).status, 401);
+  assert.ok(!web.output().includes(secret), 'the client secret stays out of logs');
+});
+
+test('OAuth consent uses recognized scopes to suggest write access', async () => {
+  const id = (await register()).json.client_id;
+  const cookie = await signIn('198.51.100.42');
+  for (const [scope, checked] of [[undefined, true], ['claudeai', true], ['openid profile', true], ['read profile', false], ['read write profile', true]]) {
+    const page = await call(web, 'GET', authorization(id, { scope }), { cookie });
+    assert.equal(page.status, 200);
+    const write = page.text.match(/<input type="checkbox" name="write"[^>]*>/)?.[0];
+    assert.ok(write);
+    assert.equal(write.includes(' checked'), checked, scope);
+    assert.equal((await consent(cookie, receipt(page), 'cancel')).status, 303);
+  }
+  const page = await call(web, 'GET', authorization(id, { scope: 'read write profile', resource: apiResource }), { cookie });
+  assert.equal(page.status, 200);
+  assert.doesNotMatch(page.text, /name="write"/);
+  assert.equal((await consent(cookie, receipt(page), 'cancel')).status, 303);
+});
+
+test('OAuth clients can omit resource and still get audience-bound tokens and replay revocation', async () => {
+  const id = (await register()).json.client_id;
+  const cookie = await signIn('198.51.100.43');
+  const mcpCode = await authorizeCode(id, cookie, { resource: undefined, scope: 'claudeai' });
+  const mcp = await exchange(id, mcpCode, { resource: undefined });
+  assert.equal(mcp.status, 200);
+  assert.equal(mcp.json.scope, 'read', 'unticking Make changes grants view-only access');
+  assert.equal((await rpc(bearer(mcp.json))).status, 200);
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(mcp.json) })).status, 401);
+
+  const apiCode = await authorizeCode(id, cookie, { resource: apiResource, scope: 'write', write: true });
+  const api = await exchange(id, apiCode, { resource: undefined });
+  assert.equal(api.status, 200);
+  assert.equal(api.json.scope, 'read', 'a submitted write selection cannot give the REST grant write access');
+  assert.equal((await rpc(bearer(api.json))).status, 401);
+  const renewed = await refresh(id, api.json, { resource: undefined });
+  assert.equal(renewed.status, 200);
+  assert.equal((await rpc(bearer(renewed.json))).status, 401);
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(renewed.json) })).status, 200);
+  assert.equal((await refresh(id, api.json, { resource: mcpResource })).json.error, 'invalid_grant');
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(renewed.json) })).status, 200);
+  assert.equal((await refresh(id, api.json, { resource: undefined })).json.error, 'invalid_grant');
+  assert.equal((await call(web, 'GET', '/api/v1/overview', { headers: bearer(renewed.json) })).status, 401);
+  assert.equal((await call(web, 'POST', '/oauth/revoke', {
+    body: form({ client_id: id, token: mcp.json.refresh_token }),
+  })).status, 200);
   assert.deepEqual((await listApps(cookie)).json, []);
 });
 

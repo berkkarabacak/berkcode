@@ -4,7 +4,7 @@ import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth
 import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/token.js';
 import { revocationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/revoke.js';
 import {
-  InvalidClientMetadataError, InvalidRequestError, InvalidScopeError, InvalidTargetError,
+  InvalidClientMetadataError, InvalidRequestError, InvalidTargetError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import {
   appOrigin, browserSession, createSession, MCP_PATH, PUBLIC_API_PATH, requireBrowser, sessionCookie,
@@ -17,6 +17,7 @@ import {
 
 const RESOURCE_METADATA = '/.well-known/oauth-protected-resource';
 const GRANT_TYPES = ['authorization_code', 'refresh_token'];
+const CLIENT_AUTH_METHODS = ['none', 'client_secret_post'];
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 function redirectUrl(value) {
@@ -28,9 +29,9 @@ function redirectUrl(value) {
 }
 
 function registerClient(client) {
-  const { redirect_uris, token_endpoint_auth_method, client_id, client_id_issued_at } = client;
-  if (token_endpoint_auth_method !== 'none') {
-    throw new InvalidClientMetadataError('Register as a public client with token_endpoint_auth_method set to none.');
+  const { redirect_uris, token_endpoint_auth_method, client_id, client_id_issued_at, client_secret, client_secret_expires_at } = client;
+  if (!CLIENT_AUTH_METHODS.includes(token_endpoint_auth_method)) {
+    throw new InvalidClientMetadataError('Use token_endpoint_auth_method none or client_secret_post.');
   }
   if (!redirect_uris.length || redirect_uris.length > 10 || redirect_uris.some((uri) => !redirectUrl(uri))) {
     throw new InvalidClientMetadataError('Use HTTPS redirect URIs or HTTP loopback redirects on localhost, 127.0.0.1 or [::1].');
@@ -44,14 +45,14 @@ function registerClient(client) {
   }
   const client_name = client.client_name?.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 100) || 'MCP client';
   return saveOAuthClient({
-    client_id, client_id_issued_at, client_name, redirect_uris, token_endpoint_auth_method,
+    client_id, client_id_issued_at, client_name, redirect_uris, token_endpoint_auth_method, client_secret, client_secret_expires_at,
     grant_types: GRANT_TYPES, response_types: ['code'],
   });
 }
 
 const html = (value) => value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-function consentPage(client, redirect, request, canWrite) {
+function consentPage(client, redirect, request, { canWrite, writeChecked }) {
   return '<!doctype html>' +
     '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<title>Connect to Claude Agent Runner</title><link rel="icon" href="/icon.ico"><link rel="stylesheet" href="/style.css"></head>' +
@@ -62,7 +63,8 @@ function consentPage(client, redirect, request, canWrite) {
     '<fieldset><legend>Permissions</legend>' +
     '<label><input type="checkbox" checked disabled><span>View projects, sessions and usage</span></label>' +
     (canWrite
-      ? '<label><input type="checkbox" name="write" value="yes"><span>Make changes: send messages to agents, stop, undo, create and change projects</span></label>'
+      ? '<label><input type="checkbox" name="write" value="yes"' + (writeChecked ? ' checked' : '') +
+        '><span>Make changes: send messages to agents, stop, undo, create and change projects</span></label>'
       : '') +
     '</fieldset><div class="oauth-consent-actions"><button type="submit" name="decision" value="cancel">Cancel</button>' +
     '<button type="submit" name="decision" value="allow" class="primary">Allow</button></div></form></main></body></html>';
@@ -71,7 +73,7 @@ function consentPage(client, redirect, request, canWrite) {
 function authorize(client, params, res) {
   const req = res.req;
   const origin = appOrigin(req);
-  const resource = params.resource?.href;
+  const resource = params.resource?.href ?? origin + MCP_PATH;
   const mcp = resource === origin + MCP_PATH;
   if (!mcp && resource !== origin + PUBLIC_API_PATH) {
     throw new InvalidTargetError('Use the app’s /api/mcp or /api/v1 resource URL.');
@@ -79,8 +81,8 @@ function authorize(client, params, res) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge) || params.state?.length > 1024) {
     throw new InvalidRequestError('Use a valid S256 PKCE challenge and a state of at most 1024 characters.');
   }
-  const supported = mcp ? OAUTH_SCOPES : ['read'];
-  if (params.scopes.some((scope) => !supported.includes(scope))) throw new InvalidScopeError('Unsupported scope.');
+  const scopes = params.scopes.filter((scope) => OAUTH_SCOPES.includes(scope));
+  const writeChecked = !scopes.length || scopes.includes('write');
 
   let sessionHash = browserSession(req)?.token_hash;
   if (!sessionHash) {
@@ -90,7 +92,7 @@ function authorize(client, params, res) {
     sessionHash = tokenHash(token);
   }
   const request = startConsent(client, sessionHash, { ...params, resource });
-  res.type('html').send(consentPage(client, new URL(params.redirectUri), request, mcp));
+  res.type('html').send(consentPage(client, new URL(params.redirectUri), request, { canWrite: mcp, writeChecked }));
 }
 
 function browserRoute(req, res, next) {
@@ -136,11 +138,20 @@ function decideConsent(req, res) {
   res.redirect(303, destination.href);
 }
 
-function publicClientForm(req, res, next) {
-  if (req.method === 'POST' && (!req.is('application/x-www-form-urlencoded') || req.headers.authorization !== undefined)) {
-    return res.status(400).json(new InvalidRequestError('Send a form with your public client ID.').toResponseObject());
+const parseClientForm = express.urlencoded({ extended: false });
+
+function clientForm(req, res, next) {
+  if (req.method !== 'POST') return next();
+  if (!req.is('application/x-www-form-urlencoded') || req.headers.authorization !== undefined) {
+    return res.status(400).json(new InvalidRequestError('Send the client ID and any client secret as form fields.').toResponseObject());
   }
-  next();
+  parseClientForm(req, res, (error) => {
+    if (error) return next(error);
+    const secret = req.body?.client_secret;
+    // Let the SDK authenticate the client against the secret hash in its client store.
+    if (typeof secret === 'string' && secret) req.body.client_secret = tokenHash(secret);
+    next();
+  });
 }
 
 export function mountOAuth(app) {
@@ -179,8 +190,8 @@ export function mountOAuth(app) {
       response_types_supported: ['code'],
       grant_types_supported: GRANT_TYPES,
       code_challenge_methods_supported: ['S256'],
-      token_endpoint_auth_methods_supported: ['none'],
-      revocation_endpoint_auth_methods_supported: ['none'],
+      token_endpoint_auth_methods_supported: CLIENT_AUTH_METHODS,
+      revocation_endpoint_auth_methods_supported: CLIENT_AUTH_METHODS,
       scopes_supported: OAUTH_SCOPES,
     });
   });
@@ -189,11 +200,12 @@ export function mountOAuth(app) {
     res.set({ 'Cache-Control': 'no-store', Pragma: 'no-cache' });
     next();
   });
-  app.use('/oauth/register', clientRegistrationHandler({ clientsStore }));
+  // Keep the client credential usable for the lifetime of a grant with sliding refresh expiry.
+  app.use('/oauth/register', clientRegistrationHandler({ clientsStore, clientSecretExpirySeconds: 0 }));
   app.use('/oauth/authorize', browserRoute, authorizeGet, authorizationHandler({ provider }));
   app.post('/oauth/consent', browserRoute, requireBrowser, express.urlencoded({ extended: false, limit: '4kb' }), decideConsent);
-  app.use('/oauth/token', publicClientForm, tokenHandler({ provider }));
-  app.use('/oauth/revoke', publicClientForm, revocationHandler({ provider }));
+  app.use('/oauth/token', clientForm, tokenHandler({ provider }));
+  app.use('/oauth/revoke', clientForm, revocationHandler({ provider }));
   app.use('/oauth', (err, req, res, next) => {
     if (res.headersSent) return next(err);
     const status = err.status === 413 ? 413 : err.status >= 400 && err.status < 500 ? 400 : 500;

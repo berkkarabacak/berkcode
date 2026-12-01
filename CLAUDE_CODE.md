@@ -26,8 +26,8 @@ When Agent Runner runs on this computer, use the local address shown in Settings
    configuration that uses a header, remove it from the scope where you originally added it, then use the command
    above. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers)
 2. In the browser, sign in with the app password if asked. **View projects, sessions and usage** is always on.
-   The user can also check **Make changes** before pressing **Allow** to let Claude Code send messages, stop
-   agents, undo work and manage projects.
+   Review **Make changes** before pressing **Allow**. Keep it checked to let Claude Code send messages, stop
+   agents, undo work and manage projects. Clear it for view-only access.
 3. Check that `/mcp` shows **agent-runner** as connected, then call `status`. View-only connections can read
    project files, memory and replies. The other tools appear when the user allows changes.
 

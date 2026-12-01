@@ -26,15 +26,16 @@ function prune(at) {
 
 export function saveOAuthClient(client) {
   const at = Date.now();
+  const stored = { ...client, client_secret: client.client_secret && tokenHash(client.client_secret) };
   transaction(() => {
     prune(at);
-    // Abandoned public registrations do not need to be kept forever.
+    // Abandoned registrations do not need to be kept forever.
     db.prepare(`DELETE FROM oauth_clients WHERE last_seen <= ?
       AND id NOT IN (SELECT client_id FROM oauth_pending)
       AND id NOT IN (SELECT client_id FROM oauth_codes)
       AND id NOT IN (SELECT client_id FROM oauth_grants)`).run(at - REFRESH_MS);
     db.prepare('INSERT INTO oauth_clients (id, name, metadata, last_seen) VALUES (?, ?, ?, ?)')
-      .run(client.client_id, client.client_name, JSON.stringify(client), at);
+      .run(client.client_id, client.client_name, JSON.stringify(stored), at);
   }, 'IMMEDIATE');
   return client;
 }
@@ -72,7 +73,7 @@ function newTokens(scope) {
 }
 
 function checkResource(expected, resource) {
-  if (resource?.href !== expected) throw new InvalidTargetError('Use the same resource as in the authorization request.');
+  if (resource && resource.href !== expected) throw new InvalidTargetError('Use the same resource as in the authorization request.');
 }
 
 export function exchangeOAuthCode(client, code, verifier, redirectUri, resource) {
@@ -105,9 +106,9 @@ export function rotateOAuthToken(client, refresh, scopes, resource) {
       .get(hash, client.client_id, at);
     if (!row) {
       // Reusing a rotated refresh token means that another party may hold the current tokens.
-      db.prepare(`DELETE FROM oauth_grants WHERE client_id = ? AND resource = ? AND id IN (
+      db.prepare(`DELETE FROM oauth_grants WHERE client_id = ? AND resource = COALESCE(?, resource) AND id IN (
         SELECT grant_id FROM oauth_spent_refresh WHERE token_hash = ? AND expires_at > ?
-      )`).run(client.client_id, resource?.href ?? '', hash, at);
+      )`).run(client.client_id, resource?.href ?? null, hash, at);
       return null;
     }
     checkResource(row.resource, resource);
