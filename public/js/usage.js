@@ -1,12 +1,12 @@
 // The Usage page: who started work, which agent and project it used, and the newest sessions.
-import { $$, esc, api, toast, fmtTime, fmtCost, timeAgo, agentBadge, agentLabel, statusChip } from './util.js';
+import { $$, esc, api, toast, fmtTime, fmtCost, timeAgo, agentBadge, statusChip } from './util.js';
 
 let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
 const cost = (value) => (value == null ? '—' : esc(fmtCost(value)));
 const model = (row) => row.model || 'Model not recorded';
 const account = (row) => row.account_label ? ` · ${esc(row.account_label)}` : '';
-const agentAccount = (row) => esc(agentLabel(row.agent)) + account(row);
+const agentAccount = (row) => `${agentBadge(row.agent)}${account(row)}`;
 const workingModel = (row) => row.model || 'Model chosen when the session starts';
 const sessionHref = (row) => row.conversation_id ? `#/project/${row.project_id}/chat/${row.conversation_id}/run/${row.id}` : null;
 

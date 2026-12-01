@@ -1,5 +1,7 @@
 // Shared helpers for the browser UI: DOM, API calls, formatting, dialogs and icons.
 
+import { agentIcon } from './agentIcons.js';
+
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -128,7 +130,7 @@ export const shortAgo = (iso) => {
 const AGENT_LABELS = { claude: 'Claude', kimi: 'Kimi', codex: 'ChatGPT' };
 const agentClass = (agent) => (AGENT_LABELS[agent] ? agent : 'claude');
 export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
-export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentLabel(agent)}</span>`;
+export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentIcon(agent, { size: 14 })}</span>`;
 /** Kimi and ChatGPT are covered by their subscriptions; Claude is paid per use. */
 export const isSubscription = (agent) => agent === 'kimi' || agent === 'codex';
 /** Subscription runs show no dollar cost. */
@@ -204,9 +206,7 @@ export const icon = (name, size = 16) =>
   `<svg class="ic ic-${name}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name] ?? ''}</svg>`;
 
 /** The round mark shown next to the agent's messages. */
-export const agentAvatar = (agent) =>
-  agent === 'kimi'
-    ? '<span class="avatar kimi" aria-hidden="true">K</span>'
-    : agent === 'codex'
-    ? '<span class="avatar codex" aria-hidden="true">G</span>'
-    : `<span class="avatar claude" aria-hidden="true">${icon('spark', 14)}</span>`;
+export const agentAvatar = (agent, size = 16) => {
+  const key = agentClass(agent);
+  return `<span class="avatar ${key}">${agentIcon(key, { size, label: false })}</span>`;
+};
