@@ -53,3 +53,31 @@ export function codexUsageLimit(value, now) {
 export function kimiUsageLimit(value, now) {
   return quota(value, /\b(?:exceeded_current_quota_error|quota_exhausted)\b|\b(?:you['’]ve|you have) reached your (?:(?:5-hour|weekly(?: \(7-day\))?|monthly) )?usage limit\b/i, undefined, now);
 }
+
+function geminiDelay(value) {
+  if (typeof value !== 'string') return NaN;
+  const units = { h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
+  const parts = [...value.matchAll(/([\d.]+)\s*(ms|[hms])/gi)];
+  return parts.length ? parts.reduce((ms, [, amount, unit]) => ms + Number(amount) * units[unit.toLowerCase()], 0) : NaN;
+}
+
+export function geminiUsageLimit(value, now = Date.now()) {
+  const details = (v, depth = 0) => {
+    if (!v || typeof v !== 'object' || depth > 5) return [];
+    if (Array.isArray(v)) return v.flatMap((item) => details(item, depth + 1));
+    return [v, ...[v.error, v.details, v.data, v.metadata].flatMap((item) => details(item, depth + 1))];
+  };
+  const objects = details(value);
+  const diagnostic = diagnosticFields(value);
+  const text = [...diagnostic.text, ...objects.flatMap((item) => [item.message, item.status, item.reason, item['@type']])]
+    .filter((field) => typeof field === 'string').join('\n');
+  const explicitQuota = /\b(?:QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED|INSUFFICIENT_G1_CREDITS_BALANCE|googleapis\.com\/google\.rpc\.QuotaFailure)\b|\b(?:quota (?:has been )?(?:exceeded|exhausted)|(?:exceeded|exhausted) (?:your |the |current )?(?:daily )?quota|daily (?:usage |request )?(?:limit|quota)|quota (?:will )?resets? (?:at|after|in))\b/i.test(text);
+  const unavailable = /MODEL_CAPACITY_(?:EXHAUSTED|EXCEEDED)|\b(?:overloaded|high demand|capacity (?:exceeded|exhausted)|no capacity|server is busy)\b/i.test(text);
+  if (!explicitQuota && (unavailable || !/\bRESOURCE_EXHAUSTED\b/i.test(text))) return null;
+
+  const reset = /\b(?:reset(?:s)? at|try again at)\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d\d:\d\d))/i.exec(text)?.[1];
+  const delay = /\b(?:resets? (?:after|in)|retry (?:after|in))\s+((?:[\d.]+\s*(?:ms|[hms])\s*)+)/i.exec(text)?.[1];
+  const absolute = [...diagnostic.times, ...objects.flatMap((item) => [item.resetAt, item.reset_at, item.quotaResetTime]), reset].map(resetTime);
+  const relative = [delay, ...objects.map((item) => item.retryDelay)].map((item) => now + geminiDelay(item));
+  return { kind: 'usage_limit', resetAt: [...absolute, ...relative].find((time) => Number.isFinite(time) && time > now) ?? null };
+}

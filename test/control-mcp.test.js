@@ -21,7 +21,9 @@ const children = [];
 function startServer(name, extraEnv = {}) {
   const port = 41000 + Math.floor(Math.random() * 8000);
   const dir = path.join(tmp, name);
-  fs.mkdirSync(dir, { recursive: true });
+  const geminiHome = path.join(dir, 'data', 'gemini');
+  fs.mkdirSync(path.join(geminiHome, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(geminiHome, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'fixture-only' }));
   const env = {
     ...process.env,
     RUNNER_DATA_DIR: path.join(dir, 'data'),
@@ -31,6 +33,9 @@ function startServer(name, extraEnv = {}) {
     FAKE_KIMI_STATE: dir,
     RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
     FAKE_CODEX_STATE: dir,
+    RUNNER_GEMINI_HOME: geminiHome,
+    RUNNER_GEMINI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-gemini.mjs')]),
+    FAKE_GEMINI_STATE: dir,
     RUNNER_PUBLIC_URL: ORIGIN,
     RUNNER_SERVER: '',
     RUNNER_LAUNCHER: '',
@@ -163,7 +168,8 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
-  assert.match(client.getInstructions() ?? '', /paid by the app, not by your tokens/);
+  assert.match(client.getInstructions() ?? '', /Their work uses the app's accounts/);
+  assert.match(client.getInstructions() ?? '', /Gemini.*agent "gemini"/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
   const status = await tool('status');
@@ -173,6 +179,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.equal(status.codex.ready, true);
   assert.equal(status.codex.default_model, 'gpt-5.6-sol');
   assert.ok(status.codex.models.includes('gpt-5.5'));
+  assert.deepEqual(status.gemini, { ready: true, default_model: 'auto', models: ['auto', 'gemini-2.5-pro'] });
   assert.equal(status.projects, 0);
   assert.deepEqual(await tool('list_projects'), []);
 });
@@ -772,4 +779,28 @@ test('the web version: wrong tokens are held back without locking out the passwo
   assert.equal((await call(web, 'POST', '/api/password', { cookie, body: { current, password: 'a brand new password' } })).status, 200);
   assert.equal((await rpc({ Authorization: `Bearer ${token}` })).status, 401, 'whoever knew the old password may have made it');
   assert.deepEqual((await call(web, 'GET', '/api/access-tokens', { cookie })).json, []);
+});
+
+test('Gemini is available in the server API and can be created, listed and messaged through MCP', async () => {
+  const { json: agents } = await call(desktop, 'GET', '/api/agents', { host: '127.0.0.1' });
+  assert.equal(agents.gemini.loggedIn, true);
+  assert.equal(agents.gemini.version, '0.71.1');
+  assert.match(agents.gemini.login_command, /NO_BROWSER.*true/);
+  const { json: accounts } = await call(desktop, 'GET', '/api/agents/gemini/accounts', { host: '127.0.0.1' });
+  assert.equal(accounts[0].label, 'Main');
+  assert.equal(accounts[0].state, 'ready');
+
+  const made = await tool('create_project', { name: 'Temporary Gemini project', agent: 'gemini', model: 'gemini-2.5-pro', brief: 'Check the Gemini project through MCP.' });
+  assert.equal(made.agent, 'gemini');
+  const details = await tool('get_project', { project: made.id });
+  assert.equal(details.agent, 'gemini');
+  assert.equal(details.model, 'gemini-2.5-pro');
+  assert.equal(details.effort, undefined);
+  assert.ok((await tool('list_projects')).some((p) => p.id === made.id && p.agent === 'gemini'));
+  const reply = await tool('send_message', { project: made.id, message: '[fake:answer] Say hello.' });
+  assert.equal(reply.status, 'done');
+  assert.match(reply.reply, /Gemini reply 1/);
+  const usage = await call(desktop, 'GET', '/api/usage?period=today', { host: '127.0.0.1' });
+  assert.ok(usage.json.by_agent.some((row) => row.agent === 'gemini' && row.account_label === 'Main'));
+  await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
 });

@@ -60,11 +60,12 @@ const OTHER_SECRETS = {
   access_tokens: 'The access tokens for Claude Code',
   kimi_login: 'The Kimi Code CLI login',
   codex_login: 'The ChatGPT login (Codex CLI)',
+  gemini_login: 'The Google login (Gemini CLI)',
 };
 const NOT_INCLUDED = [
   'Run history and conversations.',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  'The logins of Kimi and ChatGPT (Codex CLI), the Claude API key and the sign-in password.',
+  'The logins of Kimi, ChatGPT (Codex CLI) and Gemini, the Claude API key and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
@@ -976,6 +977,9 @@ function setAgain(report, manifest) {
     lines.push(SERVER_MODE
       ? 'ChatGPT: its login is not in a backup. If the ChatGPT projects say it is not signed in, the server\'s administrator signs it in once (see Settings).'
       : 'ChatGPT: its login is not in a backup. If Settings → ChatGPT (Codex CLI) says it is not signed in on this computer, press "Log in with ChatGPT".');
+  }
+  if (report.imported.some((p) => p.agent === 'gemini')) {
+    lines.push('Gemini: open Settings → Gemini CLI to check the Google sign-in and find the sign-in command.');
   }
   const wasOn = report.imported.filter((p) => p.schedule_was_on).map((p) => `"${p.name}"`);
   if (wasOn.length) lines.push(`Schedules: every restored schedule is switched off. Turn them on again under Scheduled tasks when you are ready: ${wasOn.join(', ')}.`);

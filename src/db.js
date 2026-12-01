@@ -45,6 +45,17 @@ function openDatabase() {
 const opened = openDatabase();
 export const db = opened.handle;
 
+const accountColumns = `
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  agent TEXT NOT NULL CHECK (agent IN ('codex', 'kimi', 'gemini')),
+  label TEXT NOT NULL COLLATE NOCASE,
+  is_main INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL,
+  rest_until INTEGER,
+  reset_known INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (agent, label)
+`;
+
 db.exec(`
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -55,16 +66,7 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT
 );
 
-CREATE TABLE IF NOT EXISTS agent_accounts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  agent TEXT NOT NULL CHECK (agent IN ('codex', 'kimi')),
-  label TEXT NOT NULL COLLATE NOCASE,
-  is_main INTEGER NOT NULL DEFAULT 0,
-  position INTEGER NOT NULL,
-  rest_until INTEGER,
-  reset_known INTEGER NOT NULL DEFAULT 0,
-  UNIQUE (agent, label)
-);
+CREATE TABLE IF NOT EXISTS agent_accounts (${accountColumns});
 
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -207,8 +209,7 @@ function addColumnIfMissing(table, column, definition) {
 }
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');
-// Which agent works on a project ('claude', 'kimi' or 'codex', shown as ChatGPT); chosen when the project is created
-// and never changed.
+// The agent is chosen when the project is created and cannot be changed.
 addColumnIfMissing('projects', 'agent', "TEXT NOT NULL DEFAULT 'claude'");
 // Thinking effort for agents that support it (Kimi: low / high / max; ChatGPT: low to ultra, see projects.js).
 addColumnIfMissing('projects', 'effort', 'TEXT');
@@ -217,12 +218,27 @@ addColumnIfMissing('runs', 'model', 'TEXT');
 addColumnIfMissing('runs', 'effort', 'TEXT');
 addColumnIfMissing('runs', 'account_label', 'TEXT');
 addColumnIfMissing('projects', 'session_account_id', 'INTEGER');
-db.exec(`
-  INSERT INTO agent_accounts (agent, label, is_main, position)
-    SELECT 'codex', 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = 'codex' AND is_main = 1);
-  INSERT INTO agent_accounts (agent, label, is_main, position)
-    SELECT 'kimi', 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = 'kimi' AND is_main = 1);
-`);
+transaction(() => {
+  // Keep the high-water mark too. Removed accounts may still have login folders keyed by their old IDs.
+  if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_accounts'").get().sql.includes("'gemini'")) {
+    db.exec(`
+      CREATE TABLE agent_accounts_new (${accountColumns});
+      INSERT INTO agent_accounts_new SELECT * FROM agent_accounts;
+      UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+        (SELECT seq FROM sqlite_sequence WHERE name = 'agent_accounts_new'), 0)) WHERE name = 'agent_accounts';
+      DELETE FROM sqlite_sequence WHERE name = 'agent_accounts_new'
+        AND EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'agent_accounts');
+      UPDATE sqlite_sequence SET name = 'agent_accounts_new' WHERE name = 'agent_accounts';
+      DROP TABLE agent_accounts;
+      ALTER TABLE agent_accounts_new RENAME TO agent_accounts;
+    `);
+  }
+  const seed = db.prepare(`
+    INSERT INTO agent_accounts (agent, label, is_main, position)
+    SELECT ?, 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = ? AND is_main = 1)
+  `);
+  for (const agent of ['codex', 'kimi', 'gemini']) seed.run(agent, agent);
+}, 'IMMEDIATE');
 // Who started work stays with it, even if a token is renamed or removed. Null means the row predates this record.
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('runs', column, 'TEXT');
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('chat_queue', column, 'TEXT');
@@ -325,8 +341,8 @@ export function checkpoint() {
 
 export const now = () => new Date().toISOString();
 
-export function transaction(fn) {
-  db.exec('BEGIN');
+export function transaction(fn, mode = 'DEFERRED') {
+  db.exec(`BEGIN ${mode}`);
   try {
     const result = fn();
     db.exec('COMMIT');

@@ -330,9 +330,9 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(manifest.includes_files, false);
   assert.ok(manifest.app_version && manifest.created_at);
   const secretNames = manifest.left_out.secrets.map((s) => s.name);
-  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login']) assert.ok(secretNames.includes(name), name);
+  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'gemini_login']) assert.ok(secretNames.includes(name), name);
   assert.ok(manifest.left_out.not_included.some((t) => /Run history and conversations/.test(t)));
-  assert.ok(manifest.left_out.not_included.some((t) => /logins of Kimi and ChatGPT/.test(t)));
+  assert.ok(manifest.left_out.not_included.some((t) => /logins of Kimi, ChatGPT .* and Gemini/.test(t)));
 
   const settings = JSON.parse(entries.get('settings.json'));
   assert.equal(settings.default_turn_limit, 0);
@@ -991,4 +991,27 @@ test('a backup keeps which sidebar folder each project is in; a restore puts it 
   const inFolder = Object.fromEntries(report.imported.map((p) => [p.name, folders[getProject(p.id).sidebar_folder_id] ?? null]));
   assert.deepEqual(inFolder, { 'Folder test A': 'Work', 'Folder test B': 'Holiday', 'Folder test C': null, 'Folder test D': null });
   assert.equal(getProject(report.imported[0].id).sidebar_folder_id, here.id, 'the folder that was here, not a second "Work"');
+});
+
+test('a Gemini project restores with its model, files and memory; its Google login stays behind', async () => {
+  const project = await ok(source, 'POST', '/api/projects', { json: {
+    name: 'Gemini backup', agent: 'gemini', model: 'gemini-2.5-pro', brief: 'A project to check Gemini backups.',
+    folder: path.join(source.dir, 'projects', 'Gemini backup'),
+  } });
+  write(project.folder, 'gemini.txt', 'Project file');
+  write(path.join(source.dir, 'data', 'gemini'), '.gemini/oauth_creds.json', '{"refresh_token":"fixture-only"}');
+  const download = await call(source, 'GET', '/api/backup?files=1');
+  const entries = await unzip(download.buffer);
+  assert.ok([...entries.keys()].every((name) => !name.includes('oauth_creds')));
+  assert.equal(entries.get(`files/${project.id}/gemini.txt`).toString(), 'Project file');
+  const report = await ok(target, 'POST', '/api/backup/import', { raw: download.buffer });
+  const restored = report.imported.find((p) => p.name === project.name);
+  assert.equal(restored.agent, 'gemini');
+  assert.ok(report.set_again.some((t) => /Settings → Gemini CLI/.test(t)));
+  const saved = await ok(target, 'GET', `/api/projects/${restored.id}`);
+  assert.equal(saved.model, 'gemini-2.5-pro');
+  assert.equal(fs.readFileSync(path.join(saved.folder, 'gemini.txt'), 'utf8'), 'Project file');
+  const memory = await ok(target, 'GET', `/api/projects/${restored.id}/memory`);
+  assert.match(memory.find((entry) => entry.path === '/memories/brief.md').content, /check Gemini backups/);
+  assert.equal(fs.existsSync(path.join(target.dir, 'data', 'gemini', '.gemini', 'oauth_creds.json')), false);
 });

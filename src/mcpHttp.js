@@ -1,4 +1,4 @@
-// Serves the project memory tools over MCP (Streamable HTTP) for agents that run as separate programs (Kimi, ChatGPT).
+// Serves project memory over Streamable HTTP for Kimi, ChatGPT and Gemini.
 // Each run gets a random one-time address that only works for that run's project and only while the run lasts.
 import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

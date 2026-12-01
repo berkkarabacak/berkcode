@@ -127,14 +127,14 @@ export const shortAgo = (iso) => {
   return `${Math.round(diff / 86400)}d`;
 };
 
-const AGENT_LABELS = { claude: 'Claude', kimi: 'Kimi', codex: 'ChatGPT' };
+const AGENT_LABELS = { claude: 'Claude', kimi: 'Kimi', codex: 'ChatGPT', gemini: 'Gemini' };
 const agentClass = (agent) => (AGENT_LABELS[agent] ? agent : 'claude');
 export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
 export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentIcon(agent, { size: 14 })}</span>`;
-/** Kimi and ChatGPT are covered by their subscriptions; Claude is paid per use. */
-export const isSubscription = (agent) => agent === 'kimi' || agent === 'codex';
+/** These agents use account quotas. */
+export const isSubscription = (agent) => agent === 'kimi' || agent === 'codex' || agent === 'gemini';
 /** Subscription runs show no dollar cost. */
-export const runCost = (agent, value) => (isSubscription(agent) ? 'Subscription' : fmtCost(value));
+export const runCost = (agent, value) => (agent === 'gemini' ? 'Google account quota' : isSubscription(agent) ? 'Subscription' : fmtCost(value));
 export const statusChip = (s) => `<span class="status ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
 // ---------- Dialogs ----------

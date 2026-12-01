@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { agentIcon } from '../public/js/agentIcons.js';
 
+const agents = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['kimi', 'Kimi'], ['gemini', 'Gemini']];
+
 test('agent icons use the vendor marks with their visible names', () => {
-  for (const [agent, name] of [['claude', 'Claude'], ['codex', 'ChatGPT'], ['kimi', 'Kimi']]) {
+  for (const [agent, name] of agents) {
     const html = agentIcon(agent);
     assert.match(html, new RegExp(`^<span class="agent-icon ${agent}">`));
     assert.match(html, /viewBox="0 0 24 24" fill="currentColor"/);
@@ -15,7 +17,7 @@ test('agent icons use the vendor marks with their visible names', () => {
 });
 
 test('standalone agent icons have an accessible name and requested size', () => {
-  for (const [agent, name] of [['claude', 'Claude'], ['codex', 'ChatGPT'], ['kimi', 'Kimi']]) {
+  for (const [agent, name] of agents) {
     const html = agentIcon(agent, { size: 28, label: false });
     assert.match(html, new RegExp(`class="agent-icon ${agent} standalone"`));
     assert.match(html, /width="28" height="28"/);

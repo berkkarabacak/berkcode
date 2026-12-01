@@ -17,6 +17,7 @@ import { createRestorePoint, fingerprintFolder, diffFingerprints } from './resto
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
+import { runGeminiConversation } from './agents/gemini.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 
@@ -26,7 +27,7 @@ const ABANDON_MS = 60_000;
 const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
 const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
-const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation };
+const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, gemini: runGeminiConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */

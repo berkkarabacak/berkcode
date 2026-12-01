@@ -5,8 +5,13 @@ import { DATA_DIR } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
 import { codexHome, codexStatus, invalidateCodexStatus } from './agents/codexInfo.js';
 import { kimiStatus, invalidateKimiStatus } from './agents/kimiInfo.js';
+import { geminiHome, geminiLoginCommand, geminiStatus, invalidateGeminiStatus } from './agents/geminiInfo.js';
 
-const checks = new Map([['codex', codexStatus], ['kimi', kimiStatus]]);
+const checks = new Map([
+  ['codex', { status: codexStatus, invalidate: invalidateCodexStatus }],
+  ['kimi', { status: kimiStatus, invalidate: invalidateKimiStatus }],
+  ['gemini', { status: geminiStatus, invalidate: invalidateGeminiStatus }],
+]);
 export const isAccountAgent = (agent) => checks.has(agent);
 
 const list = db.prepare('SELECT * FROM agent_accounts WHERE agent = ? ORDER BY position, id');
@@ -36,7 +41,7 @@ export function addAccount(agent, rawLabel) {
 export function removeAccount(account) {
   if (account.is_main) throw accountError(400, 'Main is the original account and cannot be removed.');
   db.prepare('DELETE FROM agent_accounts WHERE id = ?').run(account.id);
-  (account.agent === 'codex' ? invalidateCodexStatus : invalidateKimiStatus)(extraAccountHome(account));
+  checks.get(account.agent).invalidate(extraAccountHome(account));
   // The folder may still be in use by a run. Removing a record never deletes credentials or session files.
 }
 
@@ -62,7 +67,7 @@ export function restAccount(account, resetAt, at = Date.now()) {
 }
 
 function checkAccount(account, refresh = false) {
-  return checks.get(account.agent)({ refresh, home: extraAccountHome(account) });
+  return checks.get(account.agent).status({ refresh, home: extraAccountHome(account) });
 }
 
 /** Reuse the main account's original readiness check when there are no extra accounts. */
@@ -96,6 +101,7 @@ export async function selectAccount(agent, { attempted, stopped }) {
 }
 
 function loginCommand(account) {
+  if (account.agent === 'gemini') return geminiLoginCommand(extraAccountHome(account) ?? geminiHome(), SERVER_MODE);
   const codex = account.agent === 'codex';
   const key = codex ? 'CODEX_HOME' : 'KIMI_CODE_HOME';
   const home = extraAccountHome(account) ??

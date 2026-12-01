@@ -1,6 +1,6 @@
 // Claude Code (or any other MCP client) can use this app as its team of sub-agents: an MCP server at /api/mcp with
 // tools to manage projects and to chat with their agents, back and forth. The agents' work is paid by this app (its
-// Claude API key, or its Kimi and ChatGPT subscriptions), not by the agent that calls the tools.
+// Claude API key or the owner's Kimi, ChatGPT and Gemini accounts).
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
 // while its answer streams, so the client does not give up on it: a keep-alive comment every 15 seconds (an SSE line
@@ -49,7 +49,7 @@ const PROGRESS_MS = 10_000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: Claude (paid per use through the app's own Anthropic API key), Kimi Code CLI (the app owner's Kimi subscription) or ChatGPT (OpenAI's Codex CLI on the app owner's ChatGPT subscription; agent "codex"). Hand coding work to them instead of doing it yourself: their work is paid by the app, not by your tokens.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: Claude (paid per use through the app's own Anthropic API key), Kimi Code CLI (the app owner's Kimi subscription), ChatGPT (OpenAI's Codex CLI on the app owner's ChatGPT subscription; agent "codex"), or Gemini (Gemini CLI on the app owner's Google account; agent "gemini"). Hand coding work to them through the app. Their work uses the app's accounts.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
@@ -428,10 +428,12 @@ function buildServer(helpers) {
 
   tool(
     'status',
-    "The app at a glance: whether Claude, Kimi and ChatGPT (codex) are ready and which models they offer, this month's Claude spending and cap, and which projects are working now.",
+    "The app at a glance: readiness and models for Claude, Kimi, ChatGPT (codex) and Gemini, Claude spending and cap this month, and which projects are working now.",
     {},
     async () => {
-      const [kimi, codex, claudeModels] = await Promise.all([subscriptionStatus('kimi').catch(() => null), subscriptionStatus('codex').catch(() => null), listModels().catch(() => null)]);
+      const [kimi, codex, gemini, claudeModels] = await Promise.all([
+        ...['kimi', 'codex', 'gemini'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
+      ]);
       const projects = listProjects();
       return {
         app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
@@ -445,6 +447,7 @@ function buildServer(helpers) {
         }),
         kimi: readiness(kimi),
         codex: readiness(codex),
+        gemini: readiness(gemini),
         stuck_check: {
           minutes_without_work: getSetting('stuck_minutes') || 'off',
           same_step_times_in_a_row: repeatLimit() || 'off',
@@ -463,7 +466,7 @@ function buildServer(helpers) {
 
   tool(
     'list_projects',
-    'All projects: id, name, agent (claude, kimi or codex, which is ChatGPT), whether its agent is working, queued messages, schedule and the last session.',
+    'All projects: id, name, agent (claude, kimi, codex for ChatGPT, or gemini), whether its agent is working, queued messages, schedule and the last session.',
     {},
     async () =>
       listProjects().map((p) => {
@@ -486,7 +489,7 @@ function buildServer(helpers) {
 
   tool(
     'get_project',
-    "One project in detail: its folder, schedule, limits per session, the plan steps from the agent's memory, its queue and recent conversations.",
+    "One project in detail: its agent (claude, kimi, codex for ChatGPT, or gemini), folder, schedule, limits per session, memory plan, queue and recent conversations.",
     { project: projectRef },
     async ({ project }) => {
       const p = resolveProject(project);
@@ -522,8 +525,8 @@ function buildServer(helpers) {
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
       agent: z
-        .enum(['claude', 'kimi', 'codex'])
-        .describe("claude: Anthropic API, paid per use by the app. kimi: Kimi Code CLI, covered by the app owner's Kimi subscription. codex: ChatGPT (OpenAI's Codex CLI), covered by the app owner's ChatGPT subscription"),
+        .enum(['claude', 'kimi', 'codex', 'gemini'])
+        .describe("claude uses the app's Anthropic API key. kimi uses Kimi Code CLI and codex uses ChatGPT. gemini uses Gemini CLI and the app owner's Google account quota."),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
       base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
@@ -537,7 +540,7 @@ function buildServer(helpers) {
       effort: z
         .enum([...new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS])])
         .optional()
-        .describe(`Thinking effort. kimi: ${KIMI_EFFORTS.join(', ')} (default max). codex: ${CODEX_EFFORTS.join(', ')}, as the model offers (default high). Not for claude`),
+        .describe(`Thinking effort for kimi (${KIMI_EFFORTS.join(', ')}, default max) or codex (${CODEX_EFFORTS.join(', ')}, as offered by the model, default high).`),
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
