@@ -93,6 +93,18 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS openrouter_sessions (
+  project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  messages TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS openrouter_spending (
+  month TEXT PRIMARY KEY,
+  cost_usd REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

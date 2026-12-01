@@ -44,21 +44,21 @@ function workingHtml(rows) {
 }
 
 function peopleHtml(rows) {
-  return tableHtml('By person', ['Started by', 'Sessions', 'Total time', 'Claude cost'], rows,
+  return tableHtml('By person', ['Started by', 'Sessions', 'Total time', 'Cost'], rows,
     (row) => [esc(row.started_by_label), row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd)],
-    (row) => `<div class="run-card">${cardTop(`<b>${esc(row.started_by_label)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Claude cost ${cost(row.cost_usd)}`])}</div>`);
+    (row) => `<div class="run-card">${cardTop(`<b>${esc(row.started_by_label)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`])}</div>`);
 }
 
 function agentsHtml(rows) {
-  return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Claude cost'], rows,
+  return tableHtml('By agent', ['Agent / model', 'Sessions', 'Total time', 'Cost'], rows,
     (row) => [`${agentBadge(row.agent)}${account(row)}<div class="muted small">${esc(model(row))}</div>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd)],
-    (row) => `<div class="run-card">${cardTop(`<b>${agentAccount(row)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Claude cost ${cost(row.cost_usd)}`])}</div>`);
+    (row) => `<div class="run-card">${cardTop(`<b>${agentAccount(row)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([esc(model(row)), `Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`])}</div>`);
 }
 
 function projectsHtml(rows) {
-  return tableHtml('By project', ['Project', 'Sessions', 'Total time', 'Claude cost', 'Last used'], rows,
+  return tableHtml('By project', ['Project', 'Sessions', 'Total time', 'Cost', 'Last used'], rows,
     (row) => [`<a href="#/project/${row.project_id}">${esc(row.project)}</a>`, row.sessions, esc(usageDuration(row.total_ms)), cost(row.cost_usd), esc(timeAgo(row.last_used))],
-    (row) => `<a class="run-card clickable" href="#/project/${row.project_id}">${cardTop(`<b>${esc(row.project)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Claude cost ${cost(row.cost_usd)}`, `Last used ${esc(timeAgo(row.last_used))}`])}</a>`);
+    (row) => `<a class="run-card clickable" href="#/project/${row.project_id}">${cardTop(`<b>${esc(row.project)}</b>`, `${row.sessions} session${row.sessions === 1 ? '' : 's'}`)}${cardDetails([`Time ${esc(usageDuration(row.total_ms))}`, `Cost ${cost(row.cost_usd)}`, `Last used ${esc(timeAgo(row.last_used))}`])}</a>`);
 }
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -68,7 +68,7 @@ const chatTitle = (text) => {
 };
 
 function latestHtml(rows) {
-  return tableHtml('Latest sessions', ['Started', 'Project', 'Chat', 'Started by', 'Agent / model', 'Duration', 'Outcome'], rows,
+  return tableHtml('Latest sessions', ['Started', 'Project', 'Chat', 'Started by', 'Agent / model', 'Duration', 'Cost', 'Outcome'], rows,
     (row) => {
       const href = sessionHref(row);
       return [
@@ -78,6 +78,7 @@ function latestHtml(rows) {
         esc(row.started_by_label),
         `${agentAccount(row)}<div class="muted small">${esc(model(row))}</div>`,
         esc(usageDuration(row.duration_ms)),
+        cost(row.cost_usd),
         statusChip(row.status),
       ];
     },
@@ -86,6 +87,7 @@ function latestHtml(rows) {
       const content = `${cardTop(`<b>${esc(row.project)}</b>`, statusChip(row.status))}${cardDetails([
         esc(chatTitle(row.chat)), esc(fmtTime(row.started_at)), `Started by ${esc(row.started_by_label)}`,
         `${agentAccount(row)} · ${esc(model(row))}`, `Duration ${esc(usageDuration(row.duration_ms))}`,
+        row.cost_usd == null ? null : `Cost ${cost(row.cost_usd)}`,
       ])}`;
       return href ? `<a class="run-card clickable" href="${href}">${content}</a>` : `<div class="run-card">${content}</div>`;
     });
@@ -96,7 +98,7 @@ export async function renderUsage(el, period = 'today', { stale = () => false, o
   const data = await api('GET', `/api/usage?period=${encodeURIComponent(period)}`);
   if (stale()) return;
   el.innerHTML = `
-    <div class="page-head"><h1>Usage</h1><p class="muted">Who started each session, which agent and project it used, and how long it took. Claude cost is shown only when the app recorded one.</p></div>
+    <div class="page-head"><h1>Usage</h1><p class="muted">See who started each session, how long it took, and the recorded API cost for Claude and OpenRouter.</p></div>
     ${workingHtml(data.working_now)}
     <div class="usage-period" role="group" aria-label="Usage period">${PERIODS.map(([key, label]) => `<button type="button" class="small ${key === data.period ? 'primary' : ''}" data-period="${key}" aria-pressed="${key === data.period}">${label}</button>`).join('')}</div>
     ${peopleHtml(data.by_person)}

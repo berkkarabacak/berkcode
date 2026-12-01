@@ -11,6 +11,7 @@ import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated,
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { showAccountSettings } from './js/accounts.js';
 import { geminiSettingsHtml, wireGeminiSettings } from './js/geminiSettings.js';
+import { openRouterModelHtml, wireOpenRouterModel, openRouterSettings, wireOpenRouterSettings } from './js/openrouter.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 
@@ -87,13 +88,15 @@ async function refreshState() {
   state.settings = s.settings;
   state.budgetPaused = s.budget_paused;
   state.monthCost = s.month_cost;
+  state.openRouterBudgetPaused = s.openrouter_budget_paused;
+  state.openRouterMonthCost = s.openrouter_month_cost;
   state.canRestart = s.can_restart;
   state.trayAvailable = s.tray_available;
   // The web version (on a server, with a shared password) leaves out what only works on one's own computer.
   state.serverMode = Boolean(s.server_mode);
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
-  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0 };
+  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
   renderBanner();
   // Subscription projects need their CLI set up on the computer that runs the app.
   if ((s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0) && Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
@@ -140,8 +143,14 @@ function renderBanner() {
   if (counts.gemini > 0 && gemini && !(gemini.installed && gemini.loggedIn)) {
     parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings">Settings</a></div>`);
   }
+  if (counts.openrouter > 0 && !state.settings.openrouter_key_masked) {
+    parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings">Settings</a></div>');
+  }
+  if (state.openRouterBudgetPaused) {
+    parts.push(`<div class="banner danger"><span><b>OpenRouter monthly cap reached</b> (${fmtCost(state.openRouterMonthCost)} of ${fmtCost(state.settings.openrouter_monthly_cap_usd)}). OpenRouter sessions can start again next month or when you raise the cap.</span><a class="btn small" href="#/settings">Change cap</a></div>`);
+  }
   if (state.budgetPaused) {
-    parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap. Kimi, ChatGPT and Gemini projects keep running.</span>
+    parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap.</span>
       <a class="btn small" href="#/settings">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
   }
   b.innerHTML = parts.join('');
@@ -1653,6 +1662,12 @@ function agentStatusHtml(agent, info) {
       ? '<span class="field-msg ok">✓ API key is set</span>'
       : '<span class="field-msg bad">No API key yet — add it in Settings before the first run.</span>';
   }
+  if (agent === 'openrouter') {
+    if (info.openrouter?.paused_by_cap) return '<span class="field-msg bad">Monthly cap reached</span>';
+    return info.openrouter?.ready
+      ? '<span class="field-msg ok">✓ API key is saved</span>'
+      : '<span class="field-msg bad">Add an API key in Settings before the first run.</span>';
+  }
   if (agent === 'codex') {
     const c = info.codex;
     if (!c) return '<span class="muted">Checking…</span>';
@@ -1681,6 +1696,7 @@ function agentStatusHtml(agent, info) {
 
 /** Model (and, for Kimi and ChatGPT, thinking effort) fields for the chosen agent. */
 function agentOptionsHtml(agent, info, project = {}) {
+  if (agent === 'openrouter') return openRouterModelHtml(project.model || '');
   if (agent === 'claude') {
     const models = info?.claude?.models ?? state.models?.models ?? [];
     return `<label>Claude model</label><select name="model">${modelOptions(models, project.model || '', true)}</select>`;
@@ -1747,6 +1763,9 @@ async function renderNewProject() {
         <label class="agent-card"><input type="radio" name="agent" value="gemini"/>
           <div><div class="agent-card-title">${agentIcon('gemini', { size: 28, label: false })}<b>Gemini</b></div><span class="muted small">Uses your Google account quota</span>
           <div class="small" data-agent-status="gemini"><span class="muted">Checking Gemini…</span></div></div></label>
+        <label class="agent-card"><input type="radio" name="agent" value="openrouter"/>
+          <div><div class="agent-card-title">${agentIcon('openrouter', { size: 28, label: false })}<b>OpenRouter</b></div><span class="muted small">Pays per use from your OpenRouter credits</span>
+          <div class="small" data-agent-status="openrouter"><span class="muted">Checking…</span></div></div></label>
       </div>
       <div id="agent-options"></div>
 
@@ -1788,14 +1807,17 @@ async function renderNewProject() {
   const showAgentOptions = () => {
     const agent = $('[name=agent]:checked', form)?.value;
     $$('.agent-card', form).forEach((card) => card.classList.toggle('selected', $('input', card).checked));
-    $('#agent-options').innerHTML = agent ? agentOptionsHtml(agent, agentsInfo) : '';
-    wireCodexEffort($('#agent-options'), agentsInfo);
+    const options = $('#agent-options');
+    if (agent === 'openrouter' && $('[data-openrouter-model]', options)) return;
+    options.innerHTML = agent ? agentOptionsHtml(agent, agentsInfo) : '';
+    wireCodexEffort(options, agentsInfo);
+    wireOpenRouterModel(options);
   };
   $$('[name=agent]', form).forEach((r) => r.addEventListener('change', showAgentOptions));
   loadAgents(true).then((info) => {
     if (stale()) return;
     agentsInfo = info;
-    for (const agent of ['claude', 'kimi', 'codex', 'gemini']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
+    for (const agent of ['claude', 'kimi', 'codex', 'gemini', 'openrouter']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
     showAgentOptions();
   });
 
@@ -1831,7 +1853,7 @@ async function renderNewProject() {
     e.preventDefault();
     if (!form.name.value.trim()) return toast('Give the project a name', 'error');
     const agent = $('[name=agent]:checked', form)?.value;
-    if (!agent) return toast('Choose Claude, Kimi, ChatGPT or Gemini.', 'error');
+    if (!agent) return toast('Choose Claude, Kimi, ChatGPT, Gemini or OpenRouter.', 'error');
     if (form.brief.value.trim().length < 15) return toast('Describe what should be built (a few sentences are enough)', 'error');
     if (form.folder && !(await checkFolderField(form.folder, msg))) return toast('Please fix the folder first', 'error');
     const { schedule, timezone } = readSchedule($('#schedule-box'));
@@ -1916,7 +1938,7 @@ async function renderSetupTab(el) {
       <h2>Limits per run</h2>
       <div class="row" style="gap:28px">
         <div><label>Step limit</label><input type="number" name="turn_limit" min="0" value="${esc(p.turn_limit ?? '')}" placeholder="${esc(limitText(s.default_turn_limit))}"/></div>
-        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="0.1" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(s.default_budget_usd))}"/></div>`}
+        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="${p.agent === 'openrouter' ? '0.01' : '0.1'}" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(p.agent === 'openrouter' ? s.openrouter_default_budget_usd : s.default_budget_usd))}"/></div>`}
         <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="0" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(limitText(s.default_max_minutes))}"/></div>
         <div><label>Fresh session every N runs</label><input type="number" name="fresh_every" min="1" value="${esc(p.fresh_every)}"/></div>
       </div>
@@ -1931,6 +1953,7 @@ async function renderSetupTab(el) {
     </div>`;
   const form = $('#setup-form');
   wireCodexEffort(form, agentsInfo);
+  wireOpenRouterModel(form);
   form.addEventListener('input', () => (state.editing = true));
   form.folder?.addEventListener('change', () => checkFolderField(form.folder, $('#folder-msg')));
   $('#browse-folder')?.addEventListener('click', (e) =>
@@ -2015,7 +2038,7 @@ async function renderSchedules() {
       <span>Let the app start by itself when you turn on the computer, so a restart does not stop the schedules?</span>
       <button class="small" id="enable-autostart">Yes, start with Windows</button></div>` : ''}
     ${projects.length ? `<div class="tasks">${projects.map(taskHtml).join('')}</div>` : `<div class="empty panel"><h2>No projects yet</h2><p>Add a project, then choose when its agent should work on it.</p><a class="btn primary" href="#/new">${icon('plus', 14)} Add a project</a></div>`}
-    <p class="muted small" style="margin-top:18px">Claude spending this month: ${fmtCost(state.monthCost)} of the ${fmtCost(state.settings?.monthly_cap_usd)} monthly cap. Kimi uses your subscription.</p>`;
+    <p class="muted small" style="margin-top:18px">Claude has spent ${fmtCost(state.monthCost)} of its ${fmtCost(state.settings?.monthly_cap_usd)} monthly cap. OpenRouter has spent ${fmtCost(state.openRouterMonthCost)} of its ${fmtCost(state.settings?.openrouter_monthly_cap_usd)} monthly cap.</p>`;
   $('#enable-autostart')?.addEventListener('click', async () => {
     if (await attempt(() => api('PUT', '/api/settings', { start_with_windows: true }), 'The app will now start by itself when you log in to Windows.')) {
       await refreshState();
@@ -2038,7 +2061,7 @@ function taskHtml(p) {
   const when = p.enabled
     ? p.next_run
       ? ` · next run ${esc(fmtTime(p.next_run, p.timezone))}`
-      : state.budgetPaused && p.billing === 'api' ? ' · held by the monthly budget cap' : ''
+      : (p.agent === 'openrouter' ? state.openRouterBudgetPaused : p.agent === 'claude' && state.budgetPaused) ? ' · held by the monthly budget cap' : ''
     : '';
   const lastRun = p.last_run;
   const last = lastRun
@@ -2685,6 +2708,11 @@ async function renderSettings() {
         <label>Monthly budget cap for Claude (USD) <span class="hint">Claude schedules pause until next month when they reach this cap</span></label>
         <input type="number" name="monthly_cap_usd" min="1" step="1" value="${esc(s.monthly_cap_usd)}"/>
         <p class="muted small">Spent this month: ${fmtCost(state.monthCost)}</p>
+        <label for="openrouter-run-budget">OpenRouter budget per run (USD)</label>
+        <input id="openrouter-run-budget" type="number" name="openrouter_default_budget_usd" min="0" step="0.01" value="${esc(s.openrouter_default_budget_usd)}"/>
+        <label for="openrouter-monthly-cap">OpenRouter monthly cap (USD)</label>
+        <input id="openrouter-monthly-cap" type="number" name="openrouter_monthly_cap_usd" min="1" step="0.01" value="${esc(s.openrouter_monthly_cap_usd)}"/>
+        <p class="muted small">OpenRouter spent ${fmtCost(state.openRouterMonthCost)} this month. Sessions pause when spending reaches the cap.</p>
       </div>
       <div class="panel">
         <h2 style="margin-top:0">App</h2>
@@ -2700,6 +2728,7 @@ async function renderSettings() {
       </div>
       <div class="row"><button class="primary" type="submit">Save settings</button></div>
     </form>
+    ${openRouterSettings(s)}
     <form class="panel" id="github-settings" style="margin-top:24px">
       <h2 style="margin-top:0">GitHub</h2>
       <p class="muted small">Create a <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">fine-grained token</a> for the repositories you choose. Set <b>Contents</b> and <b>Pull requests</b> to <b>Read and write</b>. A classic token with the <b>repo</b> scope also works.</p>
@@ -2970,6 +2999,7 @@ async function renderSettings() {
   showAccountSettings($('#kimi-accounts'), 'kimi', () => { agentsCache = null; showKimi(false); });
   showAccountSettings($('#codex-accounts'), 'codex', () => { agentsCache = null; showCodex(false); });
   wireGeminiSettings($('#gemini-settings'), { loadAgents, serverMode: state.serverMode, onStatus: renderBanner });
+  wireOpenRouterSettings($('#openrouter-settings'), { onChange: () => { agentsCache = null; return refreshState(); } });
   if (state.serverMode) wireAccessTokens();
   else wireCopyButtons($('#claude-code'));
   wireBackup();
@@ -3057,6 +3087,8 @@ async function renderSettings() {
       stuck_minutes: formNumber(form.stuck_minutes.value, 30),
       loop_repeats: formNumber(form.loop_repeats.value, 25),
       monthly_cap_usd: Number(form.monthly_cap_usd.value) || 100,
+      openrouter_default_budget_usd: formNumber(form.openrouter_default_budget_usd.value, 5),
+      openrouter_monthly_cap_usd: Number(form.openrouter_monthly_cap_usd.value) || 20,
       switch_accounts_on_limit: form.switch_accounts_on_limit.checked,
       catch_up_missed: form.catch_up_missed.checked,
       start_with_windows: form.start_with_windows.checked,

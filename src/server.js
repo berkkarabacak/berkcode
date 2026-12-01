@@ -17,13 +17,14 @@ import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js'
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
+import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
 import { geminiHome, geminiLoginCommand, GEMINI_INSTALL } from './agents/geminiInfo.js';
+import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import {
@@ -267,6 +268,8 @@ app.get('/api/state', wrap(() => {
     settings: uiSettings(),
     budget_paused: budgetPaused(),
     month_cost: monthCost(),
+    openrouter_budget_paused: budgetPaused('openrouter'),
+    openrouter_month_cost: openRouterMonthCost(),
     version: appVersion(),
     can_restart: process.env.RUNNER_LAUNCHER === '1' || SERVER_MODE,
     tray_available: trayAvailable(),
@@ -277,6 +280,7 @@ app.get('/api/state', wrap(() => {
     kimi_projects: projects.filter((p) => p.agent === 'kimi').length,
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
     gemini_projects: projects.filter((p) => p.agent === 'gemini').length,
+    openrouter_projects: projects.filter((p) => p.agent === 'openrouter').length,
   };
 }));
 
@@ -294,6 +298,30 @@ app.delete('/api/settings/github', wrap(() => {
   setSetting('github_token', '');
   forgetGitHubAccount();
   return { masked: '' };
+}));
+
+app.get('/api/settings/openrouter', wrap(() => checkOpenRouterKey()));
+app.put('/api/settings/openrouter', wrap(async (req) => {
+  const key = String(req.body?.key ?? '').trim();
+  if (!/^sk-or-[A-Za-z0-9_-]{10,}$/.test(key) || key.length > 1024) throw httpError(400, 'Enter an OpenRouter API key.');
+  const status = await checkOpenRouterKey(key);
+  if (status.ok) {
+    setSetting('openrouter_key', key);
+    emit('projects-changed', {});
+  }
+  return { ...status, masked: getSetting('openrouter_key') ? '••••••••' : '' };
+}));
+app.delete('/api/settings/openrouter', wrap(() => {
+  setSetting('openrouter_key', '');
+  emit('projects-changed', {});
+  return { masked: '' };
+}));
+app.get('/api/agents/openrouter/models', wrap(async (req) => {
+  try {
+    return await listOpenRouterModels({ refresh: req.query.refresh === '1' });
+  } catch (error) {
+    throw httpError(502, error.message);
+  }
 }));
 
 app.put('/api/settings', wrap(async (req) => {
@@ -319,7 +347,7 @@ app.put('/api/settings', wrap(async (req) => {
       setSetting(key, wanted);
       continue;
     }
-    if (key in DEFAULTS && !['github_token', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash'].includes(key)) setSetting(key, value);
+    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.
@@ -375,6 +403,7 @@ app.get('/api/agents', wrap(async (req) => {
     kimi,
     codex,
     gemini: { ...gemini, login_command: geminiLoginCommand(geminiHome(), SERVER_MODE), install_command: GEMINI_INSTALL },
+    openrouter: { ready: Boolean(getSetting('openrouter_key')), paused_by_cap: budgetPaused('openrouter') },
   };
 }));
 
@@ -497,6 +526,16 @@ function checkAgentOptions(agent, body) {
   if (isSubscription(agent) && body.budget_usd) delete body.budget_usd;
 }
 
+async function checkOpenRouterModel(body, currentModel = null) {
+  const model = String(body.model ?? '').trim();
+  body.model = model || null;
+  if (!model || model === currentModel) return;
+  const catalog = await listOpenRouterModels().catch((error) => { throw httpError(502, error.message); });
+  if (!catalog.models.some((item) => item.id === model)) {
+    throw httpError(400, 'Choose an OpenRouter model that supports tool calls.');
+  }
+}
+
 function checkNameLength(name) {
   if (String(name).trim().length > MAX_NAME_LENGTH) throw httpError(400, `A project name can be at most ${MAX_NAME_LENGTH} letters long.`);
 }
@@ -515,8 +554,9 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
-  if (!AGENTS[body.agent]) throw httpError(400, 'Choose Claude, Kimi, ChatGPT or Gemini for this project.');
+  if (!AGENTS[body.agent]) throw httpError(400, 'Choose Claude, Kimi, ChatGPT, Gemini or OpenRouter for this project.');
   checkAgentOptions(body.agent, body);
+  if (body.agent === 'openrouter') await checkOpenRouterModel(body);
   checkSchedule(body);
   // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
   const ownFolder = SERVER_MODE || (appFolder && !String(body.folder ?? '').trim());
@@ -562,6 +602,7 @@ async function updateProjectFromBody(current, input) {
   }
   delete body.agent;
   checkAgentOptions(current.agent, body);
+  if (current.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, current.model);
   checkSchedule({ timezone: current.timezone, ...body });
   if (SERVER_MODE) delete body.folder;
   if (current.github_repo) body.restore_mode = 'zip';
@@ -634,6 +675,7 @@ app.delete('/api/projects/:id', wrap((req) => deleteProjectFromApp(requireProjec
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
   if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
+  if (p.agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
   if (p.agent === 'kimi') {
     const kimi = await subscriptionStatus('kimi');
     if (!kimi.installed || !kimi.loggedIn) {

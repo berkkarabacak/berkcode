@@ -18,7 +18,8 @@ import { workingNow } from './usage.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
 import { getSetting } from './settings.js';
-import { listProjects, getProject, monthCost, budgetPaused, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
+import { AGENTS, listProjects, getProject, monthCost, openRouterMonthCost, budgetPaused, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
+import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue, queueDelivery, MAX_MESSAGE_LENGTH,
 } from './runner.js';
@@ -49,7 +50,7 @@ const PROGRESS_MS = 10_000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: Claude (paid per use through the app's own Anthropic API key), Kimi Code CLI (the app owner's Kimi subscription), ChatGPT (OpenAI's Codex CLI on the app owner's ChatGPT subscription; agent "codex"), or Gemini (Gemini CLI on the app owner's Google account; agent "gemini"). Hand coding work to them through the app. Their work uses the app's accounts.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose Claude (Anthropic API key), Kimi (Kimi Code CLI), ChatGPT (Codex CLI, agent "codex"), Gemini (Google account, agent "gemini"), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see which OpenRouter models support tools and pass the model ID to create_project.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
@@ -61,7 +62,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - For a GitHub project, a finished session's github field gives the pull request or explains why publishing failed. Use publish to retry or save edits made outside a session.
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
-- Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
+- Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -99,7 +100,7 @@ const scheduleField = z
 const stepsField = z.number().int().min(0).max(500);
 const minutesField = z.number().int().min(0).max(24 * 60);
 const NO_LIMIT = 'no limit';
-/** A project's limits per session as the tools show them; the budget only for Claude (Kimi is a subscription). */
+/** A project's limits per session, including a budget for billed agents. */
 const limitsOf = (agent, limits) =>
   drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: isSubscription(agent) ? undefined : limits.budgetUsd ?? NO_LIMIT });
 const LIMIT_NEXT =
@@ -428,11 +429,12 @@ function buildServer(helpers) {
 
   tool(
     'status',
-    "The app at a glance: readiness and models for Claude, Kimi, ChatGPT (codex) and Gemini, Claude spending and cap this month, and which projects are working now.",
+    "Agent readiness, models, monthly spending and caps for Claude and OpenRouter, and which projects are working now.",
     {},
     async () => {
-      const [kimi, codex, gemini, claudeModels] = await Promise.all([
+      const [kimi, codex, gemini, claudeModels, openrouter, openRouterModels] = await Promise.all([
         ...['kimi', 'codex', 'gemini'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
+        checkOpenRouterKey(), getSetting('openrouter_key') ? listOpenRouterModels().catch(() => null) : null,
       ]);
       const projects = listProjects();
       return {
@@ -448,6 +450,16 @@ function buildServer(helpers) {
         kimi: readiness(kimi),
         codex: readiness(codex),
         gemini: readiness(gemini),
+        openrouter: drop({
+          ready: openrouter.ok && !budgetPaused('openrouter'),
+          problem: openrouter.ok ? undefined : openrouter.message,
+          default_model: openRouterModels?.default_model,
+          models: openRouterModels?.models.map((m) => m.id),
+          spent_this_month_usd: openRouterMonthCost(),
+          monthly_cap_usd: getSetting('openrouter_monthly_cap_usd'),
+          paused_by_cap: budgetPaused('openrouter') || undefined,
+          key_limit_remaining_usd: openrouter.remaining,
+        }),
         stuck_check: {
           minutes_without_work: getSetting('stuck_minutes') || 'off',
           same_step_times_in_a_row: repeatLimit() || 'off',
@@ -466,7 +478,7 @@ function buildServer(helpers) {
 
   tool(
     'list_projects',
-    'All projects: id, name, agent (claude, kimi, codex for ChatGPT, or gemini), whether its agent is working, queued messages, schedule and the last session.',
+    'All projects with their agent, model, schedule, queued messages and last session.',
     {},
     async () =>
       listProjects().map((p) => {
@@ -475,6 +487,7 @@ function buildServer(helpers) {
           id: p.id,
           name: p.name,
           agent: p.agent,
+          model: p.agent === 'openrouter' ? p.model || s.last_run?.model : undefined,
           github_repo: p.github_repo ?? undefined,
           github_base: p.github_base ?? undefined,
           working: Boolean(s.active_run_id),
@@ -489,7 +502,7 @@ function buildServer(helpers) {
 
   tool(
     'get_project',
-    "One project in detail: its agent (claude, kimi, codex for ChatGPT, or gemini), folder, schedule, limits per session, memory plan, queue and recent conversations.",
+    "One project in detail with its agent, model, folder, schedule, limits per session, memory plan, queue and recent conversations.",
     { project: projectRef },
     async ({ project }) => {
       const p = resolveProject(project);
@@ -499,7 +512,7 @@ function buildServer(helpers) {
         id: p.id,
         name: p.name,
         agent: p.agent,
-        model: p.model || undefined,
+        model: p.model || (p.agent === 'openrouter' ? s.last_run?.model : undefined),
         effort: p.effort || undefined,
         github_repo: p.github_repo ?? undefined,
         github_base: p.github_base ?? undefined,
@@ -525,8 +538,8 @@ function buildServer(helpers) {
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
       agent: z
-        .enum(['claude', 'kimi', 'codex', 'gemini'])
-        .describe("claude uses the app's Anthropic API key. kimi uses Kimi Code CLI and codex uses ChatGPT. gemini uses Gemini CLI and the app owner's Google account quota."),
+        .enum(Object.keys(AGENTS))
+        .describe("claude uses Anthropic. kimi, codex and gemini use the owner's Kimi, ChatGPT and Google accounts. openrouter uses the owner's OpenRouter credits."),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
       base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
@@ -545,7 +558,7 @@ function buildServer(helpers) {
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
     async ({ name, agent, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
-      if (model) {
+      if (model && agent !== 'openrouter') {
         const known = await knownModels(agent);
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
@@ -565,6 +578,7 @@ function buildServer(helpers) {
         id: created.id,
         name: created.name,
         agent: created.agent,
+        model: created.agent === 'openrouter' ? created.model : undefined,
         folder: created.folder,
         github_repo: created.github_repo ?? undefined,
         github_base: created.github_base ?? undefined,
@@ -594,7 +608,7 @@ function buildServer(helpers) {
 
   tool(
     'set_limits',
-    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. 0 means no limit; \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The budget per Claude session is not changed here: that stays the owner's choice in the app.",
+    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. 0 means no limit; \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The owner changes Claude and OpenRouter budgets in the app.",
     {
       project: projectRef,
       steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, 0 for no limit, or "default"'),
