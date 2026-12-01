@@ -158,7 +158,7 @@ let firstConversation;
 test('Claude Code sees the tools and the instructions, and the state of the app', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'queue', 'run_now',
+    'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
     'send_message', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);

@@ -107,7 +107,7 @@ function requireConversation(projectId, conversationId) {
 }
 
 /** Writes only the given metadata fields; the dragged position and the other fields stay as they were. */
-function saveConversationFields(projectId, conversationId, fields) {
+export function saveConversationFields(projectId, conversationId, fields) {
   const keys = Object.keys(fields);
   if (!keys.length) return;
   db.prepare(

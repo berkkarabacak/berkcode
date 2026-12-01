@@ -82,9 +82,9 @@ export function listFiles(folder) {
   return { files, total };
 }
 
-async function git(folder, args) {
+async function git(folder, args, { raw = false } = {}) {
   const { stdout } = await execFileAsync('git', ['-C', folder, ...args], { windowsHide: true, maxBuffer: 50 * 1024 * 1024 });
-  return stdout.trim();
+  return raw ? stdout : stdout.trim();
 }
 
 export async function isGitRepo(folder) {
@@ -104,8 +104,45 @@ async function createGitRestorePoint(folder, label) {
   return { type: 'git', commit: await git(folder, ['rev-parse', 'HEAD']) };
 }
 
-async function createZipRestorePoint(projectId, runId, folder, sizeLimitMb) {
-  const { files, total } = listFiles(folder);
+function gitFilePath(folder, rel) {
+  const parts = rel.split('/');
+  if (parts.some((part) => !part || ['.', '..', '.git'].includes(part.toLowerCase()))) return null;
+  const target = path.resolve(folder, ...parts);
+  if (!target.startsWith(path.resolve(folder) + path.sep)) return null;
+  for (let dir = path.dirname(target); dir !== path.resolve(folder); dir = path.dirname(dir)) {
+    try {
+      if (!fs.lstatSync(dir).isDirectory()) return null;
+    } catch (err) {
+      if (err.code !== 'ENOENT') return null;
+    }
+  }
+  return target;
+}
+
+/** GitHub restore points include tracked files even inside folders that ordinary ZIP backups skip. */
+async function gitFiles(folder) {
+  const paths = await git(folder, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { raw: true });
+  const files = [];
+  let total = 0;
+  for (const rel of new Set(paths.split('\0').filter(Boolean))) {
+    const full = gitFilePath(folder, rel);
+    if (!full) continue;
+    try {
+      const { mode, size, mtime } = fs.lstatSync(full);
+      const type = mode & 0o170000;
+      if (type !== 0o100000 && type !== 0o120000) continue;
+      files.push({ rel, full, mode, size, mtime });
+      total += size;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+  }
+  return { files, total };
+}
+
+async function createZipRestorePoint(project, runId, sizeLimitMb) {
+  const { id: projectId, folder, github_repo } = project;
+  const { files, total } = github_repo ? await gitFiles(folder) : listFiles(folder);
   if (total > sizeLimitMb * 1024 * 1024) {
     return {
       type: 'none',
@@ -122,6 +159,10 @@ async function createZipRestorePoint(projectId, runId, folder, sizeLimitMb) {
   const skipped = [];
   for (const f of files) {
     try {
+      if ((f.mode & 0o170000) === 0o120000) {
+        zip.addBuffer(fs.readlinkSync(f.full, { encoding: 'buffer' }), f.rel, { mtime: f.mtime, mode: f.mode });
+        continue;
+      }
       fs.closeSync(fs.openSync(f.full, 'r'));
     } catch {
       skipped.push(f.rel);
@@ -142,6 +183,7 @@ async function createZipRestorePoint(projectId, runId, folder, sizeLimitMb) {
   for (const old of zips.slice(0, Math.max(0, zips.length - KEEP_BACKUPS))) fs.rmSync(path.join(projectDir, old), { force: true });
 
   const ref = { type: 'zip', name: `project-${projectId}/${name}`, files: files.length - skipped.length };
+  if (github_repo) ref.github = true;
   if (skipped.length) ref.warning = `${skipped.length} file(s) were in use and are not in the restore point: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}`;
   return ref;
 }
@@ -149,10 +191,10 @@ async function createZipRestorePoint(projectId, runId, folder, sizeLimitMb) {
 /** Takes a restore point of the project folder. Never throws: a failure is returned as a warning. */
 export async function createRestorePoint(project, runId, sizeLimitMb) {
   try {
-    if (project.restore_mode === 'git' && (await isGitRepo(project.folder))) {
+    if (!project.github_repo && project.restore_mode === 'git' && (await isGitRepo(project.folder))) {
       return await createGitRestorePoint(project.folder, `before run #${runId}`);
     }
-    return await createZipRestorePoint(project.id, runId, project.folder, sizeLimitMb);
+    return await createZipRestorePoint(project, runId, sizeLimitMb);
   } catch (err) {
     return { type: 'none', warning: `The restore point could not be created (${err.message}). The run continues without one.` };
   }
@@ -199,7 +241,7 @@ function removeEmptyDirs(dir, isRoot = true) {
 
 async function extractZip(zipPath, dest) {
   const zipfile = await yauzl.openPromise(zipPath);
-  const names = [];
+  const entries = new Map();
   try {
     for await (const entry of zipfile.eachEntry()) {
       if (/\/$/.test(entry.fileName)) continue;
@@ -215,12 +257,48 @@ async function extractZip(zipPath, dest) {
           /* ignore */
         }
       }
-      names.push(entry.fileName);
+      entries.set(entry.fileName, entry.externalFileAttributes >>> 16);
     }
   } finally {
     zipfile.close();
   }
-  return names;
+  return entries;
+}
+
+async function restoreGitHubFiles(folder, staging, entries, problems) {
+  const current = await gitFiles(folder);
+  for (const { rel, full } of current.files) {
+    if (entries.has(rel)) continue;
+    try {
+      fs.rmSync(full, { force: true });
+    } catch {
+      problems.push(rel);
+    }
+  }
+  for (const [rel, mode] of entries) {
+    const target = gitFilePath(folder, rel);
+    const source = path.join(staging, ...rel.split('/'));
+    try {
+      if (!target) throw new Error('The path is blocked.');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const old = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (old?.isDirectory()) fs.rmdirSync(target);
+      else if (old?.isSymbolicLink() || (mode & 0o170000) === 0o120000) fs.rmSync(target, { force: true });
+      if ((mode & 0o170000) === 0o120000) {
+        fs.symlinkSync(fs.readFileSync(source, 'utf8'), target);
+      } else {
+        fs.copyFileSync(source, target);
+        if (process.platform !== 'win32') {
+          const currentMode = fs.statSync(target).mode & 0o777;
+          fs.chmodSync(target, (currentMode & ~0o111) | (mode & 0o111));
+        }
+        const stat = fs.statSync(source);
+        fs.utimesSync(target, stat.atime, stat.mtime);
+      }
+    } catch {
+      problems.push(rel);
+    }
+  }
 }
 
 /**
@@ -237,11 +315,14 @@ export async function restoreFolder(folder, ref) {
   const zipPath = zipPathFor(ref);
   if (!zipPath || !fs.existsSync(zipPath)) throw new Error('This run has no restore point any more (only the last 5 are kept).');
 
-  const staging = path.join(TMP_DIR, `restore-${Date.now()}`);
-  fs.mkdirSync(staging, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(TMP_DIR, 'restore-'));
   const problems = [];
   try {
-    const names = new Set(await extractZip(zipPath, staging));
+    const names = await extractZip(zipPath, staging);
+    if (ref.github) {
+      await restoreGitHubFiles(folder, staging, names, problems);
+      return { problems };
+    }
     walk(folder, (rel, full) => {
       if (names.has(rel)) return;
       try {

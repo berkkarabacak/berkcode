@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR } from './paths.js';
 import { db } from './db.js';
 
 export const DEFAULTS = {
   api_key: '',
+  github_token: '',
   api_key_source: '',
   key_file_hash: '',
   default_model: 'claude-sonnet-5-5',
@@ -46,7 +50,11 @@ const NUMERIC = {
   backup_size_limit_mb: [10, 100000],
 };
 const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted']);
-const PRIVATE = new Set(['api_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
+const PRIVATE = new Set(['api_key', 'github_token', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
+
+// Kept apart from SQLite so it stays out of the app's daily database backups too.
+const githubTokenFile = path.join(DATA_DIR, 'github-token.key');
+let githubToken = fs.existsSync(githubTokenFile) ? fs.readFileSync(githubTokenFile, 'utf8') : '';
 
 const getStmt = db.prepare('SELECT value FROM settings WHERE key = ?');
 const setStmt = db.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
@@ -63,6 +71,7 @@ function normalize(key, value) {
 }
 
 export function getSetting(key) {
+  if (key === 'github_token') return githubToken;
   const row = getStmt.get(key);
   if (!row) return DEFAULTS[key];
   return normalize(key, row.value);
@@ -70,6 +79,22 @@ export function getSetting(key) {
 
 export function setSetting(key, value) {
   if (!(key in DEFAULTS)) throw new Error(`Unknown setting: ${key}`);
+  if (key === 'github_token') {
+    const token = normalize(key, value);
+    if (token) {
+      const partial = githubTokenFile + '.partial';
+      try {
+        fs.writeFileSync(partial, token, { mode: 0o600 });
+        fs.renameSync(partial, githubTokenFile);
+      } finally {
+        fs.rmSync(partial, { force: true });
+      }
+    } else {
+      fs.rmSync(githubTokenFile, { force: true });
+    }
+    githubToken = token;
+    return;
+  }
   setStmt.run(key, String(normalize(key, value)));
 }
 
@@ -89,5 +114,7 @@ export function publicSettings() {
   const all = getAllSettings();
   const out = {};
   for (const [key, value] of Object.entries(all)) if (!PRIVATE.has(key)) out[key] = value;
-  return { ...out, has_api_key: Boolean(all.api_key), api_key_masked: maskKey(all.api_key) };
+  return { ...out, has_api_key: Boolean(all.api_key), api_key_masked: maskKey(all.api_key),
+    github_token_masked: all.github_token ? '••••••••' : '',
+  };
 }

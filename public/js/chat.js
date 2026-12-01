@@ -7,7 +7,7 @@ import {
 /** Log entries that are the agent's working steps; they are folded into a "steps" box. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
 /** App notes worth showing in the conversation; the other system lines are bookkeeping. */
-const SHOWN_SYSTEM = /^Starting a fresh|plan is done|schedule was paused/i;
+const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|plan is done|schedule was paused/i;
 
 let view = null;
 
@@ -308,6 +308,13 @@ function renderTurnEnd(turn) {
   ].filter(Boolean);
   const changed = r.changed_count ?? 0;
   const canRestore = r.restore_available && !view.project.active_run_id;
+  const github = r.github;
+  const repo = view.project.github_repo ? `https://github.com/${view.project.github_repo}` : null;
+  const githubLinks = repo && github?.commit ? [
+    github.pull_request ? `<a href="${esc(github.pull_request.url)}" target="_blank" rel="noopener">pull request #${github.pull_request.number}</a>` : '',
+    `<a href="${esc(repo)}/tree/${encodeURIComponent(github.branch)}" target="_blank" rel="noopener">${esc(github.branch)}</a>`,
+    `<a href="${esc(repo)}/commit/${esc(github.commit)}" target="_blank" rel="noopener">${esc(github.commit.slice(0, 10))}</a>`,
+  ].filter(Boolean) : [];
   turn.end.innerHTML = `
     <div class="end-row ${esc(r.status)}">
       <span class="end-head">${head}</span>
@@ -316,6 +323,7 @@ function renderTurnEnd(turn) {
       ${changed ? `<button type="button" class="linklike" data-files>${icon('file', 13)} ${changed} file${changed === 1 ? '' : 's'} changed</button>` : ''}
       ${canRestore && (changed || r.status !== 'success') ? `<button type="button" class="linklike" data-restore>${icon('undo', 13)} Undo: restore the folder to before this</button>` : ''}
     </div>
+    ${github?.error ? `<div class="end-error">Not saved to GitHub: ${esc(github.error)}</div>` : githubLinks.length ? `<div class="end-note">Saved to GitHub: ${githubLinks.join(' · ')}</div>` : ''}
     ${r.status !== 'success' && r.status !== 'stopped' && r.error && r.status !== 'limit_reached' ? `<div class="end-error">${esc(r.error)}</div>` : ''}
     ${r.agent_note ? `<div class="end-note">The agent did not write a progress note, so the app added one to the project's memory.</div>` : ''}
     <div class="end-files" hidden>${filesHtml(r.changed_files)}</div>`;
@@ -336,6 +344,8 @@ async function restoreBefore(run) {
   const r = await attempt(() => api('POST', `/api/runs/${run.id}/restore`));
   if (!r) return;
   if (r.problems?.length) toast(`Folder restored, but ${r.problems.length} file(s) are open in another program and could not be replaced: ${r.problems.slice(0, 3).join(', ')}`, 'error');
+  else if (r.github?.error) toast(`Folder restored. Not saved to GitHub: ${r.github.error}`, 'error');
+  else if (r.github?.pushed) toast('Folder restored and saved to GitHub.');
   else toast('The folder was restored.');
 }
 
