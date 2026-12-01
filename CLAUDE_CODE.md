@@ -185,6 +185,23 @@ And one that is not done yet:
   "session": { "id": 31, "status": "running" }, "ticket": "t_3f9c0a1b2d", "next": "Call wait_for_reply with ticket \"t_3f9c0a1b2d\"." }
 ```
 
+### GitHub projects
+
+Save a GitHub token in the app's Settings, then call `create_project` with
+`repo` set to `owner/name` or the GitHub URL. Set `base` if you want to use a
+branch other than the repository's default.
+
+Each chat gets its own branch and pull request. Follow-ups in that chat add
+commits to its pull request. A new chat starts a branch from the latest base,
+as does the next message after a pull request is merged or closed. The finished
+session's `github` field reports the branch, push, and pull request or any
+publishing error.
+
+Run `gh pr diff <number> --repo owner/name` to review the changes or
+`gh pr checkout <number>` from a local clone to try them. Send review fixes in
+the same chat. Use `publish` to retry a save or publish edits made in the
+project folder. The owner merges the pull request.
+
 ## 5. Working well with the agents
 
 ### New work

@@ -58,6 +58,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
 - Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived, and the agent keeps working. Check with wait_for_reply (with the ticket or the project) or get_conversation first.
 - Check the work: files (list and read the project's files), get_conversation (everything the agent said; a reply holds only its final message), and memory (the plan and the progress notes).
+- For a GitHub project, a finished session's github field gives the pull request or explains why publishing failed. Use publish to retry or save edits made outside a session.
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents only work inside their project folder, with step and time limits per session (set_limits changes them) and, for Claude, a budget per session. The app also stops a session that seems stuck: no sign of work for a long time, or the same step with the same result again and again. status shows both checks, and this month's Claude spending against its monthly cap.
@@ -189,6 +190,7 @@ function sessionFacts(run, helpers) {
     steps: row.turns,
     cost_usd: isSubscription(row.agent) ? undefined : row.cost_usd,
     files_changed: filesChanged(row.changed_files),
+    github: row.github ?? undefined,
     error: row.status === 'success' ? undefined : row.error,
     next: nextAfter(row),
   });
@@ -261,6 +263,9 @@ function checkTicket(t, helpers) {
     if (run) {
       const { turn, answered, more } = turnAfter(runLogs.all(run.id), at.seq);
       const { reply, earlier, toolCalls, notes } = describeTurn(turn);
+      if (p.github_repo && run.status === 'running' && answered) {
+        return waiting({ status: 'working', latest_message: reply, note: 'The agent replied. The session and GitHub save are still finishing.' });
+      }
       if (answered || run.status !== 'running') {
         const data = drop({
           ...base,
@@ -467,6 +472,8 @@ function buildServer(helpers) {
           id: p.id,
           name: p.name,
           agent: p.agent,
+          github_repo: p.github_repo ?? undefined,
+          github_base: p.github_base ?? undefined,
           working: Boolean(s.active_run_id),
           queued_messages: s.queued.length || undefined,
           schedule: scheduleText(s),
@@ -491,6 +498,8 @@ function buildServer(helpers) {
         agent: p.agent,
         model: p.model || undefined,
         effort: p.effort || undefined,
+        github_repo: p.github_repo ?? undefined,
+        github_base: p.github_base ?? undefined,
         folder: p.folder,
         working: Boolean(s.active_run_id),
         active_session: s.active_run_id ?? undefined,
@@ -516,6 +525,8 @@ function buildServer(helpers) {
         .enum(['claude', 'kimi', 'codex'])
         .describe("claude: Anthropic API, paid per use by the app. kimi: Kimi Code CLI, covered by the app owner's Kimi subscription. codex: ChatGPT (OpenAI's Codex CLI), covered by the app owner's ChatGPT subscription"),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
+      repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
+      base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
       folder: z
         .string()
         .optional()
@@ -530,13 +541,13 @@ function buildServer(helpers) {
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
-    async ({ name, agent, brief, folder, schedule, schedule_on, model, effort, steps, minutes }) => {
+    async ({ name, agent, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
       if (model) {
         const known = await knownModels(agent);
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
       let created = await helpers.createProjectFromBody(
-        { name, agent, brief, folder, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on) },
+        { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on) },
         { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
       if (steps !== undefined || minutes !== undefined) {
@@ -545,13 +556,15 @@ function buildServer(helpers) {
       console.log(`Claude Code created the project "${created.name}" (${created.agent}).`);
       // A folder the app chose is always new or empty; a folder given here may hold files already (say, a deleted
       // project's): say so, rather than let the agent start in them unnoticed.
-      const found = created.folder_by_app ? 0 : itemsIn(created.folder);
+      const found = created.folder_by_app || created.github_repo ? 0 : itemsIn(created.folder);
       return drop({
         created: true,
         id: created.id,
         name: created.name,
         agent: created.agent,
         folder: created.folder,
+        github_repo: created.github_repo ?? undefined,
+        github_base: created.github_base ?? undefined,
         note: found ? `This folder already held ${found} item${found === 1 ? '' : 's'}: the agent works with what is there.` : undefined,
         schedule: scheduleText(created),
         limits_per_session: limitsOf(created.agent, created.limits),
@@ -796,6 +809,16 @@ function buildServer(helpers) {
   );
 
   tool(
+    'publish',
+    "Saves and pushes the GitHub project's changes and opens a pull request if needed. Use it after an undo, a publishing failure, or manual edits. By default it uses the checked-out chat.",
+    {
+      project: projectRef,
+      conversation_id: z.number().int().positive().optional().describe('Use this chat when the project folder is clean'),
+    },
+    async ({ project, conversation_id }) => helpers.publishProject(resolveProject(project), conversation_id)
+  );
+
+  tool(
     'undo',
     "Puts a project's folder back exactly as it was before a session (its id is in send_message's answer, get_conversation and get_project). Everything changed in the folder since then is lost; the memory stays as it is. Needs confirm: true.",
     { project: projectRef, session_id: z.number().int(), confirm: z.literal(true) },
@@ -805,7 +828,7 @@ function buildServer(helpers) {
       if (!run || run.project_id !== p.id) throw new Error(`Session ${session_id} does not belong to the project "${p.name}".`);
       const r = await helpers.restoreRunFolder(session_id);
       console.log(`Claude Code put the folder of the project "${p.name}" back to before session #${session_id}.`);
-      return drop({ project: p.name, restored_to_before_session: session_id, files_that_could_not_be_replaced: r.problems });
+      return drop({ project: p.name, restored_to_before_session: session_id, files_that_could_not_be_replaced: r.problems, github: r.github });
     },
     { destructiveHint: true }
   );

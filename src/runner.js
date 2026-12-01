@@ -8,6 +8,8 @@ import { emit } from './events.js';
 import { samePath } from './paths.js';
 import { getSetting, setSetting } from './settings.js';
 import { redact } from './redact.js';
+import { prepareGitHubRun, saveToGitHub } from './github.js';
+import { finalMessage } from './replies.js';
 import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, currentMonthKey, AGENTS, isSubscription } from './projects.js';
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
 import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
@@ -29,6 +31,26 @@ export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */
 const active = new Map();
+const folderOperations = new Set();
+
+export function projectFolderBusy(projectId) {
+  return active.has(Number(projectId)) || folderOperations.has(Number(projectId));
+}
+
+/** Keeps publishing and undo from changing the checkout while a run is starting or working. */
+export async function withIdleProject(projectId, operation) {
+  projectId = Number(projectId);
+  if (projectFolderBusy(projectId)) {
+    throw Object.assign(new Error('The project folder is busy. Wait until the current operation finishes.'), { status: 409 });
+  }
+  folderOperations.add(projectId);
+  try {
+    return await operation();
+  } finally {
+    folderOperations.delete(projectId);
+    sendNextQueued(projectId);
+  }
+}
 
 class RunError extends Error {}
 
@@ -112,7 +134,7 @@ function holdQueued(projectId, reason, id = null) {
 /** Starts a run with the first waiting message if the agent is free. Returns the run, or null. */
 export function sendNextQueued(projectId) {
   projectId = Number(projectId);
-  if (active.has(projectId)) return null;
+  if (projectFolderBusy(projectId)) return null;
   const next = firstWaiting.get(projectId);
   if (!next) return null;
   let r;
@@ -142,7 +164,7 @@ export function sendNextQueued(projectId) {
  */
 export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION } = {}) {
   projectId = Number(projectId);
-  if (active.has(projectId) || firstWaiting.get(projectId)) {
+  if (projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
     const item = queueMessage(projectId, text, { newConversation, attribution });
     sendNextQueued(projectId);
     return { queued: true, item };
@@ -279,10 +301,10 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
  * after this run) when it starts fresh or the current one was deleted. A fresh start whose previous attempt never got
  * a session (for example because Kimi was logged out) stays in that conversation, so retries do not leave empty ones.
  */
-function pickConversation(project, runId, freshReason, forceNew) {
+function pickConversation(project, runId, freshReason, forceNew, chat) {
   const current = project.conversation_id;
   if (!current || forceNew || deletedConversation(current)) return runId;
-  if (!freshReason) return current;
+  if (!freshReason || (project.github_repo && chat && (!project.fresh_pending || project.fresh_after_failure))) return current;
   const started = db.prepare('SELECT 1 FROM runs WHERE conversation_id = ? AND session_id IS NOT NULL LIMIT 1').get(current);
   return started ? runId : current;
 }
@@ -299,6 +321,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
 
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
+  if (folderOperations.has(projectId)) return recordSkipped(project, trigger, 'skipped: project folder is busy', by);
   if (capReached(project)) return recordSkipped(project, trigger, 'skipped: monthly budget cap reached', by);
 
   if (newConversation && (!project.fresh_pending || project.fresh_after_failure)) {
@@ -308,7 +331,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   const freshReason = freshSessionReason(project, undefined, { chat: Boolean(message) });
   const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
   const runId = Number(res.lastInsertRowid);
-  const conversationId = pickConversation(project, runId, freshReason, newConversation);
+  const conversationId = pickConversation(project, runId, freshReason, newConversation, Boolean(message));
   db.prepare('UPDATE runs SET conversation_id = ?, user_message = ? WHERE id = ?').run(conversationId, message ? String(message) : null, runId);
   if (project.conversation_id !== conversationId) setProjectFields(projectId, { conversation_id: conversationId });
 
@@ -412,6 +435,8 @@ async function executeRun(project, runId, ctx) {
   let before = null;
   let progressBefore = '';
   let quotaMessage = null;
+  let githubRun = null;
+  let githubError = null;
   const memoryWritten = new Set();
 
   // No time limit (0 in Settings): no timer.
@@ -465,6 +490,16 @@ async function executeRun(project, runId, ctx) {
 
     ensureStandardEntries(projectId);
     progressBefore = progressContent();
+
+    if (project.github_repo) {
+      try {
+        githubRun = await prepareGitHubRun(project, ctx.conversationId, runId, log);
+      } catch (err) {
+        githubError = redact(err.message);
+        log('warning', 'Not saved to GitHub: ' + githubError);
+        throw new RunError('The GitHub chat branch could not be prepared. ' + githubError);
+      }
+    }
 
     log('system', 'Saving a restore point of the project folder…');
     const restoreRef = await createRestorePoint(project, runId, getSetting('backup_size_limit_mb'));
@@ -523,8 +558,9 @@ async function executeRun(project, runId, ctx) {
 
       const freshBody = inFlight.message ? buildChatPrompt(fresh, inFlight.message) : buildPrompt(fresh);
       const handoff = accountChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
-      const freshPrompt = (project.agent === 'kimi' ? kimiRules : '') + freshBody + handoff;
-      const prompt = resumeId && chat ? chatTurnPrompt(fresh, ctx.message) : freshPrompt;
+      const githubNote = githubRun ? githubRun.prompt + '\n\n' : '';
+      const freshPrompt = githubNote + (project.agent === 'kimi' ? kimiRules : '') + freshBody + handoff;
+      const prompt = resumeId && chat ? githubNote + chatTurnPrompt(fresh, ctx.message) : freshPrompt;
       log('prompt', prompt);
       r = await unlessAbandoned(ADAPTERS[project.agent]({
         ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt,
@@ -564,10 +600,12 @@ async function executeRun(project, runId, ctx) {
     if (resumeId && !r.resumed && !r.usageLimit) {
       sessionMode = 'fresh (resume failed)';
       // The old session could not be continued, so this run starts a new conversation.
-      ctx.conversationId = runId;
-      db.prepare('UPDATE runs SET conversation_id = ? WHERE id = ?').run(runId, runId);
-      setProjectFields(projectId, { conversation_id: runId });
-      emit('run-updated', { projectId, runId, conversationId: runId, status: 'running' });
+      if (!project.github_repo) {
+        ctx.conversationId = runId;
+        db.prepare('UPDATE runs SET conversation_id = ? WHERE id = ?').run(runId, runId);
+        setProjectFields(projectId, { conversation_id: runId });
+        emit('run-updated', { projectId, runId, conversationId: runId, status: 'running' });
+      }
     }
 
     if (agent.billing === 'api') {
@@ -646,6 +684,20 @@ async function executeRun(project, runId, ctx) {
 
     if (error) log(status === 'stopped' ? 'warning' : 'error', error);
 
+    let github = null;
+    if (project.github_repo) {
+      if (githubRun) {
+        const logs = db.prepare('SELECT type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(runId);
+        const turn = logs.slice(logs.findLastIndex((line) => line.type === 'user') + 1);
+        github = await saveToGitHub(project, ctx.conversationId, githubRun.branch, {
+          id: runId, user_message: ctx.message, agent: project.agent, model, summary: finalMessage(turn).text || summary,
+        });
+        if (githubRun.warning && !github.error && !github.pushed) github.error = githubRun.warning;
+      } else {
+        github = githubError ? { pushed: false, error: githubError } : {};
+      }
+    }
+
     let planFinished = false;
     if (status === 'success') {
       const steps = parsePlan(getEntry(projectId, '/memories/plan.md')?.content);
@@ -657,11 +709,12 @@ async function executeRun(project, runId, ctx) {
 
     db.prepare(
       `UPDATE runs SET ended_at = ?, status = ?, session_id = ?, session_mode = ?, turns = ?, cost_usd = ?, duration_ms = ?,
-       summary = ?, changed_files = ?, memory_written = ?, error = ?, agent_note = ?, agent = ?, model = ?, effort = ? WHERE id = ?`
+       summary = ?, changed_files = ?, memory_written = ?, error = ?, agent_note = ?, agent = ?, model = ?, effort = ?, github = ? WHERE id = ?`
     ).run(
       now(), status, sessionId, sessionMode, turns, cost == null ? null : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
       summary ? redact(summary) : null, changedFiles ? JSON.stringify(changedFiles) : null,
-      JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null, runId
+      JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null,
+      github ? JSON.stringify(github) : null, runId
     );
 
     const latest = getProject(projectId);

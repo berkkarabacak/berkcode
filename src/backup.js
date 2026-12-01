@@ -45,6 +45,7 @@ export const PORTABLE_SETTINGS = {
 /** Secrets: never in a backup. The manifest names them, so that a restore can say what to set again. */
 export const SECRET_SETTINGS = {
   api_key: 'The Claude API key',
+  github_token: 'The GitHub token',
   key_file_hash: 'The fingerprint of the Claude API key file',
   access_password_hash: 'The sign-in password of the web version (kept only as a hash)',
 };

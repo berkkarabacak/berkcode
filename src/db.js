@@ -287,6 +287,12 @@ addColumnIfMissing('conversation_meta', 'title', 'TEXT');
 addColumnIfMissing('conversation_meta', 'pinned_at', 'TEXT');
 addColumnIfMissing('conversation_meta', 'deleted_at', 'TEXT');
 addColumnIfMissing('conversation_meta', 'restore_state', 'TEXT');
+addColumnIfMissing('conversation_meta', 'github_branch', 'TEXT');
+addColumnIfMissing('conversation_meta', 'github_pr', 'TEXT');
+addColumnIfMissing('projects', 'github_repo', 'TEXT');
+addColumnIfMissing('projects', 'github_base', 'TEXT');
+addColumnIfMissing('runs', 'github_branch', 'TEXT');
+addColumnIfMissing('runs', 'github', 'TEXT');
 // Folders in the sidebar that the owner puts projects in (src/sidebarFolders.js). Not folders on disk: a project's own
 // folder is projects.folder. A project is in one sidebar folder or in none (empty).
 db.exec(`CREATE TABLE IF NOT EXISTS sidebar_folders (

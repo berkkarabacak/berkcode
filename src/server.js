@@ -11,6 +11,8 @@ import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, appVersion, sa
 import { db, backupDatabaseIfDue } from './db.js';
 import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { bus, emit } from './events.js';
+import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
+import { redact } from './redact.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -28,7 +30,7 @@ import {
   exportMemory, importMemory, normalizePath, MemoryError,
 } from './memory.js';
 import {
-  startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, recoverInterruptedRuns, freshSessionReason,
+  startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, holdQueueAfterRestart, MAX_MESSAGE_LENGTH,
 } from './runner.js';
 import {
@@ -103,8 +105,9 @@ const wrap = (fn) => async (req, res) => {
     if (!res.headersSent) res.json(result ?? { ok: true });
   } catch (err) {
     const status = err.status ?? (err instanceof MemoryError ? 400 : 500);
-    if (status === 500) console.error(err);
-    if (!res.headersSent) res.status(status).json({ error: err.message });
+    const message = redact(err.message);
+    if (status === 500) console.error(redact(err.stack ?? message));
+    if (!res.headersSent) res.status(status).json({ error: message });
   }
 };
 
@@ -140,14 +143,17 @@ function runRow(r) {
   if (!r) return null;
   const changed = parseJson(r.changed_files, null);
   const restoreRef = parseJson(r.restore_ref, null);
+  const branchIsCurrent = !r.github_branch || db.prepare('SELECT github_branch FROM conversation_meta WHERE conversation_id = ?')
+    .get(r.conversation_id)?.github_branch === r.github_branch;
   return {
     ...r,
+    github: parseJson(r.github, null),
     started_by_label: attributionText(r),
     changed_files: changed,
     changed_count: changed ? changed.added.length + changed.changed.length + changed.removed.length : null,
     memory_written: parseJson(r.memory_written, []),
     restore_ref: restoreRef ? { type: restoreRef.type, commit: restoreRef.commit, warning: restoreRef.warning, files: restoreRef.files } : null,
-    restore_available: restorePointAvailable(restoreRef),
+    restore_available: branchIsCurrent && restorePointAvailable(restoreRef),
   };
 }
 
@@ -274,6 +280,20 @@ app.get('/api/state', wrap(() => {
 
 app.get('/api/settings', wrap(() => uiSettings()));
 
+app.get('/api/settings/github', wrap(githubTokenStatus));
+app.put('/api/settings/github', wrap(async (req) => {
+  const token = String(req.body?.token ?? '').trim();
+  if (!token || /[^\x21-\x7e]/.test(token) || token.length > 1024) throw httpError(400, 'Enter a GitHub token.');
+  setSetting('github_token', token);
+  forgetGitHubAccount();
+  return githubTokenStatus();
+}));
+app.delete('/api/settings/github', wrap(() => {
+  setSetting('github_token', '');
+  forgetGitHubAccount();
+  return { masked: '' };
+}));
+
 app.put('/api/settings', wrap(async (req) => {
   const body = req.body ?? {};
   // The web version has no Windows start-up, no icon next to the clock and a fixed port.
@@ -297,7 +317,7 @@ app.put('/api/settings', wrap(async (req) => {
       setSetting(key, wanted);
       continue;
     }
-    if (key in DEFAULTS && !['heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash'].includes(key)) setSetting(key, value);
+    if (key in DEFAULTS && !['github_token', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.
@@ -495,10 +515,20 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   checkSchedule(body);
   // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
   const ownFolder = SERVER_MODE || (appFolder && !String(body.folder ?? '').trim());
-  const folder = await validateFolder(ownFolder ? newProjectFolder(String(body.name)) : body.folder, { create: true });
+  const wantsGitHub = Boolean(String(body.repo ?? '').trim());
+  const folder = await validateFolder(ownFolder ? newProjectFolder(String(body.name)) : body.folder, { create: !wantsGitHub });
   if (!folder.ok) throw httpError(400, folder.message);
+  if (!wantsGitHub && String(body.base ?? '').trim()) throw httpError(400, 'Enter a repository to use a GitHub base branch.');
+  let github = { github_repo: null, github_base: null };
+  if (wantsGitHub) {
+    if (listProjects().some((p) => samePath(p.folder, folder.folder) || isInside(p.folder, folder.folder) || (p.github_repo && isInside(folder.folder, p.folder)))) {
+      throw httpError(400, 'Choose a folder that another project does not use.');
+    }
+    github = await cloneGitHubProject(folder.folder, body.repo, body.base);
+  }
   const project = createProject({
     ...body,
+    ...github,
     name: String(body.name).trim(),
     folder: folder.folder,
     folder_by_app: ownFolder,
@@ -529,10 +559,12 @@ async function updateProjectFromBody(current, input) {
   checkAgentOptions(current.agent, body);
   checkSchedule({ timezone: current.timezone, ...body });
   if (SERVER_MODE) delete body.folder;
+  if (current.github_repo) body.restore_mode = 'zip';
   if (body.folder && !samePath(String(body.folder).trim().replace(/^"(.*)"$/, '$1'), current.folder)) {
-    if (activeRunId(current.id)) throw httpError(409, 'Stop the active run before changing the folder.');
+    if (projectFolderBusy(current.id)) throw httpError(409, 'Wait until the project folder is idle before changing it.');
     const folder = await validateFolder(body.folder, { create: true });
     if (!folder.ok) throw httpError(400, folder.message);
+    if (current.github_repo && !(await isGitRepo(folder.folder))) throw httpError(400, 'Choose the GitHub project’s existing clone.');
     body.folder = folder.folder;
   } else {
     delete body.folder;
@@ -556,7 +588,7 @@ const refusal = (reason, message) => Object.assign(httpError(409, message), { re
  * app made itself (deletableFolder); any other folder stays where it is. Returns { deleted, id, name, files, note }.
  */
 async function deleteProjectFromApp(p, { deleteFiles = false } = {}) {
-  if (activeRunId(p.id)) throw refusal('working', 'Stop the active run first.');
+  if (projectFolderBusy(p.id)) throw refusal('working', 'Wait until the project folder is idle.');
   if (queuedMessages(p.id).length) throw refusal('queued', 'Messages wait in the queue of this project. Remove them in the chat first.');
   const target = deleteFiles ? deletableFolder(p, listProjects().filter((x) => x.id !== p.id)) : {};
   // The folder is first renamed out of the way: a folder in use fails here, before anything is deleted, and its
@@ -822,7 +854,7 @@ app.post('/api/projects/:id/fresh-session', wrap((req) => {
 app.post('/api/projects/:id/move-into-app', wrap((req) => {
   desktopOnly();
   const p = requireProject(req.params.id);
-  if (activeRunId(p.id)) throw httpError(409, 'Stop the active run before moving the folder.');
+  if (projectFolderBusy(p.id)) throw httpError(409, 'Wait until the project folder is idle before moving it.');
   if (isInside(p.folder, PROJECTS_DIR)) throw httpError(400, 'This project folder is already inside the app folder.');
   if (!fs.existsSync(p.folder)) throw httpError(400, 'The project folder cannot be found on this computer. Choose its new location in Setup first.');
   const target = newProjectFolder(path.basename(p.folder));
@@ -957,9 +989,19 @@ async function restoreRunFolder(runId) {
   if (activeRunId(project.id)) throw httpError(409, 'A run is active on this project. Stop it before restoring.');
   const ref = parseJson(run.restore_ref, null);
   if (!restorePointAvailable(ref)) throw httpError(400, 'No restore point is available for this run.');
-  const { problems } = await restoreFolder(project.folder, ref);
-  console.log(`Project "${project.name}" folder restored to before run #${run.id}.`);
-  return { ok: true, problems };
+  return withIdleProject(project.id, async () => {
+    const branch = project.github_repo ? await prepareGitHubUndo(project, run) : null;
+    const { problems } = await restoreFolder(project.folder, ref);
+    const github = !branch ? undefined : problems.length
+      ? { branch, pushed: false, error: 'Some files could not be restored. Fix the files before publishing.' }
+      : await saveToGitHub(project, run.conversation_id, branch, run, { undo: true });
+    console.log(`Project "${project.name}" folder restored to before run #${run.id}.`);
+    return { ok: true, problems, github };
+  });
+}
+
+async function publishProject(project, cid) {
+  return withIdleProject(project.id, () => publishGitHubProject(project, cid));
 }
 
 app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id)));
@@ -1086,7 +1128,7 @@ mountMemoryMcp(app);
 
 // ---------- Claude Code: this app as its team of sub-agents (MCP at /api/mcp, see src/controlMcp.js) ----------
 
-mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, deleteProjectFromApp, restoreRunFolder });
+mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFromBody, updateProjectFromBody, deleteProjectFromApp, restoreRunFolder, publishProject });
 
 // ---------- Website preview: the project's own files, as the web version's "Open website" ----------
 

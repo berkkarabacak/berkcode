@@ -1730,6 +1730,12 @@ async function renderNewProject() {
         <button type="button" id="browse-folder">Browse…</button></div>
       <div class="field-msg" id="folder-msg"></div>`}
 
+      <label for="github-repo">GitHub repository <span class="hint">optional</span></label>
+      <input id="github-repo" type="text" name="repo" placeholder="owner/name or GitHub URL"/>
+      <label for="github-base">Base branch <span class="hint">optional, uses the repository’s default branch</span></label>
+      <input id="github-base" type="text" name="base"/>
+      <p class="muted small">GitHub projects use a new or empty folder. Add your token in <a href="#/settings">Settings</a>.</p>
+
       <label>${state.serverMode ? 3 : 4}. What should be built? <span class="hint">Describe it in your own words. The agent reads this at the start of every session.</span></label>
       <textarea name="brief" class="big" placeholder="For example: A simple personal website for me with a short introduction, my hobbies, a photo gallery and a contact section. It should look clean and work on phones."></textarea>
       <div class="muted small" style="margin-top:6px"><a href="javascript:void 0" id="use-template">Use a detailed template instead</a></div>
@@ -1811,6 +1817,8 @@ async function renderNewProject() {
         name: form.name.value.trim(),
         agent,
         folder: form.folder?.value.trim(),
+        repo: form.repo.value.trim(),
+        base: form.base.value.trim(),
         brief: form.brief.value,
         task_prompt: form.task_prompt.value,
         model: form.model?.value || '',
@@ -1867,13 +1875,17 @@ async function renderSetupTab(el) {
         <span class="small">This folder is outside the app folder, so copying the app folder to another computer does not take it along. Move it into the app's "projects" folder to fix that.</span>
         <button type="button" class="small" id="move-into-app">Move into the app folder</button></div>` : ''}`}
 
+      ${p.github_repo ? `<label>GitHub repository</label>
+      <a href="https://github.com/${esc(p.github_repo)}" target="_blank" rel="noopener">${esc(p.github_repo)}</a>
+      <span class="muted small"> · Base branch ${esc(p.github_base)}</span>` : ''}
+
       <label>Task prompt <span class="hint">the standing instruction that applies to every session</span></label>
       <textarea name="task_prompt" class="big">${esc(p.task_prompt)}</textarea>
 
       <label>Restore points <span class="hint">taken before every run so you can undo it</span></label>
       <div class="inline-choice">
         <label><input type="radio" name="restore_mode" value="zip" ${p.restore_mode !== 'git' ? 'checked' : ''}/> Zip backup (recommended)</label>
-        <label title="${p.is_git ? '' : 'Only available when the folder is already a git repository'}"><input type="radio" name="restore_mode" value="git" ${p.restore_mode === 'git' ? 'checked' : ''} ${p.is_git ? '' : 'disabled'}/> Git commits ${p.is_git ? '' : '<span class="muted small">(folder is not a git repository)</span>'}</label>
+        ${p.github_repo ? '' : `<label title="${p.is_git ? '' : 'Only available when the folder is already a git repository'}"><input type="radio" name="restore_mode" value="git" ${p.restore_mode === 'git' ? 'checked' : ''} ${p.is_git ? '' : 'disabled'}/> Git commits ${p.is_git ? '' : '<span class="muted small">(folder is not a git repository)</span>'}</label>`}
       </div>
 
       <h2>Limits per run</h2>
@@ -2663,6 +2675,18 @@ async function renderSettings() {
       </div>
       <div class="row"><button class="primary" type="submit">Save settings</button></div>
     </form>
+    <form class="panel" id="github-settings" style="margin-top:24px">
+      <h2 style="margin-top:0">GitHub</h2>
+      <p class="muted small">Create a <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">fine-grained token</a> for the repositories you choose. Set <b>Contents</b> and <b>Pull requests</b> to <b>Read and write</b>. A classic token with the <b>repo</b> scope also works.</p>
+      <label for="github-token">GitHub token</label>
+      <div class="row">
+        <input id="github-token" name="token" type="password" autocomplete="off" style="flex:1"/>
+        <button class="primary" type="submit">Save</button>
+        <button type="button" id="github-remove">Remove</button>
+        <button type="button" id="github-check">Check again</button>
+      </div>
+      <div class="field-msg" id="github-msg" role="status"></div>
+    </form>
     <div class="panel" style="margin-top:24px">
       <div class="spread"><h2 style="margin-top:0">Kimi Code CLI</h2><button id="kimi-check">Check again</button></div>
       <p class="muted small">Projects that use Kimi run on your Kimi subscription, through the Kimi Code CLI installed on ${state.serverMode ? 'the server' : 'this computer'}. There is no per-use cost and no API key. Checking does not use any of your quota.</p>
@@ -2758,6 +2782,41 @@ async function renderSettings() {
       <p class="muted small server-only">Restarting stops any active run and starts the app again within a few seconds.</p>
     </div>`;
   const form = $('#settings-form');
+  const githubForm = $('#github-settings');
+  const githubMsg = $('#github-msg', githubForm);
+  const githubRemove = $('#github-remove', githubForm);
+  const githubCheck = $('#github-check', githubForm);
+  let githubMasked = s.github_token_masked;
+  const showGitHubToken = () => {
+    githubForm.token.placeholder = githubMasked ? `Saved token ${githubMasked}` : 'Paste your token here';
+    githubRemove.disabled = !githubMasked;
+  };
+  const githubRequest = async (method, body) => {
+    const buttons = $$('button', githubForm);
+    for (const button of buttons) button.disabled = true;
+    githubMsg.className = 'field-msg';
+    githubMsg.textContent = method === 'DELETE' ? 'Removing token…' : 'Checking token…';
+    const result = await api(method, '/api/settings/github', body).catch((err) => ({ error: err.message }));
+    if (stale()) return;
+    if ('masked' in result) {
+      githubMasked = result.masked;
+      if (method !== 'GET') githubForm.token.value = '';
+    }
+    for (const button of buttons) button.disabled = false;
+    showGitHubToken();
+    githubMsg.className = `field-msg ${result.error ? 'bad' : result.login ? 'ok' : ''}`;
+    githubMsg.textContent = result.error || (result.login ? `Connected as ${result.login}` : 'No GitHub token is saved.');
+  };
+  showGitHubToken();
+  githubForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const token = githubForm.token.value.trim();
+    if (!token) return githubForm.token.focus();
+    githubRequest('PUT', { token });
+  });
+  githubRemove.addEventListener('click', () => githubRequest('DELETE'));
+  githubCheck.addEventListener('click', () => githubRequest('GET'));
+  if (githubMasked) githubRequest('GET');
   const testKey = async (keyText) => {
     const msg = $('#key-msg');
     msg.className = 'field-msg';
