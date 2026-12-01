@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-portable-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
+// This suite checks the default relative projects folder, even when run inside a configured app.
+delete process.env.RUNNER_PROJECTS_DIR;
 // "Start with Windows" writes into %APPDATA%; point it at a temporary folder instead of the real Startup folder.
 process.env.APPDATA = path.join(tmp, 'appdata');
 

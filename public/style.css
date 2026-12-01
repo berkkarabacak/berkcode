@@ -23,6 +23,7 @@
   --agent-codex: #10a37f;
   --agent-kimi: #3d5bb5;
   --agent-gemini: #8e75b2;
+  --agent-openrouter: #345b8c;
   --radius: 12px;
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --serif: ui-serif, Georgia, "Times New Roman", serif;
@@ -108,6 +109,7 @@ body.side-searching .side-label { display: none; }
 .side-agent.kimi { color: var(--agent-kimi); }
 .side-agent.codex { color: var(--agent-codex); }
 .side-agent.gemini { color: var(--agent-gemini); }
+.side-agent.openrouter { color: var(--agent-openrouter); }
 .side-chats { padding: 2px 0 6px; }
 .side-chat-row { display: flex; align-items: center; padding-right: 6px; border-radius: 8px; transition: background-color .15s ease, box-shadow .15s ease; }
 .side-chat-row:hover, .side-chat-row:focus-within, .side-chat-row.active { background: var(--side-hover); }
@@ -246,7 +248,7 @@ button:disabled { opacity: .5; cursor: default; }
 
 label { display: block; font-weight: 600; margin: 14px 0 6px; }
 label .hint { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 6px; }
-input[type=text], input[type=number], input[type=password], input[type=time], select, textarea {
+input[type=text], input[type=search], input[type=number], input[type=password], input[type=time], select, textarea {
   font: inherit; width: 100%; max-width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--panel); color: var(--text);
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid rgba(217, 119, 87, .35); outline-offset: 0; border-color: var(--accent); }
@@ -289,6 +291,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-icon.codex { --agent-accent: var(--agent-codex); }
 .agent-icon.kimi { --agent-accent: var(--agent-kimi); }
 .agent-icon.gemini { --agent-accent: var(--agent-gemini); }
+.agent-icon.openrouter { --agent-accent: var(--agent-openrouter); }
 .agent-icon.standalone { color: var(--agent-accent); }
 .agent-heading { display: flex; align-items: center; gap: 8px; }
 .agent-badge { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; vertical-align: middle; }
@@ -296,6 +299,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-badge.kimi { background: #e5eafa; color: #34529c; }
 .agent-badge.codex { background: #dff3ec; color: #0b6b54; }
 .agent-badge.gemini { background: #eee9fd; color: #59417e; }
+.agent-badge.openrouter { background: #e7eef9; color: #294d7d; }
 .status { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: #edebe5; color: #5c5a55; text-transform: uppercase; letter-spacing: .03em; }
 .status.success { background: #dcefe2; color: var(--green); }
 .status.failed { background: #f8dcd9; color: var(--red); }
@@ -404,6 +408,7 @@ tr.clickable:hover td { background: #faf7f1; }
 .avatar.kimi { background: var(--agent-kimi); color: #fff; }
 .avatar.codex { background: var(--agent-codex); color: #fff; }
 .avatar.gemini { background: var(--agent-gemini); color: #fff; }
+.avatar.openrouter { background: var(--agent-openrouter); color: #fff; }
 .avatar .agent-icon { color: inherit; }
 .prose { font-family: var(--serif); font-size: 16.5px; line-height: 1.65; color: #2a2926; overflow-wrap: anywhere; }
 .prose > :first-child { margin-top: 0; }

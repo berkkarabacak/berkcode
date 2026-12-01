@@ -1,6 +1,6 @@
 # Claude Agent Runner
 
-Claude Agent Runner lets an AI agent (Claude, Kimi, ChatGPT or Gemini) build a software project for you **step by step**, in chat and **on a schedule** while you are away.
+Claude Agent Runner lets an AI agent (Claude, Kimi, ChatGPT, Gemini or OpenRouter) build a software project for you **step by step**, in chat and **on a schedule** while you are away.
 You use it from your web browser. Gemini's one-time setup uses a terminal.
 
 Every session remembers what the earlier sessions did and carries on from there. You can read what happened in each session, and undo any session with one click.
@@ -22,12 +22,12 @@ Nothing else. The app downloads everything else it needs by itself the first tim
 
 You choose the agent **once, when you create a project**. It cannot be changed later; to use another agent, create a new project.
 
-| | Claude | Kimi | ChatGPT | Gemini |
-| --- | --- | --- | --- | --- |
-| How it is paid | Your Anthropic API key, per use | Your Kimi Code subscription, no per-use cost | Your ChatGPT subscription (Codex), no per-use cost | Your Google account quota |
-| Model | Claude Sonnet 5.5 by default (changeable) | Best available Kimi model (K3.1 Pro) with Max thinking by default (changeable) | Codex's default model with High reasoning by default (changeable) | Gemini CLI's Auto model selection by default (changeable) |
-| Limits per session | Steps, time and money | Steps and time | Steps and time | Steps and time |
-| Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ | ✓ | ✓ |
+| | Claude | Kimi | ChatGPT | Gemini | OpenRouter |
+| --- | --- | --- | --- | --- | --- |
+| How it is paid | Your Anthropic API key, per use | Your Kimi Code subscription, no per-use cost | Your ChatGPT subscription (Codex), no per-use cost | Your Google account quota | Your OpenRouter credits, per use |
+| Model | Claude Sonnet 5.5 by default (changeable) | Best available Kimi model (K3.1 Pro) with Max thinking by default (changeable) | Codex's default model with High reasoning by default (changeable) | Gemini CLI's Auto model selection by default (changeable) | DeepSeek V4.1 Flash 1017 by default if available |
+| Limits per session | Steps, time and money | Steps and time | Steps and time | Steps and time | Steps, time and money |
+| Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 All agents share the same project memory system. Each session reads what earlier sessions recorded and writes down what it did.
 
@@ -36,6 +36,8 @@ If you use Kimi: Settings → **Kimi Code CLI** shows whether Kimi is installed 
 If you use ChatGPT: Settings → **ChatGPT (Codex CLI)** shows whether Codex CLI is installed and signed in with your ChatGPT account, and which models your plan offers, with **Install Codex CLI** / **Log in with ChatGPT** buttons when something is missing. The app signs Codex in separately from any Codex you use yourself: your own Codex settings, history and the apps connected to your ChatGPT account (such as Gmail or Google Drive) are not used by the app's agents. Your plan's Codex usage limits apply.
 
 For Gemini, run the command in Settings → **Gemini CLI**. Choose **Sign in with Google**, open the link Gemini shows, and paste Google's authorization code into the terminal. Then press **Check again** in Settings. Extra accounts each have their own sign-in command.
+
+For OpenRouter, open **Settings → OpenRouter**, paste a standard [OpenRouter API key](https://openrouter.ai/keys) and choose **Save and check**. OpenRouter shows the remaining spending limit for a capped key. The account-wide balance is in your OpenRouter dashboard. In **Add project** or **Setup**, search for a model and compare its input and output prices per million tokens. If `deepseek/deepseek-v4.1-flash-1017` is unavailable, the default is a cheap tool-capable model from the public catalog.
 
 ## Start the app
 
@@ -67,7 +69,7 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
    For ChatGPT: **Settings** → **ChatGPT (Codex CLI)** shows whether ChatGPT is ready. If it is not, press **Install Codex CLI** or **Log in with ChatGPT**: a window opens, and your browser asks you to sign in with your ChatGPT account.
 2. **New project** (top left):
    1. Give it a name, for example *My website*.
-   2. Choose **who should do the work**. Pick Claude, Kimi, ChatGPT or Gemini.
+   2. Choose **who should do the work**. Pick Claude, Kimi, ChatGPT, Gemini or OpenRouter.
    3. A folder is suggested for you inside the app's **`projects`** folder, so the project moves along if you ever copy the app to another computer. You can press **Browse…** to choose another one.
    4. Describe in your own words what should be built.
    5. Choose when it should work on it: **Repeat every** 15 or 30 minutes or 1–12 hours, **every day** at a set time, or **on selected weekdays**. You can change this later under **Scheduled tasks**.
@@ -92,9 +94,9 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 ## Safety and cost
 
 - Before every session the app saves a **restore point** of the project folder (the last 5 are kept).
-- Each session has limits: **50 steps**, **$5** (Claude only), and **60 minutes** by default (change them in Settings or per project; 0 means no limit).
+- Each session has limits: **50 steps**, **$5** (Claude and OpenRouter), and **60 minutes** by default (change them in Settings or per project; 0 means no limit).
 - A **stuck agent stops by itself**, also without limits: after **30 minutes** without any sign of work (for example a command or a server that never ends), or when it does the same step with the same result **25 times in a row**. Its changes stay in the folder, and a message lets it go on. Change or turn off these checks in Settings.
-- A **monthly budget cap** (default $100) pauses all Claude schedules when it is reached. Kimi, ChatGPT and Gemini projects keep running on their account quotas.
+- Claude and OpenRouter have separate monthly caps. The defaults are **$100 for Claude** and **$20 for OpenRouter**. Reaching a cap pauses that agent’s schedules and blocks new sessions for that agent. OpenRouter checks spending between requests, so a request already in flight can take the total above the cap.
 - After **3 failed sessions in a row** a project's schedule pauses and the reason is shown.
 - When a session ends with a problem, the next one starts a fresh agent session (the memory carries everything over), so one broken session cannot keep failing.
 - The agent only works inside the project folder. Your API key stays in the app folder and never appears in logs or project files.
@@ -107,7 +109,9 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
 | The page says **"The app is not running"**, or there is no icon next to the clock | Double-click the **Claude Agent Runner** icon on the desktop (or `start.bat`). |
 | The icon next to the clock has a **red dot** | Click it to open the app, which shows what needs your attention. (Right-clicking the icon lists it too.) |
 | A session failed with **"API key was rejected"** | Settings → paste a fresh key → **Test key**. |
-| A session failed with a **billing** message | Add credit in the Claude Console (Billing). |
+| OpenRouter rejected its key | Open **Settings → OpenRouter**, paste a working key and choose **Save and check**. |
+| A session failed with a **billing** message | For Claude, check Billing in the Claude Console. For OpenRouter, add credit or check the key’s limit in OpenRouter. |
+| OpenRouter could not find a provider that supports tools | Choose another OpenRouter model in the project’s **Setup** tab. |
 | A Kimi session failed with **"not logged in"** or **"not installed"** | Settings → **Kimi Code CLI** → **Log in to Kimi** (or **Install Kimi Code CLI**), follow the window, then press **Check again**. |
 | A Kimi session failed with **"usage limit"** | Your Kimi subscription's usage window is used up; the next scheduled run tries again. |
 | A ChatGPT session failed with **"not signed in"** or **"not installed"** | Settings → **ChatGPT (Codex CLI)** → **Log in with ChatGPT** (or **Install Codex CLI**), sign in in the browser, then press **Check again**. |
@@ -127,6 +131,7 @@ Everything is inside the app folder (the folder with `start.bat`):
 - `data\logs`: log files for troubleshooting.
 - `data\codex`: the app's own ChatGPT sign-in (Codex) and the agents' ChatGPT sessions. Like the API key, it is private: never share this folder.
 - `data\gemini` holds the Main Gemini account's Google sign-in and sessions. Keep this folder private.
+- `data\openrouter.key` holds the OpenRouter API key. It stays out of database backups and exported backups.
 
 The app's own downloads (Node.js, and Git if your computer has none) are in the `runtime` folder. To remove the app completely, shut it down (Settings → Shut down app), then delete its folder and the desktop icon.
 
@@ -195,7 +200,7 @@ Your projects and settings from the app on your computer move along with a backu
 ## Using it from Claude Code
 
 Claude Code can use the agents in this app as its helpers: give them coding work, chat with them back and forth, and
-check what they did. The work uses the app's Claude API key or the Kimi, ChatGPT and Gemini accounts. Claude Code spends its own tokens on instructions and replies.
+check what they did. The work uses the app's Claude or OpenRouter key, or the Kimi, ChatGPT and Gemini accounts. Claude Code spends its own tokens on instructions and replies.
 
 1. Settings → **Use from Claude Code** shows a command. Run it once in a terminal:
    - for the app on this computer: `claude mcp add --transport http --scope user agent-runner http://127.0.0.1:4280/api/mcp`
@@ -232,6 +237,7 @@ Good to know:
 - Sessions: a chat keeps its agent session up to three times longer than "Fresh session every N runs" (scheduled runs use N), so the agent does not forget a chat; a session is kept when it did work or replied (a plain Kimi answer takes no steps, because Kimi counts only tool calls); after a failed run that reached the agent, the next run starts fresh (`fresh_pending = 2`).
 - Stuck agents (`src/stuck.js`): every log entry, every message from the Agent SDK and every Kimi update that shows work counts as a sign of work (`ctx.touch()`); after `stuck_minutes` without one, the run is stopped like Stop does (`limit_reached`). A watcher over the log's steps (a tool call and its result) stops a run when the same block of up to four steps comes `loop_repeats` times in a row. A run that has still not ended a minute after its agent was killed is let go of, so its project is never blocked for good. Tests shorten the times with `RUNNER_STUCK_MS` and `RUNNER_HARD_STOP_MS`.
 - **Claude** runs in-process through the Agent SDK with streaming input, so Stop and the time limit interrupt the agent gracefully and still report cost. On a resumed session the SDK reports cost cumulatively, and the runner subtracts what was spent before.
+- **OpenRouter** uses the [Chat Completions API](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion), with file and shell tools, project memory and the latest session saved locally. OpenRouter’s [Claude SDK integration](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration) only guarantees compatibility with Anthropic’s first-party provider. The app records OpenRouter’s reported usage cost and looks up the generation when a stream ends before reporting usage.
 - **Kimi** runs as `kimi acp` (Agent Client Protocol over stdio, `src/agents/kimi.js`). The memory tools are attached per session as an HTTP MCP server served by the app itself at `/mcp/<one-time token>` (`src/mcpHttp.js`), so nothing is written to Kimi's config or the project folder and the tool names match Claude's (`mcp__agent_memory__memory`). Sessions continue with `session/load`, Stop uses `session/cancel`, and runs use Never Ask mode. Kimi's own per-turn step limit ends a turn silently (it reports a normal end), so it is switched off (`KIMI_LOOP_MAX_STEPS_PER_TURN=0`) and the app counts tool calls itself and cancels at the limit. Kimi may end a turn and start another one by itself (for example after a background task), so a session only counts as finished after 10 quiet seconds with no tool running. `test/fixtures/fake-kimi.mjs` stands in for Kimi in the tests.
 - **ChatGPT** is OpenAI's Codex CLI signed in with a ChatGPT account (`src/agents/codex.js`, `src/agents/codexInfo.js`). Each prompt is one `codex exec --json` process (the prompt on stdin, JSONL events on stdout); the next prompt of a session continues the thread with `codex exec resume <thread>`. The app starts Codex's native program directly (found in the global npm package `@openai/codex`; `RUNNER_CODEX_COMMAND` overrides it in the tests), so Stop and the step limit end it together with the commands it started (`taskkill /T` on Windows, its own process group on Linux). Codex gets a home of its own (`CODEX_HOME` = `data/codex`, or `RUNNER_CODEX_HOME`), never the owner's `~/.codex`, and never `OPENAI_API_KEY`; an API-key login counts as not signed in, because it would bill per use. The standing rules go in as `developer_instructions` and the memory tools as the HTTP MCP server `agent_memory` (as for Kimi). Every start gets these settings with `-c`: no sandbox and no approvals (like the other agents), the login kept in a file in its home, Codex's own memories, history and update check off, and the apps connected to the ChatGPT account, plugins, computer use and browser use off (the account is shared with family and friends). Codex ignores settings it does not know, so older and newer versions accept them. The readiness check asks `codex app-server` (`account/read`, `model/list`), which uses no quota, and falls back to `codex login status`. A thread that cannot be continued gives way to a fresh session with the full prompt. `test/fixtures/fake-codex.mjs` stands in for Codex in the tests.
 - **Gemini** runs `gemini --output-format stream-json --approval-mode yolo` with prompts on stdin and resumes with `--resume <session-id>`. The app uses Google's OAuth login from `GEMINI_CLI_HOME` and gives each run its own memory MCP settings. The readiness check lists models without running a prompt. `test/fixtures/fake-gemini.mjs` stands in for the CLI in tests.

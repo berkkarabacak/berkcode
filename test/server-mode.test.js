@@ -16,7 +16,7 @@ const ORIGIN = `https://${PUBLIC}`;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-server-mode-'));
 const children = [];
 
-function startServer(name, extraEnv) {
+function launchServer(name, extraEnv) {
   const port = 41000 + Math.floor(Math.random() * 8000);
   const dir = path.join(tmp, name);
   const env = {
@@ -29,6 +29,7 @@ function startServer(name, extraEnv) {
     FAKE_CODEX_STATE: dir,
     RUNNER_PUBLIC_URL: ORIGIN,
     RUNNER_SERVER: '',
+    RUNNER_HOST: '127.0.0.1',
     RUNNER_LAUNCHER: '',
     ...extraEnv,
   };
@@ -38,7 +39,7 @@ function startServer(name, extraEnv) {
   child.stdout.on('data', (d) => (output += d));
   child.stderr.on('data', (d) => (output += d));
   children.push(child);
-  return { port, dir, child, output: () => output };
+  return { dir, child, output: () => output };
 }
 
 function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cookie } = {}) {
@@ -79,17 +80,19 @@ function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cook
   });
 }
 
-async function waitUp(server) {
-  for (let i = 0; i < 100; i++) {
-    try {
-      const r = await call(server, 'GET', '/api/ping', { host: '127.0.0.1' });
-      if (r.status === 200) return;
-    } catch {
-      /* not listening yet */
+async function startServer(name, extraEnv) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const server = launchServer(name, extraEnv);
+    for (let i = 0; i < 200; i++) {
+      const port = server.output().match(/is running at http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
+      if (port) return { ...server, port: Number(port) };
+      if (server.child.exitCode !== null || server.child.signalCode !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
     }
-    await new Promise((r) => setTimeout(r, 150));
+    if (attempt === 3 || !server.output().includes('already in use')) {
+      throw new Error(`The server did not start:\n${server.output()}`);
+    }
   }
-  throw new Error(`The server did not start:\n${server.output()}`);
 }
 
 const cookieOf = (res) => String(res.headers['set-cookie']?.[0] ?? '').split(';')[0];
@@ -97,14 +100,12 @@ const cookieOf = (res) => String(res.headers['set-cookie']?.[0] ?? '').split(';'
 let web;
 let desktop;
 before(async () => {
-  web = startServer('web', { RUNNER_SERVER: '1' });
-  desktop = startServer('desktop', {});
-  await Promise.all([waitUp(web), waitUp(desktop)]);
+  [web, desktop] = await Promise.all([startServer('web', { RUNNER_SERVER: '1' }), startServer('desktop', {})]);
 });
 
 after(async () => {
   for (const child of children) {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise((r) => child.once('exit', r));
       child.kill();
       await exited;
@@ -343,8 +344,7 @@ test("a web version's older database: its project folders were made by the app, 
   add.run('Old notes', outside);
   old.close();
 
-  const older = startServer('older', { RUNNER_SERVER: '1' });
-  await waitUp(older);
+  const older = await startServer('older', { RUNNER_SERVER: '1' });
   const password = fs.readFileSync(path.join(older.dir, 'data', 'initial-password.txt'), 'utf8').trim();
   const cookie = cookieOf(await call(older, 'POST', '/api/login', { body: { password }, headers: { 'X-Forwarded-For': '203.0.113.9' } }));
   const token = (await call(older, 'POST', '/api/access-tokens', { cookie, body: { name: 'Claude Code' } })).json.token;

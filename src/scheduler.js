@@ -19,7 +19,7 @@ export function describeInterval(minutes) {
 
 /** The monthly API budget pause only applies to agents billed per use. */
 function blockedByBudget(project) {
-  return AGENTS[project.agent]?.billing === 'api' && budgetPaused();
+  return AGENTS[project.agent]?.billing === 'api' && budgetPaused(project.agent);
 }
 
 function parseTime(time) {

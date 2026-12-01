@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-codex-'));
+process.env.RUNNER_SERVER = '';
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 process.env.FAKE_CODEX_STATE = tmp;
 process.env.RUNNER_CODEX_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))]);

@@ -55,6 +55,7 @@ function startHereText(withKey) {
     'and sign in with the Kimi account of the person who gave you the app.',
     'For ChatGPT projects: in the app, open Settings, press "Install Codex CLI", then "Log in with ChatGPT",',
     'and sign in with the ChatGPT account of the person who gave you the app.',
+    'For OpenRouter projects: open Settings → OpenRouter and paste an OpenRouter API key.',
     '',
   ].join('\r\n');
 }

@@ -109,7 +109,7 @@ function byProject(range) {
 
 function latestSessions(range) {
   const rows = db.prepare(`
-    SELECT r.id, r.started_at, r.status, r.conversation_id, COALESCE(r.agent, p.agent) AS agent, r.model, r.account_label,
+    SELECT r.id, r.started_at, r.status, r.conversation_id, COALESCE(r.agent, p.agent) AS agent, r.model, r.account_label, r.cost_usd,
            r.started_by_kind, r.started_by, r.started_by_id, ${elapsed} AS duration_ms,
            p.id AS project_id, p.name AS project,
            COALESCE(m.title, (
@@ -133,6 +133,7 @@ function latestSessions(range) {
     model: row.model,
     account_label: row.account_label,
     duration_ms: Math.round(Number(row.duration_ms) || 0),
+    cost_usd: row.cost_usd,
     status: row.status,
     ...withAttribution(row),
   }));

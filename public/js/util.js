@@ -100,7 +100,7 @@ export const fmtTime = (iso, tz) => {
   }
 };
 export const fmtClock = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-export const fmtCost = (v) => (v == null ? '—' : `$${Number(v).toFixed(v < 1 ? 3 : 2)}`);
+export const fmtCost = (v) => (v == null ? '—' : `$${Number(v).toFixed(v > 0 && v < 0.001 ? 6 : v < 1 ? 3 : 2)}`);
 export const fmtDuration = (ms) => {
   if (ms == null) return '—';
   const s = Math.round(ms / 1000);
@@ -127,7 +127,7 @@ export const shortAgo = (iso) => {
   return `${Math.round(diff / 86400)}d`;
 };
 
-const AGENT_LABELS = { claude: 'Claude', kimi: 'Kimi', codex: 'ChatGPT', gemini: 'Gemini' };
+const AGENT_LABELS = { claude: 'Claude', kimi: 'Kimi', codex: 'ChatGPT', gemini: 'Gemini', openrouter: 'OpenRouter' };
 const agentClass = (agent) => (AGENT_LABELS[agent] ? agent : 'claude');
 export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
 export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentIcon(agent, { size: 14 })}</span>`;

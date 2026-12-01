@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import yazl from 'yazl';
 import yauzl from 'yauzl';
 import { db, now } from './db.js';
-import { TMP_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
+import { TMP_DIR, DATA_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting } from './settings.js';
 import {
@@ -37,6 +37,8 @@ export const PORTABLE_SETTINGS = {
   default_budget_usd: 'Budget per run (Claude)',
   default_max_minutes: 'Time limit per run (minutes)',
   monthly_cap_usd: 'Monthly budget cap for Claude',
+  openrouter_monthly_cap_usd: 'Monthly budget cap for OpenRouter',
+  openrouter_default_budget_usd: 'Budget per run (OpenRouter)',
   stuck_minutes: 'Stop a stuck run after (minutes without any sign of work)',
   loop_repeats: 'Stop a run that does the same thing (times in a row)',
   catch_up_missed: 'Run once at startup if a scheduled run was missed',
@@ -46,6 +48,7 @@ export const PORTABLE_SETTINGS = {
 export const SECRET_SETTINGS = {
   api_key: 'The Claude API key',
   github_token: 'The GitHub token',
+  openrouter_key: 'The OpenRouter API key',
   key_file_hash: 'The fingerprint of the Claude API key file',
   access_password_hash: 'The sign-in password of the web version (kept only as a hash)',
 };
@@ -65,7 +68,7 @@ const OTHER_SECRETS = {
 const NOT_INCLUDED = [
   'Run history and conversations.',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  'The logins of Kimi, ChatGPT (Codex CLI) and Gemini, the Claude API key and the sign-in password.',
+  'The logins of Kimi, ChatGPT (Codex CLI) and Gemini, the Claude and OpenRouter API keys and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
@@ -123,6 +126,7 @@ const NOT_A_BACKUP = 'This file is not a backup of Claude Agent Runner. Choose a
 function projectFiles(folder) {
   const files = [];
   const skipped = [];
+  const containsData = isInside(DATA_DIR, folder) || samePath(folder, DATA_DIR);
   let bytes = 0;
   const walk = (dir, rel) => {
     let items;
@@ -134,6 +138,7 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
+      if (containsData && (samePath(full, DATA_DIR) || (/^openrouter\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
       let kind = item;
       if (item.isSymbolicLink()) {
         // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for
@@ -741,9 +746,9 @@ const removeIfEmpty = (folder) => {
 /** A setting's value in plain words, for the report. */
 function settingText(key, value) {
   if (typeof value === 'boolean') return value ? 'on' : 'off';
-  if (['default_turn_limit', 'default_budget_usd', 'default_max_minutes'].includes(key) && Number(value) === 0) return 'no limit';
+  if (['default_turn_limit', 'default_budget_usd', 'openrouter_default_budget_usd', 'default_max_minutes'].includes(key) && Number(value) === 0) return 'no limit';
   if (['stuck_minutes', 'loop_repeats'].includes(key) && Number(value) === 0) return 'off';
-  if (['default_budget_usd', 'monthly_cap_usd'].includes(key)) return `$${value}`;
+  if (['default_budget_usd', 'monthly_cap_usd', 'openrouter_default_budget_usd', 'openrouter_monthly_cap_usd'].includes(key)) return `$${value}`;
   return String(value);
 }
 
@@ -968,6 +973,7 @@ function setAgain(report, manifest) {
   const agents = new Set([...report.imported.map((p) => p.agent), ...listProjects().map((p) => p.agent)]);
   const lines = [];
   if (agents.has('claude') && !getSetting('api_key')) lines.push('The Claude API key: Settings → Claude API key. A backup never holds it.');
+  if (agents.has('openrouter') && !getSetting('openrouter_key')) lines.push('Add your OpenRouter key in Settings → OpenRouter.');
   if (report.imported.some((p) => p.agent === 'kimi')) {
     lines.push(SERVER_MODE
       ? 'Kimi: its login is not in a backup. If the Kimi projects say Kimi is not logged in, the server\'s administrator logs it in once (see Settings).'

@@ -62,6 +62,10 @@ export function trayStatus({ kimi, codex, gemini, now = new Date() } = {}) {
   const claudeProjects = projects.filter((p) => p.agent === 'claude');
   if (claudeProjects.length && !getSetting('api_key')) attention.push('No Claude API key is set');
   if (claudeProjects.some((p) => p.enabled) && budgetPaused()) attention.push('Monthly Claude budget cap reached');
+  if (projects.some((p) => p.agent === 'openrouter')) {
+    if (!getSetting('openrouter_key')) attention.push('No OpenRouter key is saved');
+    if (budgetPaused('openrouter')) attention.push('Monthly OpenRouter budget cap reached');
+  }
   if (projects.some((p) => p.agent === 'kimi')) {
     const k = kimi === undefined ? kimiReadiness() : kimi;
     if (k && !k.installed) attention.push('Kimi Code CLI is not installed');

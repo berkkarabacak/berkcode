@@ -35,6 +35,7 @@ export const AGENTS = {
   // OpenAI's Codex CLI, signed in with a ChatGPT account: shown to people as "ChatGPT".
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
   gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (your Google account)', billing: 'subscription' },
+  openrouter: { id: 'openrouter', label: 'OpenRouter', long: 'OpenRouter (your OpenRouter credits)', billing: 'api' },
 };
 export const KIMI_EFFORTS = ['low', 'high', 'max'];
 /** Codex's reasoning levels; which of them a model offers is checked when a session starts. */
@@ -240,10 +241,10 @@ export function effectiveLimits(project) {
   const subscription = isSubscription(project.agent);
   const efforts = EFFORTS[project.agent];
   return {
-    model: subscription ? project.model || null : project.model || getSetting('default_model'),
+    model: project.model || (project.agent === 'claude' ? getSetting('default_model') : null),
     effort: efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
     maxTurns: limitOf(project.turn_limit, 'default_turn_limit'),
-    budgetUsd: subscription ? null : limitOf(project.budget_usd, 'default_budget_usd'),
+    budgetUsd: subscription ? null : limitOf(project.budget_usd, project.agent === 'openrouter' ? 'openrouter_default_budget_usd' : 'default_budget_usd'),
     maxMinutes: limitOf(project.max_minutes, 'default_max_minutes'),
   };
 }
@@ -256,7 +257,7 @@ function monthStartIso() {
 export function monthCost(projectId = null) {
   const row = projectId
     ? db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ? AND project_id = ?').get(monthStartIso(), Number(projectId))
-    : db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ?').get(monthStartIso());
+    : db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ? AND COALESCE(agent, 'claude') != 'openrouter'").get(monthStartIso());
   return row.c;
 }
 
@@ -265,6 +266,11 @@ export function currentMonthKey() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-export function budgetPaused() {
+export function openRouterMonthCost() {
+  return db.prepare('SELECT cost_usd FROM openrouter_spending WHERE month = ?').get(currentMonthKey())?.cost_usd ?? 0;
+}
+
+export function budgetPaused(agent = 'claude') {
+  if (agent === 'openrouter') return openRouterMonthCost() >= getSetting('openrouter_monthly_cap_usd') - 1e-9;
   return getSetting('budget_paused_month') === currentMonthKey();
 }

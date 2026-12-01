@@ -2,12 +2,12 @@
 // change tracking and bookkeeping. The conversation itself is done by an agent adapter (src/agents/*).
 // A run is started by the schedule, by "Run now", or by a message the owner types in the chat.
 import fs from 'node:fs';
-import { db, now, checkpoint } from './db.js';
+import { db, now, checkpoint, transaction } from './db.js';
 import { attributionFields, attributionFromRow, attributionText, defaultAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { emit } from './events.js';
 import { samePath } from './paths.js';
 import { getSetting, setSetting } from './settings.js';
-import { redact } from './redact.js';
+import { redact, redactOpenRouter } from './redact.js';
 import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
 import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, currentMonthKey, AGENTS, isSubscription } from './projects.js';
@@ -18,6 +18,8 @@ import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
 import { runGeminiConversation } from './agents/gemini.js';
+import { runOpenRouterConversation } from './agents/openrouter.js';
+import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 
@@ -27,7 +29,7 @@ const ABANDON_MS = 60_000;
 const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
 const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
-const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, gemini: runGeminiConversation };
+const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, gemini: runGeminiConversation, openrouter: runOpenRouterConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */
@@ -110,7 +112,7 @@ export function queueMessage(projectId, text, { newConversation = false, attribu
   const by = attributionFields(attribution);
   const res = db
     .prepare('INSERT INTO chat_queue(project_id, text, created_at, new_conversation, started_by_kind, started_by, started_by_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(projectId, String(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id);
+    .run(projectId, redactOpenRouter(text), now(), startsNew ? 1 : 0, by.started_by_kind, by.started_by, by.started_by_id);
   queueChanged(projectId);
   return queueItem(db.prepare('SELECT * FROM chat_queue WHERE id = ?').get(Number(res.lastInsertRowid)));
 }
@@ -221,6 +223,9 @@ const insertRun = db.prepare(`INSERT INTO runs(project_id, trigger, started_at, 
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 const insertLog = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
 const recordRunAccounts = db.prepare('UPDATE runs SET account_label = ? WHERE id = ?');
+const recordRunCost = db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?');
+const addOpenRouterSpend = db.prepare(`INSERT INTO openrouter_spending(month, cost_usd) VALUES (?, ?)
+  ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`);
 const handoffMessages = db.prepare(`
   SELECT l.type, SUBSTR(l.content, 1, 1000) AS content
   FROM runs r JOIN run_logs l ON l.run_id = r.id
@@ -249,8 +254,8 @@ function recordSkipped(project, trigger, reason, by) {
   return { runId, status: 'skipped', reason };
 }
 
-/** The monthly cap is about API spending, so it only applies to agents billed per use (Claude). */
 function capReached(project) {
+  if (project.agent === 'openrouter') return budgetPaused('openrouter');
   if (AGENTS[project.agent].billing !== 'api') return false;
   const cap = getSetting('monthly_cap_usd');
   return budgetPaused() || (cap > 0 && monthCost() >= cap);
@@ -261,7 +266,7 @@ function capReached(project) {
  * cap, so that the cap holds in the middle of a long run too. Only for agents billed per use (Claude).
  */
 export function sessionBudget(project, limits = effectiveLimits(project)) {
-  if (AGENTS[project.agent].billing !== 'api' || limits.budgetUsd != null) return { budgetUsd: limits.budgetUsd, fromCap: false };
+  if (project.agent !== 'claude' || limits.budgetUsd != null) return { budgetUsd: limits.budgetUsd, fromCap: false };
   const left = getSetting('monthly_cap_usd') - monthCost();
   return { budgetUsd: Math.max(0.01, Math.round(left * 100) / 100), fromCap: true };
 }
@@ -286,8 +291,8 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
   if (project.session_folder && !samePath(project.session_folder, project.folder)) return 'the project folder has moved';
   const maxRuns = chat ? project.fresh_every * CHAT_SESSION_FACTOR : project.fresh_every;
   if (project.runs_on_session >= maxRuns) return `${project.runs_on_session} runs on the previous session`;
-  // Subscription agents (Kimi, ChatGPT) pick the model and thinking level when a session starts.
-  if (isSubscription(project.agent)) {
+  // These agents bind the model to the session. Subscription agents also bind the thinking level.
+  if (isSubscription(project.agent) || project.agent === 'openrouter') {
     const last = db
       .prepare('SELECT model, effort FROM runs WHERE project_id = ? AND session_id = ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1')
       .get(project.id, project.session_id);
@@ -323,7 +328,12 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
 
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
   if (folderOperations.has(projectId)) return recordSkipped(project, trigger, 'skipped: project folder is busy', by);
-  if (capReached(project)) return recordSkipped(project, trigger, 'skipped: monthly budget cap reached', by);
+  if (capReached(project)) {
+    const reason = project.agent === 'openrouter'
+      ? 'OpenRouter reached its monthly budget cap'
+      : 'skipped: monthly budget cap reached';
+    return recordSkipped(project, trigger, reason, by);
+  }
 
   if (newConversation && (!project.fresh_pending || project.fresh_after_failure)) {
     setProjectFields(projectId, { fresh_pending: 1 });
@@ -333,6 +343,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
   const runId = Number(res.lastInsertRowid);
   const conversationId = pickConversation(project, runId, freshReason, newConversation, Boolean(message));
+  if (message) message = redactOpenRouter(message);
   db.prepare('UPDATE runs SET conversation_id = ?, user_message = ? WHERE id = ?').run(conversationId, message ? String(message) : null, runId);
   if (project.conversation_id !== conversationId) setProjectFields(projectId, { conversation_id: conversationId });
 
@@ -367,7 +378,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   emit('run-updated', { projectId, runId, conversationId, status: 'running' });
   console.log(`Run #${runId} started for project "${project.name}" (${AGENTS[project.agent].label}, ${trigger}).`);
 
-  executeRun(project, runId, ctx).catch((err) => console.error(`Run ${runId} crashed:`, err));
+  executeRun(project, runId, ctx).catch((err) => console.error(`Run ${runId} crashed:`, redact(err.stack ?? err.message)));
   return { runId, conversationId, status: 'running' };
 }
 
@@ -467,7 +478,8 @@ async function executeRun(project, runId, ctx) {
   };
 
   try {
-    if (agent.billing === 'api' && !getSetting('api_key')) throw new RunError('No Claude API key is set. Open Settings and enter your API key.');
+    if (project.agent === 'claude' && !getSetting('api_key')) throw new RunError('No Claude API key is set. Open Settings and enter your API key.');
+    if (project.agent === 'openrouter' && !getSetting('openrouter_key')) throw new RunError(OPENROUTER_NO_KEY);
     let stat = null;
     try {
       stat = fs.statSync(project.folder);
@@ -567,6 +579,14 @@ async function executeRun(project, runId, ctx) {
         ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt,
         resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend, home: account ? extraAccountHome(account) : undefined,
         initialTurnSteps, initialTurnLimited: inFlight.limited,
+        onCost: (total, added) => {
+          const wasPaused = budgetPaused('openrouter');
+          transaction(() => {
+            recordRunCost.run(total, runId);
+            addOpenRouterSpend.run(currentMonthKey(), added);
+          });
+          if (!wasPaused && budgetPaused('openrouter')) emit('budget-paused', { agent: 'openrouter' });
+        },
       }), ctx);
       if (!r) {
         log('warning', 'The agent had still not ended a minute after it was stopped, so the app let go of it.');
@@ -609,14 +629,16 @@ async function executeRun(project, runId, ctx) {
       }
     }
 
-    if (agent.billing === 'api') {
+    if (project.agent === 'openrouter') {
+      cost = r.costTotal ?? null;
+    } else if (agent.billing === 'api') {
       lastTotalCost = r.costTotal;
       const base = sessionMode === 'resumed' ? baseline : 0;
       if (lastTotalCost != null) cost = lastTotalCost >= base - 1e-9 ? lastTotalCost - base : lastTotalCost;
       else if (turns > 0) log('warning', 'The cost of this run could not be read because it ended abruptly.');
     }
 
-    const main = r.outcomes[0];
+    const main = project.agent === 'openrouter' ? r.outcomes.at(-1) : r.outcomes[0];
     if (ctx.stopReason) {
       // status set in finally
     } else if (quotaMessage) {
@@ -635,6 +657,7 @@ async function executeRun(project, runId, ctx) {
     } else if (main === 'max_turns' || main === 'max_budget') {
       status = 'limit_reached';
       if (main === 'max_turns') error = limits.maxTurns ? `Step limit reached (${limits.maxTurns} steps).` : 'The agent stopped at its own step limit.';
+      else if (r.monthlyLimit) error = 'OpenRouter reached its monthly budget cap. Raise it in Settings or wait until next month.';
       else error = budget.fromCap ? `This month's cap for Claude ($${getSetting('monthly_cap_usd')}) was reached during the run.` : `Budget limit for one run reached ($${limits.budgetUsd}).`;
     } else {
       status = 'failed';
@@ -643,7 +666,7 @@ async function executeRun(project, runId, ctx) {
   } catch (err) {
     status = 'failed';
     error = err instanceof RunError ? err.message : `Unexpected error: ${err.message}`;
-    if (!(err instanceof RunError)) console.error(err);
+    if (!(err instanceof RunError)) console.error(redact(err.stack ?? err.message));
   } finally {
     clearTimeout(timer);
     clearInterval(watchdog);
@@ -712,7 +735,7 @@ async function executeRun(project, runId, ctx) {
       `UPDATE runs SET ended_at = ?, status = ?, session_id = ?, session_mode = ?, turns = ?, cost_usd = ?, duration_ms = ?,
        summary = ?, changed_files = ?, memory_written = ?, error = ?, agent_note = ?, agent = ?, model = ?, effort = ?, github = ? WHERE id = ?`
     ).run(
-      now(), status, sessionId, sessionMode, turns, cost == null ? null : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
+      now(), status, sessionId, sessionMode, turns, cost == null || project.agent === 'openrouter' ? cost : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
       summary ? redact(summary) : null, changedFiles ? JSON.stringify(changedFiles) : null,
       JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null,
       github ? JSON.stringify(github) : null, runId
@@ -752,10 +775,10 @@ async function executeRun(project, runId, ctx) {
 
     active.delete(projectId);
     if (!active.size) checkpoint();
-    console.log(`Run #${runId} finished: ${status}${error ? ` (${error.split('\n')[0]})` : ''}, ${turns} steps${cost != null ? `, $${cost.toFixed(4)}` : ''}.`);
+    console.log(redact(`Run #${runId} finished: ${status}${error ? ` (${error.split('\n')[0]})` : ''}, ${turns} steps${cost != null ? `, $${cost.toFixed(4)}` : ''}.`));
 
     const cap = getSetting('monthly_cap_usd');
-    if (agent.billing === 'api' && cap > 0 && monthCost() >= cap && !budgetPaused()) {
+    if (project.agent === 'claude' && cap > 0 && monthCost() >= cap && !budgetPaused()) {
       setSetting('budget_paused_month', currentMonthKey());
       emit('budget-paused', { cap });
     }
