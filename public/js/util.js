@@ -118,16 +118,6 @@ export const timeAgo = (iso) => {
   if (diff < 86400) return `${Math.round(diff / 3600)} h ago`;
   return `${Math.round(diff / 86400)} days ago`;
 };
-/** "now", "5m", "3h", "2d" for the sidebar. */
-export const shortAgo = (iso) => {
-  if (!iso) return '';
-  const diff = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (diff < 60) return 'now';
-  if (diff < 3600) return `${Math.round(diff / 60)}m`;
-  if (diff < 86400) return `${Math.round(diff / 3600)}h`;
-  return `${Math.round(diff / 86400)}d`;
-};
-
 const AGENT_LABELS = Object.fromEntries(AGENTS.map(({ id, label }) => [id, label]));
 const agentClass = (agent) => (Object.hasOwn(AGENT_LABELS, agent) ? agent : 'claude');
 export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
@@ -201,6 +191,12 @@ const PATHS = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   spark: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/>',
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+  chart: '<path d="M5 19v-5m7 5V5m7 14V9"/>',
+  chevrons: '<path d="m8 9 4-4 4 4m-8 6 4 4 4-4"/>',
+  'pull-request': '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/><path d="M6 7v10M11 5h3a4 4 0 0 1 4 4v8m-4-15-3 3 3 3"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2m0 3h.01"/>',
+  'sign-out': '<path d="M10 4H5v16h5m5-12 4 4-4 4m4-4H9"/>',
 };
 
 export const icon = (name, size = 16) =>

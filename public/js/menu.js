@@ -5,11 +5,11 @@ import { esc, icon } from './util.js';
 let open = null; // { el, anchor, close }
 
 /**
- * Opens a menu under `anchor`. `items`: { label, icon?, danger?, run() }, or { heading } for a line of text above the
+ * Opens a menu at `anchor`. `items`: { label, icon?, danger?, run() }, or { heading } for a line of text above the
  * items it names. Opening it again while it is open closes it. `onClose` is called once it is closed (before the
  * chosen item runs; closed by a press elsewhere, once that press is over).
  */
-export function openMenu(anchor, items, { onClose = () => {} } = {}) {
+export function openMenu(anchor, items, { onClose = () => {}, align = 'right', above = false } = {}) {
   const again = open?.anchor === anchor;
   open?.close(false);
   if (again) return;
@@ -17,6 +17,7 @@ export function openMenu(anchor, items, { onClose = () => {} } = {}) {
   const el = document.createElement('div');
   el.className = 'menu';
   el.setAttribute('role', 'menu');
+  el.setAttribute('aria-label', anchor.getAttribute('aria-label') || anchor.textContent.trim());
   el.innerHTML = items
     .map((item, i) =>
       item.heading
@@ -24,8 +25,9 @@ export function openMenu(anchor, items, { onClose = () => {} } = {}) {
         : `<button type="button" role="menuitem" class="menu-item ${item.danger ? 'danger' : ''}" data-i="${i}">${item.icon ? icon(item.icon, 15) : ''}<span>${esc(item.label)}</span></button>`
     )
     .join('');
-  document.body.append(el);
-  place(el, anchor);
+  const container = anchor.closest('[aria-modal="true"]') ?? document.body;
+  container.append(el);
+  place(el, anchor, { align, above });
   const buttons = [...el.querySelectorAll('.menu-item')];
 
   /** `afterPointer`: closed by a press elsewhere, `onClose` waits until that press is over (see outside). */
@@ -95,13 +97,17 @@ export function openMenu(anchor, items, { onClose = () => {} } = {}) {
 }
 
 /** Under its button, aligned to its right edge; above it when there is no room below; always on the screen. */
-function place(el, anchor) {
+function place(el, anchor, { align, above }) {
   const a = anchor.getBoundingClientRect();
   const m = el.getBoundingClientRect();
   const gap = 4;
-  let top = a.bottom + gap;
-  if (top + m.height > window.innerHeight - 8 && a.top - gap - m.height > 8) top = a.top - gap - m.height;
-  const left = Math.max(8, Math.min(a.right - m.width, window.innerWidth - m.width - 8));
+  const spaceAbove = a.top - gap - 8;
+  const spaceBelow = window.innerHeight - a.bottom - gap - 8;
+  const placeAbove = above || (m.height > spaceBelow && spaceAbove > spaceBelow);
+  const maxHeight = Math.max(0, placeAbove ? spaceAbove : spaceBelow);
+  el.style.maxHeight = `${maxHeight}px`;
+  const top = placeAbove ? a.top - gap - Math.min(m.height, maxHeight) : a.bottom + gap;
+  const left = Math.max(8, Math.min(align === 'left' ? a.left : a.right - m.width, window.innerWidth - m.width - 8));
   el.style.top = `${Math.max(8, top)}px`;
   el.style.left = `${left}px`;
 }
@@ -112,4 +118,4 @@ export function closeMenu() {
 }
 
 /** Whether a menu is open: what it was opened for is not drawn anew under it meanwhile. */
-export const menuOpen = () => Boolean(open);
+export const menuOpen = (within) => Boolean(open && (!within || within.contains(open.anchor)));
