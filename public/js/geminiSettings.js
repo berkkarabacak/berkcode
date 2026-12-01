@@ -31,7 +31,7 @@ export function wireGeminiSettings(panel, { loadAgents, serverMode, onStatus }) 
       : '<dt>Status</dt><dd>Gemini CLI is not installed.</dd>';
     $('[data-gemini-sign-in]', panel).innerHTML = `
       ${!gemini.installed && !serverMode ? `<p>Install Gemini CLI in a terminal.</p><p><code>${esc(gemini.install_command)}</code></p>` : ''}
-      <p class="small">${serverMode ? 'The server administrator runs this command for the Main account.' : 'Run this command in a terminal for the Main account.'} Choose <b>Sign in with Google</b>. Open the link Gemini shows, copy the authorization code into the terminal, then use <b>Check again</b>.</p>
+      <p class="small">${serverMode ? 'The server administrator runs this command for the Main account.' : 'Run this command in a terminal for the Main account.'} If asked, choose <b>Sign in with Google</b>. Open the link Gemini shows, copy the authorization code into the terminal, then use <b>Check again</b>.</p>
       <p><code>${esc(gemini.login_command)}</code></p>`;
     onStatus();
   }

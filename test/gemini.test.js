@@ -170,6 +170,21 @@ test('starts fresh with the full prompt if Gemini has lost the previous session'
   assert.equal(starts().at(-1).model, 'auto');
 });
 
+test('simultaneous Gemini chats on one account write to their own project memories', async () => {
+  const first = project('parallel-first');
+  const second = project('parallel-second');
+  const runs = await Promise.all([send(first, 'Build the first project.'), send(second, 'Build the second project.')]);
+  for (const run of runs) assert.equal(run.status, 'success', run.error);
+  const progress = (p) => getEntry(p.id, '/memories/progress.md').content;
+  assert.match(progress(first), /wrote hello\.txt in parallel-first/);
+  assert.doesNotMatch(progress(first), /parallel-second/);
+  assert.match(progress(second), /wrote hello\.txt in parallel-second/);
+  assert.doesNotMatch(progress(second), /parallel-first/);
+  const settings = fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8');
+  assert.match(settings, /\$RUNNER_GEMINI_MEMORY_URL/);
+  assert.doesNotMatch(settings, /127\.0\.0\.1.*\/mcp\//);
+});
+
 test('Stop, the step and time limits, and the stuck check end Gemini runs', async () => {
   const p = project('limits');
   let start = sendMessage(p.id, '[fake:hang] Stop me.');

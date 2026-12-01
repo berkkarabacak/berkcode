@@ -1,7 +1,7 @@
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { geminiUsageLimit } from './usageLimit.js';
-import { geminiCommand, geminiConfig, geminiStatus, GEMINI_SIGN_IN, GEMINI_UNAVAILABLE, invalidateGeminiStatus, isGeminiAuthError } from './geminiInfo.js';
+import { ensureGeminiSettings, geminiCommand, geminiEnv, geminiStatus, GEMINI_SIGN_IN, GEMINI_UNAVAILABLE, invalidateGeminiStatus, isGeminiAuthError } from './geminiInfo.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
@@ -33,7 +33,6 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
   const safe = (value) => redact(String(value ?? '').replaceAll(grant.url, '[memory address]')
     .replace(/(?:\bAIza[\w-]{30,}|\bya29\.[\w.-]+|\b1\/\/[\w-]{15,})/g, '[REDACTED]'));
   const rules = systemAppend.trim().replaceAll(MEMORY_TOOL, 'memory').replaceAll(SEARCH_TOOL, 'memory_search');
-  let config;
   let child;
   let steps = initialTurnSteps;
   let limited = initialTurnLimited;
@@ -41,12 +40,13 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
   ctx.conversation = { interrupt };
   ctx.abort.signal.addEventListener('abort', interrupt);
 
-  const runTurn = (text, sessionId) => new Promise((resolve) => {
+  const runTurn = (text, sessionId, env) => new Promise((resolve) => {
     const turn = { sessionId: null, status: null, error: '', stderr: '', answer: '', limit: null, forcedLimit: false, switched: false };
+    // The pinned CLI loads user settings first. Then --skip-trust enables tools in the project folder.
     const args = ['--output-format', 'stream-json', '--skip-trust', '--approval-mode', 'yolo', '--model', model,
       '--allowed-mcp-server-names', MEMORY_SERVER, ...(sessionId ? ['--resume', sessionId] : [])];
     const processHandle = spawn(cmd.command, [...cmd.args, ...args], {
-      cwd: folder, env: config.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
+      cwd: folder, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',
     });
     child = processHandle;
     if (ctx.stopReason) interrupt();
@@ -133,11 +133,12 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
   });
 
   try {
-    config = geminiConfig(home, { memoryUrl: grant.url });
+    ensureGeminiSettings(home);
+    const env = geminiEnv(home, grant.url);
     let sessionId = resumeId || null;
     let text = sessionId ? prompt : freshPrompt;
     while (text && !ctx.stopReason) {
-      const turn = await runTurn(text, sessionId);
+      const turn = await runTurn(text, sessionId, env);
       const problem = turn.error || turn.stderr.trim().split('\n').at(-1) || `Gemini CLI stopped (exit code ${turn.code ?? 'unknown'}).`;
       const diagnostic = { type: turn.errorType, message: `${turn.error}\n${turn.stderr}` };
       if (!ctx.stopReason && sessionId && (turn.switched || (!turn.sessionId && /error resuming session/i.test(diagnostic.message)))) {
@@ -177,7 +178,6 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
     ctx.conversation = null;
     ctx.abort.signal.removeEventListener('abort', interrupt);
     grant.revoke();
-    config?.cleanup();
   }
   return out;
 }

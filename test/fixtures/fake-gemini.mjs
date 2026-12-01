@@ -7,18 +7,22 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const args = process.argv.slice(2);
 const home = process.env.GEMINI_CLI_HOME;
-const settings = JSON.parse(fs.readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, 'utf8'));
+const settingsFile = path.join(home, '.gemini', 'settings.json');
+const settings = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, 'utf8')) : null;
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const arg = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : null;
-assert.equal(settings.security.auth.selectedType, 'oauth-personal');
-assert.equal(settings.security.auth.enforcedType, 'oauth-personal');
 assert.equal(Boolean(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_CLOUD_ACCESS_TOKEN), false);
+assert.equal(process.env.GEMINI_CLI_TRUST_WORKSPACE, 'false');
+if (settings) {
+  assert.equal(settings.security.auth.selectedType, 'oauth-personal');
+  assert.equal(settings.security.auth.enforcedType, 'oauth-personal');
+}
 
 if (args.includes('--version')) {
   console.log('0.71.1');
 } else if (args[0] === 'models') {
   assert.equal(arg('--output-format'), 'json');
-  if (!settings.security.auth.useExternal && process.env.FAKE_GEMINI_REVOKED === '1') {
+  if (settings && process.env.FAKE_GEMINI_REVOKED === '1') {
     process.stderr.write('Manual authorization is required but the current session is non-interactive.\n');
     process.exitCode = 1;
   } else console.log(JSON.stringify([{ id: 'auto', name: 'Auto' }, { id: 'gemini-2.5-pro', name: 'Gemini Pro' }]));
@@ -33,7 +37,8 @@ async function chat() {
   assert.equal(arg('--allowed-mcp-server-names'), 'agent_memory');
   assert.equal(settings.security.auth.useExternal, false);
   const model = arg('--model');
-  const url = settings.mcpServers.agent_memory.httpUrl;
+  assert.equal(settings.mcpServers.agent_memory.httpUrl, '$RUNNER_GEMINI_MEMORY_URL');
+  const url = process.env.RUNNER_GEMINI_MEMORY_URL;
   const resume = arg('--resume');
   const cwd = process.cwd();
   process.stdin.setEncoding('utf8');
@@ -99,7 +104,7 @@ async function chat() {
   const memory = (input, id) => call('tools/call', { name: 'memory', arguments: input }, id);
   const result = await memory({ command: 'view', path: '/memories/progress.md' }, 2);
   const lines = (result.content[0].text.match(/^\s*\d+\t/gm) ?? []).length;
-  const input = { command: 'insert', path: '/memories/progress.md', insert_line: lines, insert_text: '\n## 2026-12-01 10:00 — Fake Gemini work\n- Done: wrote hello.txt\n- Next step: polish\n' };
+  const input = { command: 'insert', path: '/memories/progress.md', insert_line: lines, insert_text: `\n## 2026-12-01 10:00 — Fake Gemini work\n- Done: wrote hello.txt in ${path.basename(cwd)}\n- Next step: polish\n` };
   use('mcp_agent_memory_memory', input);
   await memory(input, 3);
   output('Progress saved.');
