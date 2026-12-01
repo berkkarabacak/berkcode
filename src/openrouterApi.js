@@ -4,8 +4,9 @@ import { getSetting } from './settings.js';
 const api = () => (process.env.RUNNER_OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
 export const OPENROUTER_PREFERRED_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
 export const OPENROUTER_NO_KEY = 'No OpenRouter key is saved. Add one in Settings.';
+export const OPENROUTER_CONTEXT_LIMIT = 'This chat is too long for the OpenRouter model. Try a shorter request or choose a model with a larger context window in Setup.';
 
-export function openRouterProblem(status, detail = '') {
+function openRouterProblem(status, detail) {
   switch (status) {
     case 401: return 'OpenRouter rejected the API key. Check or replace it in Settings.';
     case 402: return 'OpenRouter has no credit available for this request. Add credit or check the key’s spending limit.';
@@ -19,6 +20,19 @@ export function openRouterProblem(status, detail = '') {
   return status >= 500 ? 'OpenRouter could not complete the request. Try again later.' : 'OpenRouter could not use this request. Check the model in Setup.';
 }
 
+export function openRouterResponseError(status, error, retryAfter) {
+  const detail = error?.message ?? '';
+  const contextLimit = ![401, 402, 403, 429].includes(status) && /context[ _-]+(?:length|window|limit)|(?:prompt|input) (?:is )?too long/i
+    .test([error?.code, detail, error?.metadata?.raw].join(' '));
+  return Object.assign(new Error(contextLimit ? OPENROUTER_CONTEXT_LIMIT : openRouterProblem(status, detail)), {
+    status, contextLimit, retryAfter, retryable: !contextLimit && (status === 429 || (status >= 500 && status <= 599)),
+  });
+}
+
+export function openRouterConnectionError() {
+  return Object.assign(new Error('The connection to OpenRouter was interrupted. Try again later.'), { retryable: true });
+}
+
 async function request(endpoint, { key, body, signal = AbortSignal.timeout(8000) } = {}) {
   const headers = { 'X-OpenRouter-Title': 'Claude Agent Runner' };
   if (key) headers.Authorization = `Bearer ${key}`;
@@ -30,11 +44,11 @@ async function request(endpoint, { key, body, signal = AbortSignal.timeout(8000)
     });
   } catch {
     signal.throwIfAborted();
-    throw new Error('Could not connect to OpenRouter. Try again later.');
+    throw openRouterConnectionError();
   }
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    throw Object.assign(new Error(openRouterProblem(response.status, data?.error?.message)), { status: response.status });
+    throw openRouterResponseError(response.status, data?.error, response.headers.get('retry-after'));
   }
   return response;
 }
@@ -70,6 +84,7 @@ export function listOpenRouterModels({ refresh = false } = {}) {
       const models = data.filter((m) => typeof m.id === 'string' && m.supported_parameters?.includes('tools')).map((m) => ({
         id: m.id,
         name: m.name || m.id,
+        context_length: Number.isSafeInteger(m.context_length) && m.context_length > 0 ? m.context_length : null,
         input_price: pricePerMillion(m.pricing?.prompt),
         output_price: pricePerMillion(m.pricing?.completion),
       }));

@@ -569,14 +569,16 @@ async function executeRun(project, runId, ctx) {
         recordRunAccounts.run(usedLabels.join(' → '), runId);
       }
 
-      const freshBody = inFlight.message ? buildChatPrompt(fresh, inFlight.message) : buildPrompt(fresh);
       const handoff = accountChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
       const githubNote = githubRun ? githubRun.prompt + '\n\n' : '';
-      const freshPrompt = githubNote + (project.agent === 'kimi' ? kimiRules : '') + freshBody + handoff;
+      const buildFreshPrompt = (current) => githubNote + (project.agent === 'kimi' ? kimiRules : '') +
+        (inFlight.message ? buildChatPrompt(current, inFlight.message) : buildPrompt(current)) + handoff;
+      const freshPrompt = buildFreshPrompt(fresh);
       const prompt = resumeId && chat ? githubNote + chatTurnPrompt(fresh, ctx.message) : freshPrompt;
       log('prompt', prompt);
       r = await unlessAbandoned(ADAPTERS[project.agent]({
         ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt,
+        freshPromptForTurn: () => buildFreshPrompt(getProject(projectId) ?? fresh),
         resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend, home: account ? extraAccountHome(account) : undefined,
         initialTurnSteps, initialTurnLimited: inFlight.limited,
         onCost: (total, added) => {

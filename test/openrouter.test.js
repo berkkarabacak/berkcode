@@ -21,6 +21,10 @@ const memory = 'mcp__agent_memory__memory';
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-openrouter-'));
 const data = path.join(temp, 'data');
 const requests = [];
+const requestTimes = [];
+const generationCosts = new Map();
+const generationLookups = [];
+const requestCount = (task) => requests.filter(({ messages }) => messages.findLast(({ role }) => role === 'user').content.includes(task)).length;
 let requestedStop;
 let requestClosed = false;
 let catalogHasPreferred = true;
@@ -47,11 +51,11 @@ function fakeOpenRouter() {
     assert.equal(req.query.supported_parameters, 'tools');
     assert.equal(req.headers.authorization, undefined);
     modelRequestCount++;
-    const item = (id, supported_parameters, prompt = '0.00000010') => ({
-      id, name: id, supported_parameters, pricing: { prompt, completion: '0.00000025' },
+    const item = (id, supported_parameters, prompt = '0.00000010', context_length = 20_000) => ({
+      id, name: id, supported_parameters, context_length, pricing: { prompt, completion: '0.00000025' },
     });
     res.json({ data: [
-      ...(catalogHasPreferred ? [item(model, ['tools'], '0.0000004')] : []),
+      ...(catalogHasPreferred ? [item(model, ['tools'], '0.0000004', 1_000_000)] : []),
       item(cheap, ['tools']), item('fixture/no-tools', []),
     ] });
   });
@@ -61,12 +65,15 @@ function fakeOpenRouter() {
   };
   app.get('/api/v1/key', auth, (_, res) => res.json({ data: { limit_remaining: 8.5, label: key } }));
   app.get('/api/v1/generation', auth, (req, res) => {
-    assert.equal(req.query.id, requestedStop);
-    res.json({ data: { total_cost: 0.000017 } });
+    generationLookups.push(req.query.id);
+    if (!generationCosts.has(req.query.id)) return res.status(404).json({});
+    res.json({ data: { total_cost: generationCosts.get(req.query.id) } });
   });
   app.post('/api/v1/chat/completions', auth, (req, res) => {
     const { messages, tools, provider, stream: streaming } = req.body;
     assert.equal(streaming, true);
+    assert.equal(req.body.usage, undefined);
+    assert.equal(req.body.stream_options, undefined);
     assert.deepEqual(provider, { require_parameters: true });
     assert.ok(tools.every(({ function: tool }) => tool.parameters.type === 'object'));
     assert.equal(JSON.stringify(messages).includes(key), false);
@@ -74,11 +81,23 @@ function fakeOpenRouter() {
     const task = messages.findLast(({ role }) => role === 'user').content;
     const last = messages.at(-1);
     const id = `gen-${requests.push(req.body)}`;
+    requestTimes.push(Date.now());
     const status = task.match(/Test HTTP (\d{3})/)?.[1];
     if (status) return res.status(Number(status)).json({ error: { code: Number(status), message: `No endpoints support tool use. ${key}` } });
+    if (task.includes('Wait to retry')) return res.set('Retry-After', '120').status(429).json({ error: { code: 429 } });
+    if (task.includes('Recover transient failures')) {
+      const attempt = requestCount('Recover transient failures');
+      if (attempt === 1) return res.set('Retry-After', '1').status(429).json({ error: { code: 429 } });
+      if (attempt === 2) return res.status(503).json({ error: { code: 503 } });
+      if (attempt === 3) return req.socket.destroy();
+    }
+    if (task.includes('Provider context limit')) {
+      return res.status(400).json({ error: { code: 'context_length_exceeded', message: `Maximum context length exceeded. ${key}` } });
+    }
     const send = stream(res, id);
     if (task.includes('Hold the stream')) {
       requestedStop = id;
+      generationCosts.set(id, 0.000017);
       send(delta({ role: 'assistant', content: 'Starting…' }));
       res.once('close', () => { requestClosed = true; });
       return;
@@ -89,6 +108,34 @@ function fakeOpenRouter() {
       send({ choices: [], usage: { cost } });
       res.end('data: [DONE]\r\n\r\n');
     };
+    if (task.includes('Missing usage after finish')) {
+      generationCosts.set(id, 0.000023);
+      send(delta({ content: 'Finished before usage arrived.' }, 'stop'));
+      res.write(': end of reply\r\n\r\n', () => res.destroy());
+      return;
+    }
+    if (task.includes('Bill a partial stream') && requestCount('Bill a partial stream') === 1) {
+      generationCosts.set(id, 0.000021);
+      send(delta({ tool_calls: [toolCall('unfinished', 'Write', { file_path: 'unfinished.txt', content: 'ignored' }, 0)] }));
+      return res.end();
+    }
+    if (task.includes('Trim tool history')) {
+      const results = messages.filter((message) => message.role === 'tool').length;
+      if (results >= 6) return finish('Read all six files.', 0.000001);
+      send(delta({ tool_calls: [toolCall(`read-${results}`, 'Read', { file_path: `read-${results}.txt` }, 0)] }, 'tool_calls'));
+      send({ choices: [], usage: { cost: 0.000001 } });
+      return res.end('data: [DONE]\r\n\r\n');
+    }
+    if (task.includes('Seed long history')) return finish('An earlier long reply. '.repeat(1700), 0.000001);
+    if (task.includes('Resume after context reset')) return finish('Continued with project memory.', 0.000001);
+    if (task.includes('Context after tool work')) {
+      const calls = task.includes('before repeating any steps')
+        ? [toolCall('allowed', 'List', {}, 0), toolCall('over-limit', 'Write', { file_path: 'over-limit.txt', content: 'ignored' }, 1)]
+        : [0, 1, 2].map((i) => toolCall(`read-${i}`, 'Read', { file_path: `read-${i}.txt` }, i));
+      send(delta({ tool_calls: calls }, 'tool_calls'));
+      send({ choices: [], usage: { cost: 0.000001 } });
+      return res.end('data: [DONE]\r\n\r\n');
+    }
     if (last.role === 'tool') {
       if (task.includes('Use file tools')) {
         const previous = messages.findLast(({ role, tool_calls }) => role === 'assistant' && tool_calls?.length);
@@ -233,6 +280,7 @@ test('OpenRouter checks masked keys and lists tool-capable models even before a 
   assert.equal(unauthenticated.default_model, model);
   assert.ok(Math.abs(unauthenticated.models[0].input_price - 0.1) < 1e-12);
   assert.equal(unauthenticated.models[0].output_price, 0.25);
+  assert.equal(unauthenticated.models[0].context_length, 20_000);
   assert.equal((await call('GET', '/api/state')).settings.openrouter_monthly_cap_usd, 20);
 
   catalogHasPreferred = false;
@@ -337,14 +385,118 @@ test('The shared time limit and stuck check stop an OpenRouter stream', async ()
 });
 
 test('OpenRouter explains HTTP failures without printing the response body', async () => {
-  for (const [status, message] of [[401, /rejected the API key/], [402, /no credit/], [429, /limiting requests/], [404, /supports tools/]]) {
+  for (const [status, message, attempts] of [
+    [401, /rejected the API key/, 1], [402, /no credit/, 1], [403, /refused access/, 1], [404, /supports tools/, 1],
+    [429, /limiting requests/, 4], [500, /could not complete/, 4],
+  ]) {
     const p = await project(`OpenRouter HTTP ${status}`);
-    const { run } = await ended(await chat(p, `Test HTTP ${status}`));
+    const task = `Test HTTP ${status}`;
+    const { run } = await ended(await chat(p, task));
     assert.equal(run.status, 'failed');
     assert.match(run.error, message);
     assert.equal(run.cost_usd, null);
+    assert.equal(requestCount(task), attempts);
   }
   assert.equal(output.includes(key), false);
+});
+
+test('A long OpenRouter chat trims older tool output and keeps recent results paired with their calls', async () => {
+  const p = await project('OpenRouter compacted history', { model: cheap });
+  for (let i = 0; i < 6; i++) {
+    await fs.writeFile(path.join(p.folder, `read-${i}.txt`), `File ${i} output.\n${'content '.repeat(1250)}`);
+  }
+  const { run } = await ended(await chat(p, 'Trim tool history.'));
+  assert.equal(run.status, 'success', run.error);
+  assert.equal(run.turns, 6);
+  const { messages } = requests.at(-1);
+  const calls = messages.flatMap((message) => message.tool_calls ?? []).map((call) => call.id);
+  const outputs = messages.filter((message) => message.role === 'tool');
+  assert.deepEqual(outputs.map((message) => message.tool_call_id), calls);
+  assert.match(outputs[0].content, /^\[older output removed: 100\d\d characters\]$/);
+  assert.ok(outputs.slice(-3).every((message) => message.content.length > 10_000));
+  const resumed = (await ended(await chat(p, 'Check retained tool history.'))).run;
+  assert.equal(resumed.session_id, run.session_id);
+  assert.equal(requests.at(-1).messages.find((message) => message.tool_call_id === 'read-0').content, outputs[0].content);
+});
+
+test('An oversized resume starts fresh with the project memory and the latest request', async () => {
+  const p = await project('OpenRouter context reset', { model: cheap, brief: 'Remember the project marker for the next turn.' });
+  const first = (await ended(await chat(p, 'Seed long history.'))).run;
+  assert.equal(first.status, 'success', first.error);
+  const before = requests.length;
+  const task = 'Resume after context reset. ' + 'Keep this current message. '.repeat(500);
+  const { run, logs } = await ended(await chat(p, task));
+  assert.equal(run.status, 'success', run.error);
+  assert.notEqual(run.session_id, first.session_id);
+  assert.equal(run.session_mode, 'fresh (resume failed)');
+  assert.equal(requests.length, before + 1);
+  assert.match(logs.find((line) => /grew too long/.test(line.content)).content, /Starting a fresh session with the project memory/);
+  const { messages } = requests.at(-1);
+  assert.deepEqual(messages.map((message) => message.role), ['system', 'user']);
+  assert.match(messages[1].content, /Remember the project marker/);
+  assert.ok(messages[1].content.endsWith(task.trimEnd() + '\n'));
+});
+
+test('A context reset mid-turn keeps the active task and the remaining step budget', async () => {
+  const p = await project('OpenRouter context after tools', { model: cheap });
+  await call('PUT', `/api/projects/${p.id}`, { turn_limit: 4 });
+  for (let i = 0; i < 3; i++) await fs.writeFile(path.join(p.folder, `read-${i}.txt`), 'content '.repeat(2750));
+  const { run } = await ended(await chat(p, 'Context after tool work.'));
+  assert.equal(run.status, 'limit_reached', run.error);
+  assert.match(run.error, /Step limit/);
+  assert.equal(run.turns, 4);
+  assert.equal(run.cost_usd, 0.000002);
+  assert.equal(requestCount('Context after tool work'), 2);
+  assert.match(requests.at(-1).messages.at(-1).content, /Check the project files and memory before repeating any steps/);
+  await assert.rejects(fs.access(path.join(p.folder, 'over-limit.txt')), { code: 'ENOENT' });
+});
+
+test('OpenRouter explains a context-length rejection and does not retry the same prompt', async () => {
+  const p = await project('OpenRouter provider context');
+  const { run } = await ended(await chat(p, 'Provider context limit.'));
+  assert.equal(run.status, 'failed');
+  assert.match(run.error, /too long for the OpenRouter model.*shorter request.*larger context window/);
+  assert.equal(requestCount('Provider context limit'), 1);
+});
+
+test('OpenRouter records streaming usage and retries transient failures without billing duplicate replies', async () => {
+  const p = await project('OpenRouter transient failures');
+  const before = requests.length;
+  const lookups = generationLookups.length;
+  const { run, logs } = await ended(await chat(p, 'Recover transient failures.'));
+  assert.equal(run.status, 'success', run.error);
+  assert.equal(run.cost_usd, 0.000045);
+  assert.equal(requestCount('Recover transient failures'), 4);
+  assert.deepEqual(requests.slice(before).map((body) => body.messages), Array(4).fill(requests[before].messages));
+  assert.ok(requestTimes[before + 1] - requestTimes[before] >= 900, 'the 429 Retry-After is respected');
+  assert.equal(logs.filter((line) => /Retrying in/.test(line.content)).length, 3);
+  assert.equal(generationLookups.length, lookups, 'a stream with usage needs no generation lookup');
+});
+
+test('Generation accounting covers missing usage and paid partial replies without replaying tools', async () => {
+  const p = await project('OpenRouter generation fallback');
+  const lookups = generationLookups.length;
+  const completed = (await ended(await chat(p, 'Missing usage after finish.'))).run;
+  assert.equal(completed.status, 'success', completed.error);
+  assert.equal(completed.cost_usd, 0.000023);
+  assert.equal(requestCount('Missing usage after finish'), 1);
+  const partial = (await ended(await chat(p, 'Bill a partial stream.'))).run;
+  assert.equal(partial.status, 'success', partial.error);
+  assert.ok(Math.abs(partial.cost_usd - 0.000066) < 1e-12);
+  assert.equal(requestCount('Bill a partial stream'), 2);
+  assert.equal(generationLookups.length, lookups + 2);
+  await assert.rejects(fs.access(path.join(p.folder, 'unfinished.txt')), { code: 'ENOENT' });
+});
+
+test('Stop cancels a capped Retry-After wait before another request', async () => {
+  const p = await project('OpenRouter stopped during retry');
+  const run = await chat(p, 'Wait to retry.');
+  await until(async () => (await details(run)).logs.some((line) => /Retrying in 10s/.test(line.content)), 'the capped retry delay');
+  const at = Date.now();
+  await call('POST', `/api/projects/${p.id}/stop`);
+  assert.equal((await ended(run)).run.status, 'stopped');
+  assert.ok(Date.now() - at < 7_000, 'Stop cancels the wait');
+  assert.equal(requestCount('Wait to retry'), 1);
 });
 
 test('OpenRouter respects step and session budget limits, then pauses at its own monthly cap', async () => {

@@ -1,14 +1,47 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { db } from '../db.js';
 import { getSetting } from '../settings.js';
 import { redact } from '../redact.js';
 import { budgetPaused } from '../projects.js';
-import { listOpenRouterModels, openRouterCompletion, openRouterGenerationCost, openRouterProblem, OPENROUTER_NO_KEY } from '../openrouterApi.js';
+import {
+  listOpenRouterModels, openRouterCompletion, openRouterConnectionError, openRouterGenerationCost, openRouterResponseError,
+  OPENROUTER_CONTEXT_LIMIT, OPENROUTER_NO_KEY,
+} from '../openrouterApi.js';
 import { openRouterTools } from './openrouterTools.js';
 
 const readSession = db.prepare('SELECT model, messages FROM openrouter_sessions WHERE project_id = ? AND session_id = ?');
 const saveSession = db.prepare(`INSERT INTO openrouter_sessions(project_id, session_id, model, messages) VALUES (?, ?, ?, ?)
   ON CONFLICT(project_id) DO UPDATE SET session_id = excluded.session_id, model = excluded.model, messages = excluded.messages`);
+const DEFAULT_CONTEXT = 32_768;
+const RECENT_TOOL_OUTPUTS = 3;
+const MAX_RETRIES = 3;
+const MAX_RETRY_WAIT_MS = 10_000;
+
+// Each provider has its own tokenizer. UTF-8 bytes give a rough estimate for text, code and tool schemas.
+const estimateTokens = (value) => Math.ceil(Buffer.byteLength(JSON.stringify(value)) / 3) + 4;
+
+function fitHistory(history, fixedTokens, limit) {
+  let tokens = fixedTokens + history.reduce((sum, message) => sum + estimateTokens(message), 0);
+  if (tokens <= limit) return true;
+  const toolOutputs = history.filter((message) => message.role === 'tool');
+  for (const message of toolOutputs.slice(0, -RECENT_TOOL_OUTPUTS)) {
+    if (/^\[older output removed: \d+ characters\]$/.test(message.content)) continue;
+    const note = `[older output removed: ${message.content.length} characters]`;
+    if (Buffer.byteLength(note) >= Buffer.byteLength(message.content)) continue;
+    const before = estimateTokens(message);
+    message.content = note;
+    tokens -= before - estimateTokens(message);
+    if (tokens <= limit) return true;
+  }
+  return false;
+}
+
+function retryWait(retryAfter, retry) {
+  const header = retryAfter?.trim();
+  const requested = header && /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  return Math.min(MAX_RETRY_WAIT_MS, Math.max(250 * 2 ** retry, requested || 0));
+}
 
 async function* events(body) {
   const decoder = new TextDecoder();
@@ -53,8 +86,9 @@ function streamMessage() {
         reasoning.set(index, combined);
       }
     },
+    get finished() { return Boolean(finish); },
     complete() {
-      if (!finish || finish === 'error') throw new Error('OpenRouter stopped before finishing its reply. Try again.');
+      if (!finish || finish === 'error') throw openRouterConnectionError();
       if (finish === 'length') throw new Error('The OpenRouter reply was cut short. Try a smaller task or start a fresh chat.');
       if (finish === 'content_filter') throw new Error('OpenRouter blocked this reply.');
       const message = { role: 'assistant', content: content || null };
@@ -76,14 +110,22 @@ async function complete(key, body, signal, touch, recordCost) {
     const response = await openRouterCompletion(key, body, signal);
     started = true;
     const message = streamMessage();
-    for await (const event of events(response.body)) {
-      id = event.id ?? id;
-      if (typeof event.usage?.cost === 'number' && Number.isFinite(event.usage.cost)) cost = event.usage.cost;
-      if (event.error) throw new Error(openRouterProblem(Number(event.error.code), event.error.message));
-      if (event.choices?.[0]) {
-        touch();
-        message.add(event.choices[0]);
+    try {
+      // OpenRouter sends usage automatically. It can arrive in a separate chunk after the finish reason.
+      for await (const event of events(response.body)) {
+        id = event.id ?? id;
+        if (typeof event.usage?.cost === 'number' && Number.isFinite(event.usage.cost)) cost = event.usage.cost;
+        if (event.error) throw openRouterResponseError(Number(event.error.code), event.error, response.headers.get('retry-after'));
+        if (event.choices?.[0]) {
+          touch();
+          message.add(event.choices[0]);
+        }
       }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof TypeError)) throw error;
+      // A broken stream after a finished reply may only be missing its usage chunk.
+      if (!message.finished) throw openRouterConnectionError();
     }
     return message.complete();
   } finally {
@@ -92,8 +134,25 @@ async function complete(key, body, signal, touch, recordCost) {
   }
 }
 
+async function completeWithRetry({ key, body, signal, touch, log, recordCost, budgetReached }) {
+  for (let retry = 0; ; retry++) {
+    signal.throwIfAborted();
+    if (budgetReached()) return null;
+    try {
+      return await complete(key, body, signal, touch, recordCost);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!error.retryable || retry >= MAX_RETRIES) throw error;
+      if (budgetReached()) return null;
+      const wait = retryWait(error.retryAfter, retry);
+      log('warning', `OpenRouter could not finish this request. Retrying in ${Math.ceil(wait / 100) / 10}s (${retry + 1} of ${MAX_RETRIES}).`);
+      await delay(wait, undefined, { signal });
+    }
+  }
+}
+
 export async function runOpenRouterConversation({ ctx, projectId, runId, folder, limits, prompt, freshPrompt = prompt,
-  resumeId, log, memoryWritten, systemAppend, onTurnEnd, onCost }) {
+  freshPromptForTurn, resumeId, log, memoryWritten, systemAppend, onTurnEnd, onCost }) {
   const out = { sessionId: null, resumed: Boolean(resumeId), outcomes: [], summary: null, turns: 0,
     error: null, fatal: false, costTotal: null, model: limits.model, monthlyLimit: false };
   const key = getSetting('openrouter_key');
@@ -119,20 +178,24 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
     });
     signal.throwIfAborted();
     out.model ||= catalog?.default_model;
-    if (!out.model || (catalog && !catalog.models.some((m) => m.id === out.model))) {
+    const model = catalog?.models.find((m) => m.id === out.model);
+    if (!out.model || (catalog && !model)) {
       throw new Error('This OpenRouter model is unavailable for tool calls. Choose a tool-capable model in Setup.');
     }
 
     const saved = resumeId && readSession.get(projectId, resumeId);
     out.resumed = Boolean(saved && saved.model === out.model);
-    const history = out.resumed ? JSON.parse(saved.messages) : [];
+    let history = out.resumed ? JSON.parse(saved.messages) : [];
     if (resumeId && !out.resumed) log('warning', 'The previous OpenRouter session could not be continued. Starting a fresh session with the project memory.');
-    const sessionId = out.resumed ? resumeId : randomUUID();
+    let sessionId = out.resumed ? resumeId : randomUUID();
     const tools = openRouterTools({ projectId, runId, folder, signal, log, memoryWritten, safe });
     const system = { role: 'system', content: `You are a coding agent. Use the supplied tools to inspect and change the project.\n\n${systemAppend}` };
+    const contextLimit = Math.floor((model?.context_length ?? DEFAULT_CONTEXT) * 0.75);
+    const fixedTokens = estimateTokens(system) + estimateTokens(tools.definitions);
     const persist = () => {
       saveSession.run(projectId, sessionId, out.model, JSON.stringify(history));
       out.sessionId = sessionId;
+      out.resumed = sessionId === resumeId;
     };
     const budgetReached = () => {
       out.monthlyLimit = budgetPaused('openrouter');
@@ -143,16 +206,41 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
     let next = { text: out.resumed ? prompt : freshPrompt, limited: true };
     while (next && !signal.aborted) {
       let steps = 0;
+      let contextReset = false;
       history.push({ role: 'user', content: safe(next.text) });
+      const restartForContext = () => {
+        if (contextReset || history.length <= 1) return false;
+        contextReset = true;
+        sessionId = randomUUID();
+        const handoff = steps ? '\n\nSome work on this request may already be done. Check the project files and memory before repeating any steps.' : '';
+        history = [{ role: 'user', content: safe(freshPromptForTurn() + handoff) }];
+        log('warning', 'The OpenRouter chat grew too long for this model. Starting a fresh session with the project memory.');
+        return true;
+      };
       while (!signal.aborted) {
         if (budgetReached()) {
           out.outcomes.push('max_budget');
           return out;
         }
-        const reply = await complete(key, {
-          model: out.model, messages: [system, ...history], tools: tools.definitions, stream: true,
-          provider: { require_parameters: true },
-        }, signal, () => ctx.touch?.(), recordCost);
+        if (!fitHistory(history, fixedTokens, contextLimit)) {
+          if (restartForContext()) continue;
+          throw new Error(OPENROUTER_CONTEXT_LIMIT);
+        }
+        let reply;
+        try {
+          reply = await completeWithRetry({
+            key, signal, touch: () => ctx.touch?.(), log, recordCost, budgetReached,
+            body: { model: out.model, messages: [system, ...history], tools: tools.definitions, stream: true,
+              provider: { require_parameters: true } },
+          });
+        } catch (error) {
+          if (error.contextLimit && restartForContext()) continue;
+          throw error;
+        }
+        if (!reply) {
+          out.outcomes.push('max_budget');
+          return out;
+        }
         signal.throwIfAborted();
         const message = JSON.parse(JSON.stringify(reply, (_, value) => typeof value === 'string' ? safe(value) : value));
         if (message.content?.trim()) log('assistant', message.content);
