@@ -46,29 +46,39 @@ export function bindInstantSetting(input, status, { request, onSaved }) {
   };
   let saved = read();
   let pending = false;
+  let showingNumberError = false;
   let timer;
   const message = (text, style = '') => {
     clearTimeout(timer);
     status.className = `field-msg setting-save ${style}`.trim();
     status.textContent = text;
   };
+  const numberError = (raw) => {
+    if (type !== 'number') return '';
+    const [min, max] = SETTINGS_RANGES[key];
+    const value = Number(raw);
+    if (input.validity?.badInput || raw === '' || !Number.isFinite(value) || value < min || value > max) {
+      return `Enter a number from ${min} to ${max}.`;
+    }
+    return key === 'port' && !Number.isInteger(value) ? `Enter a whole number from ${min} to ${max}.` : '';
+  };
+  const showNumberError = (error) => {
+    if (error || showingNumberError) message(error, error ? 'bad' : '');
+    showingNumberError = Boolean(error);
+  };
 
   const commit = async () => {
     if (pending) return;
     const raw = read();
     if (raw === saved && !input.validity?.badInput) return;
-    const value = type === 'number' ? (raw === '' ? NaN : Number(raw)) : raw;
-    const range = SETTINGS_RANGES[key];
-    if (range && (!Number.isFinite(value) || value < range[0] || value > range[1])) {
+    const invalid = numberError(raw);
+    if (invalid) {
       write(saved);
-      message(`Enter a number from ${range[0]} to ${range[1]}.`, 'bad');
+      showNumberError(invalid);
       return;
     }
-    if (key === 'port' && !Number.isInteger(value)) {
-      write(saved);
-      message('Enter a whole number for the port.', 'bad');
-      return;
-    }
+    const value = type === 'number' ? Number(raw) : raw;
+    showingNumberError = false;
     if (type === 'number' && value === Number(saved)) {
       write(saved);
       message('');
@@ -85,11 +95,16 @@ export function bindInstantSetting(input, status, { request, onSaved }) {
       saved = type === 'checkbox' ? committed : String(committed);
       if (!typedAgain) saved = read();
       onSaved?.(key, committed);
-      message('Saved', 'ok');
-      timer = setTimeout(() => message(''), 2500);
-      timer.unref?.();
+      const draftError = typedAgain && numberError(read());
+      if (draftError) showNumberError(draftError);
+      else {
+        message('Saved', 'ok');
+        timer = setTimeout(() => message(''), 2500);
+        timer.unref?.();
+      }
     } catch (error) {
       write(saved);
+      showingNumberError = false;
       message(error.message, 'bad');
     } finally {
       pending = false;
@@ -98,14 +113,17 @@ export function bindInstantSetting(input, status, { request, onSaved }) {
     // A second change finished while the previous request was in flight.
     if (read() !== saved && (type !== 'number' || input !== input.ownerDocument.activeElement)) return commit();
   };
+  input.addEventListener('change', commit);
   if (type === 'number') {
+    input.addEventListener('input', () => showNumberError(numberError(read())));
     input.addEventListener('blur', commit);
     input.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
       event.preventDefault();
+      commit();
       input.blur();
     });
-  } else input.addEventListener('change', commit);
+  }
 }
 
 export function wireInstantSettings(root, options) {

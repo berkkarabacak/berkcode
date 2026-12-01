@@ -64,7 +64,10 @@ function statusRows(page, info) {
   const models = info.models || [];
   const model = models.find(({ id }) => id === info.preferredModel)?.name || info.preferredModel || `${name} default`;
   return [
-    pageRow(page, 'installed-version', { description: info.path || '', control: info.installed ? esc(info.version || 'Unknown') : 'Not installed' }),
+    pageRow(page, 'installed-version', {
+      description: page === 'kimi' ? '' : info.path || '',
+      control: info.installed ? esc(info.version || 'Unknown') : 'Not installed',
+    }),
     pageRow(page, 'sign-in', {
       description: info.installed && !info.loggedIn ? info.message : '',
       control: info.loggedIn ? `<span class="field-msg ok">Signed in${esc(plan)}</span>` : 'Not signed in',

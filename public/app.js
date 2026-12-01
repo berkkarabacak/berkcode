@@ -1417,12 +1417,18 @@ async function router() {
   $('#sidebar').hidden = showingSettings;
   $('#settings-sidebar').hidden = !showingSettings;
   if (showingSettings) {
+    const enteringSettings = !settingsNav;
     settingsNav ??= settingsNavigation($('#settings-sidebar'), {
       back: previousRoute && previousRoute.name !== 'settings' ? previousHash || '#/' : '#/',
       getContext: () => ({ route: state.route, flags: state, settings: state.settings, agents: agentsCache }),
       onCurrentRow: (id) => revealSetting(view, id),
     });
     settingsNav.mount();
+    if (enteringSettings) {
+      for (const { id, subscription } of AGENTS) {
+        if (subscription) loadAgent(id);
+      }
+    }
   } else {
     settingsNav?.unmount();
     settingsNav = null;
@@ -1669,6 +1675,7 @@ async function checkFolderField(input, msg) {
 
 const agentsCache = {};
 const agentRequest = new Map();
+const agentsLoading = new Map();
 let agentRequestId = 0;
 let allAgentsLoaded = false;
 let allAgentsLoading;
@@ -1699,11 +1706,17 @@ async function loadAgents(refresh = false) {
   }
 }
 
-async function loadAgent(agent, refresh) {
+function loadAgent(agent, refresh = false) {
+  if (!refresh && agentsLoading.has(agent)) return agentsLoading.get(agent);
   const id = ++agentRequestId;
-  const info = await api('GET', `/api/agents?agent=${agent}${refresh ? '&refresh=1' : ''}`).catch(() => null);
-  if (info) mergeAgentStatus(info, id);
-  return info ? agentsCache[agent] : null;
+  const pending = api('GET', `/api/agents?agent=${agent}${refresh ? '&refresh=1' : ''}`).then((info) => {
+    mergeAgentStatus(info, id);
+    return info[agent];
+  }).catch(() => null).finally(() => {
+    if (agentsLoading.get(agent) === pending) agentsLoading.delete(agent);
+  });
+  agentsLoading.set(agent, pending);
+  return pending;
 }
 
 const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;

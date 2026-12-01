@@ -6,6 +6,7 @@ import { agentReadiness } from '../public/js/settingsNav.js';
 import { settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
 import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
+import { wireCredential } from '../public/js/credentialSettings.js';
 
 const desktop = { settings: {}, trayAvailable: true, canRestart: true, port: 4280, modelOptions: '<option>Default</option>' };
 const web = { ...desktop, serverMode: true, publicUrl: 'https://runner.example' };
@@ -59,6 +60,76 @@ test('existing controls and check targets are on the page that uses them', () =>
   assert.doesNotMatch(settingsPageHtml('general', { ...desktop, trayAvailable: false }), /name="tray_icon"/);
   assert.doesNotMatch(settingsPageHtml('backup', web), /id="restore-folder"/);
   assert.doesNotMatch(settingsPageHtml('help', web), /id="(?:open-logs|open-data|shutdown)"/);
+});
+
+test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {
+  const credentials = [
+    ['claude', 'api_key_masked', 'Add key', ['Test', 'Replace']],
+    ['openrouter', 'openrouter_key_masked', 'Add key', ['Check', 'Replace', 'Remove']],
+    ['github', 'github_token_masked', 'Add token', ['Check again', 'Replace', 'Remove']],
+  ];
+  for (const [page, setting, add, saved] of credentials) {
+    const actions = (masked) => {
+      const { 1: row } = settingsPageHtml(page, { ...desktop, settings: { [setting]: masked } })
+        .match(/<div class="setting-actions">([\s\S]*?)<\/div>/);
+      return row;
+    };
+    const visibleButtons = (row) => [...row.matchAll(/<button([^>]*)>([^<]*)<\/button>/g)]
+      .filter(([, attrs]) => !/\bhidden\b/.test(attrs)).map(([, , label]) => label);
+    const empty = actions('');
+    assert.match(empty, /class="muted" data-credential-mask>Not set</);
+    assert.deepEqual(visibleButtons(empty), [add]);
+    const set = actions('••••');
+    assert.match(set, /class="mono" data-credential-mask>••••</);
+    assert.deepEqual(visibleButtons(set), saved);
+  }
+});
+
+test('adding and removing a token updates the row in place', async () => {
+  const input = { value: '', focus() {} };
+  const editor = {};
+  const add = { dataset: { addLabel: 'Add token' }, setAttribute() {}, focus() {} };
+  const check = {};
+  const remove = {};
+  const mask = {};
+  const cancel = {};
+  const nodes = {
+    input, '[data-credential-editor]': editor, '[data-credential-edit]': add, '[data-credential-check]': check,
+    '[data-credential-mask]': mask, '[data-credential-remove]': remove, '[data-credential-cancel]': cancel, '[role=status]': {},
+  };
+  const form = {
+    isConnected: true,
+    querySelector: (selector) => nodes[selector],
+    querySelectorAll: () => [add, check, remove, cancel],
+  };
+  const calls = [];
+  wireCredential(form, {
+    masked: '',
+    async run(method, value) {
+      calls.push([method, value]);
+      return { masked: method === 'DELETE' ? '' : '••••', changed: true };
+    },
+  });
+  assert.equal(add.textContent, 'Add token');
+  assert.equal(check.hidden, true);
+  assert.equal(remove.hidden, true);
+  assert.deepEqual(calls, []);
+  add.onclick();
+  assert.equal(editor.hidden, false);
+  input.value = 'example token';
+  await form.onsubmit({ preventDefault() {} });
+  assert.equal(editor.hidden, true);
+  assert.equal(add.textContent, 'Replace');
+  assert.equal(mask.className, 'mono');
+  assert.equal(check.hidden, false);
+  assert.equal(remove.hidden, false);
+  await remove.onclick();
+  assert.equal(add.textContent, 'Add token');
+  assert.equal(mask.textContent, 'Not set');
+  assert.equal(mask.className, 'muted');
+  assert.equal(check.hidden, true);
+  assert.equal(remove.hidden, true);
+  assert.deepEqual(calls, [['PUT', 'example token'], ['DELETE', undefined]]);
 });
 
 test('account and ZIP controls keep their IDs when the server returns data', async (t) => {
@@ -167,8 +238,18 @@ test('numbers save on blur or Enter, preserve zero, and revert on validation or 
   input.value = '0';
   await input.fire('blur');
   assert.equal(status.textContent, 'Saved');
-  input.value = '501';
+  input.value = '99999';
+  input.fire('input');
+  assert.match(status.textContent, /0 to 500/);
+  assert.equal(status.className, 'field-msg setting-save bad');
+  assert.equal(calls.length, 1);
+  await input.fire('change');
   await input.fire('blur');
+  assert.equal(input.value, '0');
+  assert.match(status.textContent, /0 to 500/);
+  assert.equal(calls.length, 1);
+  input.value = '-1';
+  input.fire('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(input.value, '0');
   assert.match(status.textContent, /0 to 500/);
   assert.equal(calls.length, 1);
