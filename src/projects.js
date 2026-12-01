@@ -34,6 +34,7 @@ export const AGENTS = {
   kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
   // OpenAI's Codex CLI, signed in with a ChatGPT account: shown to people as "ChatGPT".
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
+  gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (your Google account)', billing: 'subscription' },
 };
 export const KIMI_EFFORTS = ['low', 'high', 'max'];
 /** Codex's reasoning levels; which of them a model offers is checked when a session starts. */
@@ -233,7 +234,7 @@ function limitOf(own, setting) {
 
 /**
  * Effective per-run limits: project overrides, else global defaults; null means no limit.
- * Subscription agents (Kimi, ChatGPT) have no dollar budget; their model is resolved at run time when not set.
+ * Subscription agents have no dollar budget; their model is resolved at run time when not set.
  */
 export function effectiveLimits(project) {
   const subscription = isSubscription(project.agent);

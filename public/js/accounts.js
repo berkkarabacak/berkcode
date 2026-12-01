@@ -8,7 +8,7 @@ function stateText(account) {
   return account.reset_at ? `Resting until ${clock.format(new Date(account.reset_at))}` : 'Resting (reset time unknown)';
 }
 
-export async function showAccountSettings(box, agent, refreshAgents) {
+export async function showAccountSettings(box, agent, refreshAgents, { showMainLogin = true } = {}) {
   const url = `/api/agents/${agent}/accounts`;
   box.innerHTML = '<p class="muted small">Checking accounts…</p>';
   let rows = await attempt(() => api('GET', url));
@@ -47,7 +47,7 @@ export async function showAccountSettings(box, agent, refreshAgents) {
             ${row.main ? '' : `<button type="button" class="small" data-remove="${row.id}" aria-label="Remove ${esc(row.label)}">Remove</button>`}
           </div>
         </div>
-        ${row.login_command ? `<details ${row.state === 'signed_out' ? 'open' : ''}>
+        ${row.login_command && (!row.main || showMainLogin) ? `<details ${row.state === 'signed_out' ? 'open' : ''}>
           <summary class="muted small">Sign-in command</summary>
           <code>${esc(row.login_command)}</code>
         </details>` : ''}

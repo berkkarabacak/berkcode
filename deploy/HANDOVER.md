@@ -18,8 +18,8 @@ Then hand over to Berk (section 6) and report to him (section 11).
 
 ## 1. What it is
 - **Claude Agent Runner**: AI coding agents that build software projects for Berk, his family and his friends, by chat
-  in the browser and on schedules. Three agents: **Claude** (Anthropic API, Berk's key, billed per use), **Kimi Code
-  CLI** (Berk's Kimi subscription) and **ChatGPT** (OpenAI's Codex CLI, Berk's ChatGPT subscription).
+  in the browser and on schedules. **Claude** uses Berk's Anthropic API key, **Kimi** and **ChatGPT** use his subscriptions,
+  and **Gemini** uses his Google account quota.
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
   same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
   app.
@@ -40,10 +40,10 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **Secrets.** Never print, paste into a chat or ticket, or commit:
   - the sign-in password (`<data folder>/app/initial-password.txt`), except when you hand it to Berk privately
     (section 6);
-  - the Claude API key, Kimi's login (in `<data folder>/home/`), ChatGPT's login (in `<data folder>/app/codex/`) and
+  - the Claude API key, Kimi's login (in `<data folder>/home/`), ChatGPT's login (in `<data folder>/app/codex/`), Gemini's login (in `<data folder>/app/gemini/`) and
     Claude Code access tokens.
 
-  Do not enter a Claude key or log in to Kimi or ChatGPT with your own accounts: Berk does that (section 6).
+  Berk signs in with his agent accounts and supplies his Claude key (section 6).
 - **Load.** Start the first build while the server is quiet (a few minutes, up to 2 CPUs). Keep the container's
   limits on a shared server.
 - **Ask Berk** whenever something here does not match the server.
@@ -139,6 +139,7 @@ web servers stream without changes.
   - Send both to Berk. He opens the address, signs in with his ChatGPT account and enters the code; the command ends
     by itself.
   - Then, in the app: Settings → ChatGPT (Codex CLI) → Check again.
+- **Gemini:** Berk runs the command shown in Settings → Gemini CLI from the server terminal. Choose **Sign in with Google**, open the link Gemini prints, and paste Google's authorization code back into the terminal. Then press **Check again** in Settings.
 - **Claude Code** (Berk, when he wants it): Settings → Use from Claude Code → Make an access token.
 - **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Move
   or back up → Download backup, then here Settings → Move or back up → Restore from a backup. Nothing to do on the
@@ -194,6 +195,7 @@ checks (the "CI" workflow) is brought to this server by itself.
 | Choose a password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
 | Kimi logged out | `docker exec -it agent-runner kimi login` (then as in section 6) |
 | ChatGPT signed out | `docker exec -it agent-runner codex login --device-auth` (then as in section 6) |
+| Gemini signed out | Use the command in Settings → Gemini CLI (see section 6). |
 | Stop / start | `docker stop agent-runner` / `docker start agent-runner` |
 | Remove completely | `docker rm -f agent-runner agent-runner-https`; `docker volume rm agent-runner-caddy-data agent-runner-caddy-config`; the site in the web server (5b, 5c) and a reload; `/etc/agent-runner`; the data folder, which holds all projects and their history: ask Berk first. |
 
@@ -394,7 +396,7 @@ the saved one.
 | `DOMAIN` | (needed at the first install) | The address people open, without `https://`. |
 | `PUBLIC_URL` | `https://<DOMAIN>` | Instead of `DOMAIN`, the full address. `http://` only inside a private network (a VPN), never on the internet. |
 | `PORT` | `4280` | Where the web server in front reaches the app, on `127.0.0.1`. |
-| `DATA` | `/var/lib/agent-runner` | The data folder: database and its backups, the projects, the logins of Kimi and ChatGPT. |
+| `DATA` | `/var/lib/agent-runner` | The data folder holds the database, backups, projects, and agent logins. |
 | `CPUS`, `MEMORY` | `1`, `1536m` | The container's limits. On a server of its own, raise them, for example `CPUS=2 MEMORY=3g`. |
 | `TZ_NAME` | `Europe/Istanbul` | The time zone of the log. Schedules use each project's own time zone. |
 | `NETWORK` | none | Also join this Docker network (section 5c). |

@@ -9,6 +9,7 @@ import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
 import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { showAccountSettings } from './js/accounts.js';
+import { geminiSettingsHtml, wireGeminiSettings } from './js/geminiSettings.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 
@@ -91,10 +92,10 @@ async function refreshState() {
   state.serverMode = Boolean(s.server_mode);
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
-  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0 };
+  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0 };
   renderBanner();
-  // Kimi and ChatGPT projects need their CLI set up on this computer (for example after copying the app to a new PC).
-  if ((s.kimi_projects > 0 || s.codex_projects > 0) && Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
+  // Subscription projects need their CLI set up on the computer that runs the app.
+  if ((s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0) && Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
     state.agentsCheckedAt = Date.now();
     loadAgents(false).then(renderBanner);
   }
@@ -103,11 +104,11 @@ async function refreshState() {
 function renderBanner() {
   const b = $('#banner');
   const parts = [];
-  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0 };
+  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, gemini: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
       ? `<div class="banner"><span>No Claude API key is set yet, so your Claude projects cannot run. Add the key in Settings.</span><a class="btn small" href="#/settings">Open Settings</a></div>`
-      : `<div class="banner"><span>To use Claude, add your Claude API key in Settings. (Projects that use Kimi or ChatGPT do not need it.)</span><a class="btn small" href="#/settings">Open Settings</a></div>`);
+      : `<div class="banner"><span>To use Claude, add your Claude API key in Settings.</span><a class="btn small" href="#/settings">Open Settings</a></div>`);
   }
   let recovered = null;
   try {
@@ -134,8 +135,12 @@ function renderBanner() {
       ? `<div class="banner"><span>ChatGPT is not ${codex.installed ? 'signed in' : 'installed'} on the server, so the ChatGPT projects cannot run. The server's administrator sets it up (see Settings).</span><a class="btn small" href="#/settings">Settings</a></div>`
       : `<div class="banner"><span>${codex.installed ? 'Codex CLI is not signed in with ChatGPT on this computer' : 'Codex CLI (for ChatGPT) is not installed on this computer'}, so your ChatGPT projects cannot run. Setting it up takes a few minutes.</span><a class="btn small" href="#/settings">Set up ChatGPT</a></div>`);
   }
+  const gemini = agentsCache?.gemini;
+  if (counts.gemini > 0 && gemini && !(gemini.installed && gemini.loggedIn)) {
+    parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings">Settings</a></div>`);
+  }
   if (state.budgetPaused) {
-    parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap. Kimi and ChatGPT projects keep running (they use your subscriptions).</span>
+    parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap. Kimi, ChatGPT and Gemini projects keep running.</span>
       <a class="btn small" href="#/settings">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
   }
   b.innerHTML = parts.join('');
@@ -1610,7 +1615,7 @@ async function checkFolderField(input, msg) {
   return r.ok;
 }
 
-// ---- Agents (Claude, Kimi or ChatGPT) ----
+// ---- Agents ----
 
 let agentsCache = null;
 async function loadAgents(refresh = false) {
@@ -1657,6 +1662,13 @@ function agentStatusHtml(agent, info) {
     if (!c.loggedIn) return '<span class="field-msg bad">Codex CLI is not signed in with ChatGPT on this computer. <a href="#/settings">Sign in from Settings</a>.</span>';
     return `<span class="field-msg ok">✓ Ready (Codex ${esc(c.version ?? '?')}${c.plan ? `, ChatGPT ${esc(planName(c.plan))}` : ''}) · default model: ${esc(kimiModelName(c, c.preferredModel) ?? 'Codex default')}</span>`;
   }
+  if (agent === 'gemini') {
+    const g = info.gemini;
+    if (!g) return '<span class="muted">Checking…</span>';
+    return g.installed && g.loggedIn
+      ? `<span class="field-msg ok">✓ Ready (version ${esc(g.version ?? '?')})</span>`
+      : `<span class="field-msg bad">${esc(g.message)}</span>`;
+  }
   const k = info.kimi;
   if (state.serverMode && !(k.installed && k.loggedIn)) {
     return `<span class="field-msg bad">Kimi is not ${k.installed ? 'logged in' : 'installed'} on the server yet. The server's administrator sets it up.</span>`;
@@ -1684,6 +1696,14 @@ function agentOptionsHtml(agent, info, project = {}) {
         <div><label>ChatGPT model</label><select name="model" data-codex-model>${options.join('')}</select></div>
         <div><label>Reasoning</label><select name="effort" data-codex-effort>${codexEffortOptions(codex, current, project.effort || 'high')}</select></div>
       </div>`;
+  }
+  if (agent === 'gemini') {
+    const models = info?.gemini?.models ?? [];
+    const current = project.model || '';
+    const options = ['<option value="">Best available (Auto)</option>']
+      .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
+      .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
+    return `<label>Gemini model</label><select name="model">${options.join('')}</select>`;
   }
   const kimi = info?.kimi;
   const models = kimi?.models ?? [];
@@ -1722,6 +1742,9 @@ async function renderNewProject() {
         <label class="agent-card"><input type="radio" name="agent" value="codex"/>
           <div><b>ChatGPT</b> <span class="muted small">· OpenAI's Codex, on your ChatGPT subscription · no per-use cost</span>
           <div class="small" data-agent-status="codex"><span class="muted">Checking ChatGPT…</span></div></div></label>
+        <label class="agent-card"><input type="radio" name="agent" value="gemini"/>
+          <div><b>Gemini</b> <span class="muted small">· uses your Google account quota</span>
+          <div class="small" data-agent-status="gemini"><span class="muted">Checking Gemini…</span></div></div></label>
       </div>
       <div id="agent-options"></div>
 
@@ -1770,7 +1793,7 @@ async function renderNewProject() {
   loadAgents(true).then((info) => {
     if (stale()) return;
     agentsInfo = info;
-    for (const agent of ['claude', 'kimi', 'codex']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
+    for (const agent of ['claude', 'kimi', 'codex', 'gemini']) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
     showAgentOptions();
   });
 
@@ -1806,7 +1829,7 @@ async function renderNewProject() {
     e.preventDefault();
     if (!form.name.value.trim()) return toast('Give the project a name', 'error');
     const agent = $('[name=agent]:checked', form)?.value;
-    if (!agent) return toast('Choose who should do the work: Claude, Kimi or ChatGPT', 'error');
+    if (!agent) return toast('Choose Claude, Kimi, ChatGPT or Gemini.', 'error');
     if (form.brief.value.trim().length < 15) return toast('Describe what should be built (a few sentences are enough)', 'error');
     if (form.folder && !(await checkFolderField(form.folder, msg))) return toast('Please fix the folder first', 'error');
     const { schedule, timezone } = readSchedule($('#schedule-box'));
@@ -1847,7 +1870,7 @@ async function renderSetupTab(el) {
   const [, agentsInfo] = await Promise.all([loadModels(), loadAgents()]);
   if (stale()) return;
   const s = state.settings;
-  // Kimi and ChatGPT run on subscriptions: no dollar budget, and their model is chosen when a session starts.
+  // Subscription agents choose their model when a session starts and have no dollar budget.
   const subscription = isSubscription(p.agent);
   el.innerHTML = `
     <form id="setup-form" class="panel">
@@ -2657,7 +2680,7 @@ async function renderSettings() {
           <div><label>Stop a run that does the same thing (times in a row)</label><input type="number" name="loop_repeats" min="0" value="${esc(s.loop_repeats)}"/></div>
         </div>
         <p class="muted small">A stuck agent stops by itself, also without limits: when it shows no sign of work for that long (for example a command or a server that never ends), or keeps doing the same step with the same result. Its changes stay in the folder, and a message lets it go on. 0 turns a check off.</p>
-        <label>Monthly budget cap for Claude (USD) <span class="hint">when reached, Claude schedules pause until next month; Kimi and ChatGPT use your subscriptions and are not affected</span></label>
+        <label>Monthly budget cap for Claude (USD) <span class="hint">Claude schedules pause until next month when they reach this cap</span></label>
         <input type="number" name="monthly_cap_usd" min="1" step="1" value="${esc(s.monthly_cap_usd)}"/>
         <p class="muted small">Spent this month: ${fmtCost(state.monthCost)}</p>
       </div>
@@ -2701,6 +2724,7 @@ async function renderSettings() {
       <div class="row" id="codex-actions" style="margin-top:12px"></div>
       <div id="codex-accounts"></div>
     </div>
+    ${geminiSettingsHtml}
     <div class="panel server-only" style="margin-top:24px">
       <h2 style="margin-top:0">Share the app</h2>
       <p>Send your family and friends this address and the password: <b class="mono">${esc(state.publicUrl ?? '')}</b></p>
@@ -2735,7 +2759,7 @@ async function renderSettings() {
     </div>
     <div class="panel" id="backup" style="margin-top:24px">
       <h2 style="margin-top:0">Move or back up</h2>
-      <p class="muted small">A backup is one ZIP file with your settings and every project: its brief, standing task, agent, model, limits and schedule, and its memory. Restore it in another copy of the app, for example to move from the app on your computer to the web version, or back. Your Claude API key, the sign-in password and the logins of Kimi and ChatGPT are never in it, and neither are the run history and the conversations.</p>
+      <p class="muted small">A backup is one ZIP file with your settings and every project: its brief, standing task, agent, model, limits and schedule, and its memory. Restore it in another copy of the app, for example to move from the app on your computer to the web version, or back. Your API key, password, agent logins, run history and conversations stay in this copy of the app.</p>
       <label class="inline-choice"><input type="checkbox" id="backup-files"/> Include project files (without node_modules folders, which the agent installs again)</label>
       <div class="row" style="margin-top:14px"><button class="primary" type="button" id="backup-download">Download backup</button></div>
       <div class="field-msg" id="backup-msg"></div>
@@ -2755,7 +2779,7 @@ async function renderSettings() {
         <li>Press <b>Shut down app</b> below, so everything is saved.</li>
         <li>Copy the whole app folder to the other computer, for example with a USB stick:<br/><span class="mono small" id="app-folder">…</span> <button class="small" id="open-app">Open app folder</button></li>
         <li>On the other computer, double-click <b>start.bat</b> in the copied folder. A desktop icon is created there.</li>
-        <li>If you use Kimi or ChatGPT, open Settings there and set them up (install, and log in if it asks you to).</li>
+        <li>If you use Kimi, ChatGPT or Gemini, open Settings there to check each agent's sign-in.</li>
       </ol>
       <div id="outside-projects"></div>
     </div>
@@ -2943,6 +2967,7 @@ async function renderSettings() {
   $('#codex-check').addEventListener('click', () => showCodex(true));
   showAccountSettings($('#kimi-accounts'), 'kimi', () => { agentsCache = null; showKimi(false); });
   showAccountSettings($('#codex-accounts'), 'codex', () => { agentsCache = null; showCodex(false); });
+  wireGeminiSettings($('#gemini-settings'), { loadAgents, serverMode: state.serverMode, onStatus: renderBanner });
   if (state.serverMode) wireAccessTokens();
   else wireCopyButtons($('#claude-code'));
   wireBackup();

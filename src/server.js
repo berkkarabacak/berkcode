@@ -23,6 +23,7 @@ import { usageReport } from './usage.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, CODEX_SERVER_LOGIN } from './agents/codexInfo.js';
+import { geminiHome, geminiLoginCommand, GEMINI_INSTALL } from './agents/geminiInfo.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import {
@@ -275,6 +276,7 @@ app.get('/api/state', wrap(() => {
     claude_projects: projects.filter((p) => p.agent === 'claude').length,
     kimi_projects: projects.filter((p) => p.agent === 'kimi').length,
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
+    gemini_projects: projects.filter((p) => p.agent === 'gemini').length,
   };
 }));
 
@@ -362,14 +364,17 @@ app.post('/api/agents/codex/setup', wrap((req) => {
   invalidateCodexStatus();
 }));
 
-/** Readiness of the agents, for the "Add project" page and Settings. Checking Kimi and ChatGPT uses no subscription quota. */
+/** Readiness of the agents for the "Add project" page and Settings. */
 app.get('/api/agents', wrap(async (req) => {
   const refresh = req.query.refresh === '1';
-  const [claudeModels, kimi, codex] = await Promise.all([listModels(), subscriptionStatus('kimi', { refresh }), subscriptionStatus('codex', { refresh })]);
+  const [claudeModels, kimi, codex, gemini] = await Promise.all([
+    listModels(), subscriptionStatus('kimi', { refresh }), subscriptionStatus('codex', { refresh }), subscriptionStatus('gemini', { refresh }),
+  ]);
   return {
     claude: { ready: Boolean(getSetting('api_key')), models: claudeModels.models, default_model: getSetting('default_model') },
     kimi,
     codex,
+    gemini: { ...gemini, login_command: geminiLoginCommand(geminiHome(), SERVER_MODE), install_command: GEMINI_INSTALL },
   };
 }));
 
@@ -510,7 +515,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
-  if (!AGENTS[body.agent]) throw httpError(400, 'Choose which agent should work on this project (Claude, Kimi or ChatGPT).');
+  if (!AGENTS[body.agent]) throw httpError(400, 'Choose Claude, Kimi, ChatGPT or Gemini for this project.');
   checkAgentOptions(body.agent, body);
   checkSchedule(body);
   // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
@@ -637,10 +642,10 @@ async function ensureAgentReady(p) {
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
-  if (p.agent === 'codex') {
-    const codex = await subscriptionStatus('codex');
-    if (!codex.installed || !codex.loggedIn) {
-      const fresh = await subscriptionStatus('codex', { refresh: true });
+  if (p.agent === 'codex' || p.agent === 'gemini') {
+    const status = await subscriptionStatus(p.agent);
+    if (!status.installed || !status.loggedIn) {
+      const fresh = await subscriptionStatus(p.agent, { refresh: true });
       if (!fresh.installed || !fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
@@ -1266,6 +1271,7 @@ async function checkDefaultModel() {
 const portArg = args.find((a) => a.startsWith('--port='));
 const firstPort = Number(portArg?.split('=')[1]) || Number(process.env.PORT) || getSetting('port') || 4280;
 
+fs.mkdirSync(geminiHome(), { recursive: true, mode: 0o700 });
 if (SERVER_MODE) {
   if (!PUBLIC_HOST) {
     console.error('The web version needs its public address: set RUNNER_PUBLIC_URL, for example https://agents.example.com.');

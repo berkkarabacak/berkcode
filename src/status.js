@@ -7,6 +7,7 @@ import { activeRunId } from './runner.js';
 import { nextRunFor } from './scheduler.js';
 import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
 import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
+import { peekGeminiStatus, geminiStatusAge } from './agents/geminiInfo.js';
 import { accountsFor, extraAccountHome, subscriptionStatus } from './accounts.js';
 
 export const APP_NAME = 'Claude Agent Runner';
@@ -45,13 +46,14 @@ function readinessOf(agent, peek, age) {
 }
 const kimiReadiness = readinessOf('kimi', peekKimiStatus, kimiStatusAge);
 const codexReadiness = readinessOf('codex', peekCodexStatus, codexStatusAge);
+const geminiReadiness = readinessOf('gemini', peekGeminiStatus, geminiStatusAge);
 
 /**
  * The app's state: "attention" (the owner needs to do something), "working" (a session is running) or "idle",
  * with a tooltip and menu lines ({ kind: attention | working | info, text }).
- * `kimi` and `codex` replace the readiness checks of Kimi and ChatGPT (tests).
+ * Tests can supply the readiness of each subscription agent.
  */
-export function trayStatus({ kimi, codex, now = new Date() } = {}) {
+export function trayStatus({ kimi, codex, gemini, now = new Date() } = {}) {
   const projects = listProjects();
   const attention = [];
   const working = [];
@@ -69,6 +71,11 @@ export function trayStatus({ kimi, codex, now = new Date() } = {}) {
     const c = codex === undefined ? codexReadiness() : codex;
     if (c && !c.installed) attention.push('Codex CLI (ChatGPT) is not installed');
     else if (c && !c.loggedIn) attention.push(/did not respond/.test(c.message ?? '') ? 'Codex CLI (ChatGPT) is not responding' : 'ChatGPT is not signed in');
+  }
+  if (projects.some((p) => p.agent === 'gemini')) {
+    const g = gemini === undefined ? geminiReadiness() : gemini;
+    if (g && !g.installed) attention.push('Gemini CLI is not installed');
+    else if (g && !g.loggedIn) attention.push(/could not check/.test(g.message ?? '') ? 'Gemini sign-in could not be checked' : 'Gemini is not signed in');
   }
 
   for (const p of projects) {
