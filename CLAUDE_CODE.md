@@ -63,6 +63,28 @@ New-Item -ItemType Directory -Force "$HOME\.claude\skills\agent-runner" | Out-Nu
 Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -OutFile "$HOME\.claude\skills\agent-runner\SKILL.md"
 ```
 
+## REST API (read-only)
+
+Scripts and other agents can read the same state through version 1 of the REST API. In the web version, use the access
+token from Settings → Claude Code as `Authorization: Bearer <token>`; a signed-in browser session works too. The token
+still opens no other API routes. Only GET is allowed. Responses are JSON with snake_case fields; errors are
+`{"error":"..."}`. This version has no credentials or conversation text.
+
+```bash
+export BASE="https://agents.example.com"
+export TOKEN="<token>"
+
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/overview"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects/1"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects/1/runs?limit=20"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/runs/1"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/usage?period=7d"
+```
+
+`overview` includes the app version and mode, agent readiness, monthly spending and caps, active projects, and queue
+counts. Run lists default to 20 sessions and allow at most 100. Usage periods are `today`, `7d`, and `30d`.
+
 ## 2. How the app works
 
 - **Project:** a folder that one agent works in, plus that agent's memory, which carries over between sessions:

@@ -14,24 +14,24 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { db } from './db.js';
 import { attributionText, requestAttribution } from './attribution.js';
-import { workingNow } from './usage.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
 import { getSetting } from './settings.js';
-import { AGENTS, listProjects, getProject, monthCost, openRouterMonthCost, budgetPaused, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
-import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
+import { AGENTS, listProjects, getProject, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue, queueDelivery, MAX_MESSAGE_LENGTH,
 } from './runner.js';
-import { listConversations, recentConversations, conversationRuns, conversationTitle } from './conversations.js';
-import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath, parsePlan } from './memory.js';
+import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
+import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
-import { repeatLimit } from './stuck.js';
 import { listModels } from './anthropicApi.js';
 import { subscriptionStatus } from './accounts.js';
 import { MCP_PATH } from './auth.js';
 import { SERVER_MODE } from './serverMode.js';
+import {
+  drop, clip, scheduleText, outcome, queueItem, limitsOf, filesChanged, statusFacts, projectListFacts, projectFacts,
+} from './publicApi.js';
 
 // Claude Code gives up on a call after 5 minutes without a progress notification (keep-alives do not count), and
 // Claude's desktop and web apps after 240 seconds. Progress is only possible when the client asks for it, so longer
@@ -68,14 +68,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
 
 const asText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
-const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
-const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
 const clampWait = (s) => Math.max(0, Math.min(MAX_WAIT, Number.isFinite(Number(s)) ? Number(s) : DEFAULT_WAIT));
-const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const scheduleText = (s) => `${s.schedule_text}${s.enabled ? '' : ' (off)'}`;
-const OUTCOMES = { success: 'done', running: 'working' };
-const outcome = (status) => OUTCOMES[status] ?? status;
-const queueItem = (m) => drop({ id: m.id, text: clip(m.text, 300), starts_new_chat: m.new_conversation || undefined, held: m.held_reason });
 
 const projectRef = z.union([z.number().int(), z.string().min(1)]).describe('The project: its id, or its name');
 const waitField = z
@@ -99,10 +92,6 @@ const scheduleField = z
 // The same ranges as the app's own defaults (src/settings.js); 0 means no limit.
 const stepsField = z.number().int().min(0).max(500);
 const minutesField = z.number().int().min(0).max(24 * 60);
-const NO_LIMIT = 'no limit';
-/** A project's limits per session, including a budget for billed agents. */
-const limitsOf = (agent, limits) =>
-  drop({ steps: limits.maxTurns ?? NO_LIMIT, minutes: limits.maxMinutes ?? NO_LIMIT, budget_usd: isSubscription(agent) ? undefined : limits.budgetUsd ?? NO_LIMIT });
 const LIMIT_NEXT =
   'Its changes so far are in the folder. Send a message such as "Continue where you stopped." to let it go on; set_limits gives the next sessions more steps or minutes.';
 const STUCK_NEXT =
@@ -161,13 +150,6 @@ function itemsIn(folder) {
   } catch {
     return 0;
   }
-}
-
-function filesChanged(changed) {
-  if (!changed) return undefined;
-  const list = (k) => (changed[k]?.length ? changed[k].slice(0, 50) : undefined);
-  const out = drop({ added: list('added'), changed: list('changed'), removed: list('removed') });
-  return Object.keys(out).length ? out : 'none';
 }
 
 // ---------- Sessions and replies ----------
@@ -415,12 +397,6 @@ async function knownModels(agent) {
   return s?.loggedIn && s.models?.length ? s.models.map((m) => m.id) : null;
 }
 
-/** A subscription agent's readiness, as status shows it. */
-const readiness = (s) =>
-  s
-    ? drop({ ready: Boolean(s.installed && s.loggedIn), default_model: s.preferredModel, models: s.models?.map((m) => m.id), problem: s.installed && s.loggedIn ? undefined : s.message })
-    : { ready: false };
-
 function buildServer(helpers) {
   const server = new McpServer({ name: 'agent-runner', version: appVersion() }, { instructions: INSTRUCTIONS });
   const tool = (name, description, inputSchema, run, annotations) =>
@@ -431,48 +407,7 @@ function buildServer(helpers) {
     'status',
     "Agent readiness, models, monthly spending and caps for Claude and OpenRouter, and which projects are working now.",
     {},
-    async () => {
-      const [kimi, codex, gemini, claudeModels, openrouter, openRouterModels] = await Promise.all([
-        ...['kimi', 'codex', 'gemini'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
-        checkOpenRouterKey(), getSetting('openrouter_key') ? listOpenRouterModels().catch(() => null) : null,
-      ]);
-      const projects = listProjects();
-      return {
-        app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
-        claude: drop({
-          ready: Boolean(getSetting('api_key')),
-          default_model: getSetting('default_model'),
-          models: claudeModels?.models?.map((m) => m.id),
-          spent_this_month_usd: round2(monthCost()),
-          monthly_cap_usd: getSetting('monthly_cap_usd'),
-          paused_by_cap: budgetPaused() || undefined,
-        }),
-        kimi: readiness(kimi),
-        codex: readiness(codex),
-        gemini: readiness(gemini),
-        openrouter: drop({
-          ready: openrouter.ok && !budgetPaused('openrouter'),
-          problem: openrouter.ok ? undefined : openrouter.message,
-          default_model: openRouterModels?.default_model,
-          models: openRouterModels?.models.map((m) => m.id),
-          spent_this_month_usd: openRouterMonthCost(),
-          monthly_cap_usd: getSetting('openrouter_monthly_cap_usd'),
-          paused_by_cap: budgetPaused('openrouter') || undefined,
-          key_limit_remaining_usd: openrouter.remaining,
-        }),
-        stuck_check: {
-          minutes_without_work: getSetting('stuck_minutes') || 'off',
-          same_step_times_in_a_row: repeatLimit() || 'off',
-        },
-        projects: projects.length,
-        working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
-          id: w.project_id,
-          name: w.project,
-          started_at: w.since,
-          started_by: w.started_by_label,
-        })),
-      };
-    },
+    statusFacts,
     readOnly
   );
 
@@ -480,23 +415,7 @@ function buildServer(helpers) {
     'list_projects',
     'All projects with their agent, model, schedule, queued messages and last session.',
     {},
-    async () =>
-      listProjects().map((p) => {
-        const s = helpers.projectSummary(p);
-        return drop({
-          id: p.id,
-          name: p.name,
-          agent: p.agent,
-          model: p.agent === 'openrouter' ? p.model || s.last_run?.model : undefined,
-          github_repo: p.github_repo ?? undefined,
-          github_base: p.github_base ?? undefined,
-          working: Boolean(s.active_run_id),
-          queued_messages: s.queued.length || undefined,
-          schedule: scheduleText(s),
-          next_scheduled_session: p.enabled ? s.next_run : undefined,
-          last_session: s.last_run ? { id: s.last_run.id, status: outcome(s.last_run.status), started_at: s.last_run.started_at } : undefined,
-        });
-      }),
+    async () => projectListFacts(helpers),
     readOnly
   );
 
@@ -504,31 +423,7 @@ function buildServer(helpers) {
     'get_project',
     "One project in detail with its agent, model, folder, schedule, limits per session, memory plan, queue and recent conversations.",
     { project: projectRef },
-    async ({ project }) => {
-      const p = resolveProject(project);
-      ensureStandardEntries(p.id);
-      const s = helpers.projectSummary(p);
-      return drop({
-        id: p.id,
-        name: p.name,
-        agent: p.agent,
-        model: p.model || (p.agent === 'openrouter' ? s.last_run?.model : undefined),
-        effort: p.effort || undefined,
-        github_repo: p.github_repo ?? undefined,
-        github_base: p.github_base ?? undefined,
-        folder: p.folder,
-        working: Boolean(s.active_run_id),
-        active_session: s.active_run_id ?? undefined,
-        schedule: scheduleText(s),
-        paused_reason: p.paused_reason || undefined,
-        limits_per_session: limitsOf(p.agent, s.limits),
-        spent_this_month_usd: isSubscription(p.agent) ? undefined : round2(s.month_cost),
-        plan: parsePlan(getEntry(p.id, '/memories/plan.md')?.content).map((x) => `[${x.status}] ${x.text}`),
-        queue: s.queued.map(queueItem),
-        current_conversation_id: p.conversation_id ?? undefined,
-        conversations: recentConversations(p.id, 8).map((c) => ({ id: c.id, title: c.title, sessions: c.runs, last_active: c.last_active })),
-      });
-    },
+    async ({ project }) => projectFacts(resolveProject(project), helpers),
     readOnly
   );
 
