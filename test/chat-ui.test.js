@@ -1,0 +1,161 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  composerChoicesHtml, wireComposerChoices, githubCardHtml, composerHtml, summarizeSteps,
+} from '../public/js/chat.js';
+
+function choice(value) {
+  return {
+    value,
+    disabled: false,
+    listeners: {},
+    addEventListener(type, listener) {
+      this.listeners[type] = listener;
+    },
+  };
+}
+
+function choiceRoot(model, effort = null) {
+  return {
+    querySelector(selector) {
+      return selector === '#composer-model' ? model : selector === '#composer-effort' ? effort : null;
+    },
+  };
+}
+
+function optionValues(html, id) {
+  const select = html.match(new RegExp(`<select id="${id}"[\\s\\S]*?<\\/select>`))?.[0] ?? '';
+  return [...select.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+}
+
+const kimi = {
+  id: 17,
+  agent: 'kimi',
+  model: 'kimi-code/k3.1-pro',
+  effort: 'max',
+  limits: { model: 'kimi-code/k3.1-pro', effort: 'max', maxTurns: 50, maxMinutes: 60 },
+};
+const kimiInfo = {
+  preferredModel: 'kimi-code/k3.1-pro',
+  models: [
+    { id: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' },
+    { id: 'kimi-code/k2.5', name: 'K2.5' },
+  ],
+};
+
+test('the model chip lists the agent models and a change saves the project model', async (t) => {
+  const html = composerChoicesHtml(kimi, kimiInfo);
+  assert.deepEqual(optionValues(html, 'composer-model'), ['kimi-code/k3.1-pro', 'kimi-code/k2.5']);
+  assert.match(html, /<option value="kimi-code\/k3\.1-pro" selected>k3\.1-pro<\/option>/);
+
+  const model = choice(kimi.model);
+  const effort = choice('max');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ method: options.method, url, body });
+    return Response.json({ ...kimi, ...body });
+  });
+  let saved = null;
+  wireComposerChoices(choiceRoot(model, effort), { ...kimi }, kimiInfo, (updated) => (saved = updated));
+  model.value = 'kimi-code/k2.5';
+  await model.listeners.change();
+
+  assert.deepEqual(calls, [{ method: 'PUT', url: '/api/projects/17', body: { model: 'kimi-code/k2.5' } }]);
+  assert.equal(saved.model, 'kimi-code/k2.5');
+  assert.equal(model.disabled, false);
+});
+
+test('Kimi offers low, high and max, and the effort chip saves a new level', async (t) => {
+  const html = composerChoicesHtml(kimi, kimiInfo);
+  assert.deepEqual(optionValues(html, 'composer-effort'), ['low', 'high', 'max']);
+  assert.match(html, /<option value="max" selected>Max<\/option>/);
+
+  const model = choice(kimi.model);
+  const effort = choice('max');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ method: options.method, url, body });
+    return Response.json({ ...kimi, ...body });
+  });
+  wireComposerChoices(choiceRoot(model, effort), { ...kimi }, kimiInfo);
+  effort.value = 'high';
+  await effort.listeners.change();
+
+  assert.deepEqual(calls, [{ method: 'PUT', url: '/api/projects/17', body: { effort: 'high' } }]);
+});
+
+test('ChatGPT offers only the selected model’s reasoning levels and saves a choice', async (t) => {
+  const project = { id: 23, agent: 'codex', model: 'gpt-5.6-sol', effort: 'high', limits: { effort: 'high' } };
+  const info = {
+    models: [
+      { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      { id: 'gpt-5.6-terra', name: 'GPT-5.6-Terra', efforts: ['low', 'high'], defaultEffort: 'high' },
+    ],
+  };
+  assert.deepEqual(optionValues(composerChoicesHtml(project, info), 'composer-effort'), ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(optionValues(composerChoicesHtml({ ...project, model: 'gpt-5.6-terra' }, info), 'composer-effort'), ['low', 'high']);
+
+  const model = choice(project.model);
+  const effort = choice('high');
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ method: options.method, url, body });
+    return Response.json({ ...project, ...body });
+  });
+  wireComposerChoices(choiceRoot(model, effort), { ...project }, info);
+  effort.value = 'xhigh';
+  await effort.listeners.change();
+
+  assert.deepEqual(calls, [{ method: 'PUT', url: '/api/projects/23', body: { effort: 'xhigh' } }]);
+});
+
+const githubProject = { github_repo: 'berkkarabacak/berkcode', github_base: 'main' };
+const githubRun = (state = 'open') => ({
+  id: 149,
+  github: {
+    branch: 'agent/17-149-13febcab',
+    commit: '13febcab0123456789',
+    pull_request: { number: 19, state, url: 'https://github.com/berkkarabacak/berkcode/pull/19' },
+  },
+});
+
+test('the GitHub card uses the latest GitHub run and links its PR, branch and short commit', () => {
+  const older = { id: 148, github: { branch: 'agent/old', commit: 'aaaaaaa1111111', pull_request: { number: 18, state: 'open' } } };
+  const html = githubCardHtml([githubRun('draft'), older], githubProject);
+  assert.match(html, /main <span class="github-arrow">←<\/span> agent\/17-149-13febcab/);
+  assert.match(html, />#19<\/a><span class="github-pr-state draft">Draft<\/span>/);
+  assert.match(html, />13febca<\/a>/);
+  assert.match(html, /class="btn small github-view-pr" href="https:\/\/github\.com\/berkkarabacak\/berkcode\/pull\/19" target="_blank" rel="noopener">View PR<\/a>/);
+  assert.doesNotMatch(html, /#18|agent\/old/);
+});
+
+test('the GitHub card labels open, draft, merged and closed pull requests', () => {
+  for (const state of ['open', 'draft', 'merged', 'closed']) {
+    const label = state[0].toUpperCase() + state.slice(1);
+    assert.match(githubCardHtml([githubRun(state)], githubProject), new RegExp(`class="github-pr-state ${state}">${label}<`));
+  }
+});
+
+test('the GitHub card is hidden without GitHub run data', () => {
+  assert.equal(githubCardHtml([], githubProject), '');
+  assert.equal(githubCardHtml([{ id: 1 }, { id: 2, github: null }], githubProject), '');
+  assert.equal(githubCardHtml([{ id: 1, github: { error: 'Not saved' } }], githubProject), '');
+  assert.equal(githubCardHtml([githubRun()], { github_base: 'main' }), '');
+});
+
+test('the composer links its session limits to Setup and tool groups summarise their work', () => {
+  const html = composerHtml(kimi, true);
+  assert.match(html, /href="#\/project\/17\/setup" title="Open project Setup">Kimi · 50 steps · 60 min per session<\/a>/);
+  assert.ok(html.indexOf('</form>') < html.indexOf('class="suggestions"'));
+  assert.doesNotMatch(html, /icon-folder/);
+  assert.equal(summarizeSteps([
+    { type: 'tool', content: 'Edit index.html' },
+    { type: 'tool', content: 'Write style.css' },
+    { type: 'tool', content: '$ npm test' },
+    { type: 'tool', content: '$ node --check app.js' },
+    { type: 'tool', content: 'PS> git status' },
+  ]), 'Edited 2 files, ran 3 commands');
+});
