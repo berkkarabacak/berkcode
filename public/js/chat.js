@@ -4,7 +4,7 @@ import {
   $, $$, esc, md, api, toast, attempt, confirmModal, fmtTime, fmtDuration, fmtCost, agentLabel, agentAvatar, agentBadge, icon, state, isSubscription,
 } from './util.js';
 
-/** Log entries that are the agent's working steps; they are folded into a "steps" box. */
+/** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
 /** App notes worth showing in the conversation; the other system lines are bookkeeping. */
 const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|plan is done|schedule was paused/i;
@@ -15,14 +15,6 @@ const isNearBottom = () => !view || view.scroll.scrollHeight - view.scroll.scrol
 function scrollToBottom(force = false) {
   if (!view || (!force && !view.stick)) return;
   view.scroll.scrollTop = view.scroll.scrollHeight;
-}
-
-/** The project's folder shortened for the message box, e.g. "projects\My site". */
-function shortFolder(folder) {
-  const text = String(folder);
-  const lower = text.toLowerCase();
-  const i = Math.max(lower.lastIndexOf('\\projects\\'), lower.lastIndexOf('/projects/'));
-  return i >= 0 ? text.slice(i + 1) : text;
 }
 
 /** Turns absolute paths inside the project folder into short relative ones. */
@@ -36,6 +28,7 @@ function relativize(text, folder) {
 
 export function closeChat() {
   if (view?.timer) clearInterval(view.timer);
+  view?.composerCleanup?.();
   view = null;
 }
 
@@ -46,11 +39,13 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
   const data = isNew ? null : await api('GET', `/api/projects/${project.id}/conversations/${conversationId}`);
   if (stale()) return;
   const writable = !data?.deleted && (isNew || data.current);
+  const composer = writable ? composerHtml(project, isNew) : data?.deleted ? '' : readOnlyHtml(project);
   el.innerHTML = `
-    <div class="chat">
+    <div class="chat${isNew ? ' chat-new' : ''}">
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat-inner">
           ${isNew ? introHtml(project) : ''}
+          ${isNew ? composer : ''}
           ${data?.deleted ? `<div class="note info deleted-chat">${icon('trash', 14)}<span>This chat was deleted.</span><button type="button" class="small" id="restore-chat">Bring it back</button></div>` : ''}
           ${data?.earlier ? `<div class="earlier"><button class="linklike" id="load-earlier">Show ${data.earlier} earlier session${data.earlier === 1 ? '' : 's'}</button></div>` : ''}
           <div id="turns"></div>
@@ -58,7 +53,7 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
           <div id="moved"></div>
         </div>
       </div>
-      ${writable ? composerHtml(project, isNew) : data?.deleted ? '' : readOnlyHtml(project)}
+      ${isNew ? '' : composer}
     </div>`;
   view = {
     projectId: project.id,
@@ -71,6 +66,8 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
     timer: null,
     stick: true,
     writable,
+    agentInfo: null,
+    composerCleanup: null,
     sent: new Set(), // ids of queued messages written (or sent) in this view
   };
   view.scroll.addEventListener('scroll', () => view && (view.stick = isNearBottom()));
@@ -117,6 +114,8 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
     target.classList.add('highlight');
     setTimeout(() => target.classList.remove('highlight'), 2500);
     view.stick = isNearBottom();
+  } else if (isNew) {
+    view.scroll.scrollTop = 0;
   } else {
     scrollToBottom(true);
   }
@@ -125,34 +124,81 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
 
 function introHtml(project) {
   const label = agentLabel(project.agent);
+  return `<div class="chat-intro">
+      <div class="intro-mark">${agentAvatar(project.agent, 26)}</div>
+      <h1>What should ${label} do?</h1>
+    </div>`;
+}
+
+function suggestionsHtml() {
   const suggestions = [
     ['Where are we?', 'What is the current state of the project? Summarise what is done and what comes next, in plain words.'],
     ['Continue the plan', 'Continue with the next step of the plan.'],
     ['Check for problems', 'Check the project for problems and fix the most important one.'],
   ];
-  return `<div class="chat-intro">
-      <div class="intro-mark">${agentAvatar(project.agent, 24)}</div>
-      <h1>What should ${label} do?</h1>
-      <p class="muted">A new conversation starts a fresh ${label} session. ${label} reads the project's memory first, so it knows the brief, the plan and what earlier sessions did.</p>
-      <div class="suggestions">${suggestions.map(([t, s]) => `<button type="button" data-suggest="${esc(s)}">${esc(t)}</button>`).join('')}</div>
-    </div>`;
+  return `<div class="suggestions">${suggestions.map(([t, s]) => `<button type="button" data-suggest="${esc(s)}">${esc(t)}</button>`).join('')}</div>`;
 }
 
-function composerHtml(project, isNew) {
+const EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const CODEX_EFFORTS = Object.keys(EFFORT_LABELS);
+
+function modelDisplayName(agent, model) {
+  const id = String(model?.id ?? '');
+  if (agent === 'kimi') return id.split('/').at(-1) || 'Kimi default';
+  return model?.display_name ?? model?.name ?? id;
+}
+
+function effortDetails(project, info, modelId) {
+  const model = info?.models?.find((m) => m.id === modelId);
+  let levels;
+  if (project.agent === 'kimi') levels = ['low', 'high', 'max'];
+  else if (project.agent === 'codex') levels = model?.efforts?.length ? model.efforts.filter((e) => EFFORT_LABELS[e]) : CODEX_EFFORTS;
+  else return null;
+  if (!levels.length) levels = project.agent === 'kimi' ? ['low', 'high', 'max'] : CODEX_EFFORTS;
+  const current = project.effort || project.limits?.effort;
+  const selected = levels.includes(current) ? current : levels.includes(model?.defaultEffort) ? model.defaultEffort : levels.includes('high') ? 'high' : levels.at(-1);
+  return { levels, selected };
+}
+
+export function composerChoicesHtml(project, info = null) {
+  const models = (info?.models ?? []).filter((m) => m?.id);
+  const current = project.model || project.limits?.model || info?.preferredModel || info?.default_model || models[0]?.id || '';
+  if (current && !models.some((m) => m.id === current)) models.unshift({ id: current });
+  const options = models.map((m) => `<option value="${esc(m.id)}"${m.id === current ? ' selected' : ''}>${esc(modelDisplayName(project.agent, m))}</option>`);
+  if (!current) options.unshift(`<option value="" selected>${esc(agentLabel(project.agent))} default</option>`);
+  const effort = effortDetails(project, info, current);
+  return `<span class="composer-choice model-choice"><select id="composer-model" aria-label="Model" title="Choose ${esc(agentLabel(project.agent))} model"${info ? '' : ' disabled'}>${options.join('')}</select>${icon('chevron', 12)}</span>
+    ${effort ? `<span class="composer-choice effort-choice"><select id="composer-effort" aria-label="Thinking effort" title="Choose thinking effort">${effort.levels.map((level) => `<option value="${level}"${level === effort.selected ? ' selected' : ''}>${EFFORT_LABELS[level]}</option>`).join('')}</select>${icon('chevron', 12)}</span>` : ''}`;
+}
+
+function sessionSummary(project) {
+  const steps = project.limits ? project.limits.maxTurns : project.turn_limit ?? state.settings?.default_turn_limit ?? 50;
+  const minutes = project.limits ? project.limits.maxMinutes : project.max_minutes ?? state.settings?.default_max_minutes ?? 60;
+  const stepText = steps ? `${steps} step${Number(steps) === 1 ? '' : 's'}` : 'No step limit';
+  const timeText = minutes ? `${minutes} min` : 'No time limit';
+  return `${agentLabel(project.agent)} · ${stepText} · ${timeText} per session`;
+}
+
+export function composerHtml(project, isNew) {
   const label = agentLabel(project.agent);
   return `<div class="composer-wrap">
       <div class="queue" id="queue" hidden></div>
+      <div class="github-card-slot" id="github-card" hidden></div>
       <form class="composer" id="composer">
         <textarea id="composer-input" rows="1" placeholder="${isNew ? `Tell ${label} what to do…` : `Reply to ${label}…`}" aria-label="Message for ${label}"></textarea>
         <div class="composer-bar">
-          <div class="composer-info">${agentBadge(project.agent)}<span title="${esc(project.folder)}">${icon('folder', 13)} ${esc(shortFolder(project.folder))}</span></div>
+          <div class="composer-info">
+            <span class="composer-agent">${agentAvatar(project.agent, 16)}</span>
+            <span class="composer-choices" id="composer-choices">${composerChoicesHtml(project)}</span>
+          </div>
           <div class="composer-actions">
-            <button type="button" class="stop-btn" id="composer-stop" hidden>${icon('stop', 12)} Stop</button>
             <button type="submit" class="send-btn" id="composer-send" title="Send (Enter)" aria-label="Send" disabled>${icon('send', 18)}</button>
+            <button type="button" class="send-btn stop-btn" id="composer-stop" title="Stop the agent" aria-label="Stop the agent" hidden>${icon('stop', 15)}</button>
           </div>
         </div>
       </form>
-      <div class="composer-hint" id="composer-hint">Enter to send, Shift+Enter for a new line. ${label} only works inside the project folder, and every session can be undone.</div>
+      ${isNew ? suggestionsHtml() : ''}
+      <a class="composer-hint" id="composer-hint" href="#/project/${project.id}/setup" title="Open project Setup">${esc(sessionSummary(project))}</a>
     </div>`;
 }
 
@@ -161,6 +207,44 @@ function readOnlyHtml(project) {
   return `<div class="composer-wrap"><div class="readonly-bar">${icon('clock', 14)} This is an earlier conversation.
       ${current ? `<a href="#/project/${project.id}/chat/${current}">Go to the current conversation</a> or` : ''}
       <a href="#/project/${project.id}/chat/new">start a new chat</a>.</div></div>`;
+}
+
+function branchIcon() {
+  return '<svg class="ic github-branch-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M18 8a9 9 0 0 1-9 9"/></svg>';
+}
+
+export function githubCardHtml(runs, project) {
+  if (!project?.github_repo) return '';
+  const run = [...runs].sort((a, b) => Number(a.id) - Number(b.id)).reverse().find((r) => r.github);
+  if (!run) return '';
+  const github = run.github;
+  const pr = github.pull_request;
+  const branch = github.branch || run.github_branch;
+  const commit = github.commit || '';
+  if (!branch && !commit && !pr) return '';
+  const repo = `https://github.com/${project.github_repo}`;
+  const prUrl = pr ? pr.url || `${repo}/pull/${encodeURIComponent(pr.number)}` : null;
+  const rawState = pr?.draft ? 'draft' : pr?.merged ? 'merged' : String(pr?.state ?? 'open').toLowerCase();
+  const state = Object.hasOwn({ open: 1, draft: 1, merged: 1, closed: 1 }, rawState) ? rawState : 'open';
+  const stateLabel = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' }[state];
+  return `<section class="github-card" aria-label="GitHub summary">
+    <div class="github-card-main">
+      <div class="github-branch">${branchIcon()}<span>${esc(project.github_base || 'main')} <span class="github-arrow">←</span> ${esc(branch || 'Unknown branch')}</span></div>
+      <div class="github-card-facts">
+        ${pr ? `<a class="github-pr-number" href="${esc(prUrl)}" target="_blank" rel="noopener">#${esc(pr.number)}</a><span class="github-pr-state ${state}">${stateLabel}</span>` : '<span class="github-no-pr">No pull request yet</span>'}
+        ${commit ? `<a class="github-commit mono" href="${esc(repo)}/commit/${encodeURIComponent(commit)}" target="_blank" rel="noopener" title="${esc(commit)}">${esc(commit.slice(0, 7))}</a>` : ''}
+      </div>
+    </div>
+    ${prUrl ? `<a class="btn small github-view-pr" href="${esc(prUrl)}" target="_blank" rel="noopener">View PR</a>` : ''}
+  </section>`;
+}
+
+function renderGitHubCard() {
+  const slot = $('#github-card', view?.el);
+  if (!slot || !view) return;
+  const html = githubCardHtml([...view.turns.values()].map((turn) => turn.run), view.project);
+  slot.innerHTML = html;
+  slot.hidden = !html;
 }
 
 // ---------- Runs ("turns") ----------
@@ -181,6 +265,7 @@ function addTurn(run, { prepend = false } = {}) {
   view.pending.delete(run.id);
   if (run.status !== 'running') closeGroup(turn);
   renderTurnEnd(turn);
+  renderGitHubCard();
   return turn;
 }
 
@@ -190,6 +275,7 @@ function updateTurn(run) {
   for (const e of run.logs ?? []) appendEntry(turn, e);
   if (run.status !== 'running') closeGroup(turn);
   renderTurnEnd(turn);
+  renderGitHubCard();
   return turn;
 }
 
@@ -232,25 +318,47 @@ function entryHtml(turn, e) {
   }
 }
 
+export function summarizeSteps(entries) {
+  const counts = { edited: 0, commands: 0, read: 0, searches: 0, memory: 0, other: 0 };
+  for (const entry of entries) {
+    const line = String(entry.content ?? '').split('\n')[0].trim();
+    if (/^(?:Edit|MultiEdit|Write|Changed|Create|Wrote|Edited|Delete|Removed)\b/i.test(line)) counts.edited++;
+    else if (/^(?:\$|PS>)/.test(line) || /^(?:Bash|Shell|PowerShell)\b/i.test(line)) counts.commands++;
+    else if (/^Read\b/i.test(line)) counts.read++;
+    else if (/^(?:Search|Grep|Find files|Web search|Fetch)\b/i.test(line)) counts.searches++;
+    else if (entry.type === 'memory' || /^Memory\b/i.test(line)) counts.memory++;
+    else counts.other++;
+  }
+  const parts = [];
+  if (counts.edited) parts.push(`edited ${counts.edited} file${counts.edited === 1 ? '' : 's'}`);
+  if (counts.commands) parts.push(`ran ${counts.commands} command${counts.commands === 1 ? '' : 's'}`);
+  if (counts.read) parts.push(`read ${counts.read} file${counts.read === 1 ? '' : 's'}`);
+  if (counts.searches) parts.push(`made ${counts.searches} search${counts.searches === 1 ? '' : 'es'}`);
+  if (counts.memory) parts.push(`used ${counts.memory} memory step${counts.memory === 1 ? '' : 's'}`);
+  if (counts.other && parts.length) parts.push(`${counts.other} other step${counts.other === 1 ? '' : 's'}`);
+  if (!parts.length) return `${counts.other} step${counts.other === 1 ? '' : 's'}`;
+  const label = parts.join(', ');
+  return label[0].toUpperCase() + label.slice(1);
+}
+
 function addStep(turn, e) {
   if (!turn.group) {
     const box = document.createElement('details');
     box.className = 'steps';
     box.open = turn.run.status === 'running';
-    box.innerHTML = `<summary>${icon('terminal', 14)}<span class="steps-label"></span>${icon('chevron', 14)}</summary><div class="steps-list"></div>`;
+    box.innerHTML = `<summary>${icon('chevron', 13)}<span class="steps-label"></span></summary><div class="steps-list"></div>`;
     box.addEventListener('toggle', () => {
       if (!box.dataset.auto) box.dataset.touched = '1';
       delete box.dataset.auto;
     });
     turn.body.append(box);
-    turn.group = { box, list: $('.steps-list', box), count: 0, labels: [], last: null };
+    turn.group = { box, list: $('.steps-list', box), entries: [], last: null };
   }
   const g = turn.group;
   const text = relativize(e.content, view.project.folder);
   if (e.type === 'tool' || e.type === 'memory') {
     const [first, ...rest] = text.split('\n');
-    g.count++;
-    if (g.labels.length < 3) g.labels.push(first.length > 60 ? `${first.slice(0, 59)}…` : first);
+    g.entries.push({ type: e.type, content: first });
     const row = document.createElement('div');
     row.className = `step ${e.type}`;
     row.innerHTML = `<span class="step-dot"></span><span class="step-text">${esc(first)}</span>${rest.length ? `<pre class="step-more">${esc(rest.join('\n'))}</pre>` : ''}`;
@@ -263,10 +371,10 @@ function addStep(turn, e) {
     out.innerHTML = long ? `<summary>${esc(text.split('\n')[0].slice(0, 120))} …</summary><pre>${esc(text)}</pre>` : `<pre>${esc(text)}</pre>`;
     (g.last ?? g.list).append(out);
   }
-  $('.steps-label', g.box).textContent = `${g.count} step${g.count === 1 ? '' : 's'}${g.labels.length ? ` · ${g.labels.join(' · ')}` : ''}`;
+  $('.steps-label', g.box).textContent = summarizeSteps(g.entries);
 }
 
-/** Ends the current steps box; it folds up unless the owner opened or closed it by hand. */
+/** Ends the current steps group; it folds up unless the owner opened or closed it by hand. */
 function closeGroup(turn) {
   const g = turn.group;
   if (!g) return;
@@ -376,8 +484,6 @@ function renderWorking() {
   if (!view) return;
   const box = $('#working', view.el);
   const turn = activeTurn();
-  const stop = $('#composer-stop', view.el);
-  if (stop) stop.hidden = !view.project.active_run_id;
   renderComposerState();
   clearInterval(view.timer);
   view.timer = null;
@@ -494,13 +600,86 @@ function renderComposerState() {
   const isNew = view.conversationId === 'new';
   input.placeholder = busy ? `${label} is working. Add a message to the queue…` : isNew ? `Tell ${label} what to do…` : `Reply to ${label}…`;
   const send = $('#composer-send', view.el);
-  send.title = busy ? 'Add to the queue (Enter)' : 'Send (Enter)';
-  send.setAttribute('aria-label', busy ? 'Add to the queue' : 'Send');
-  $('#composer-hint', view.el).textContent = !busy
-    ? `Enter to send, Shift+Enter for a new line. ${label} only works inside the project folder, and every session can be undone.`
-    : isNew
-      ? `${label} is still working in the current conversation. Your message waits in the queue and starts this new chat when ${label} is done.`
-      : `Messages you send now wait in the queue. ${label} gets them one at a time, each when it finishes its current reply.`;
+  send.hidden = busy;
+  send.title = 'Send (Enter)';
+  send.setAttribute('aria-label', busy ? 'Add to the queue with Enter' : 'Send');
+  const stop = $('#composer-stop', view.el);
+  if (stop) stop.hidden = !busy;
+}
+
+function renderComposerHint() {
+  const hint = $('#composer-hint', view?.el);
+  if (hint && view) hint.textContent = sessionSummary(view.project);
+}
+
+export async function saveComposerChoice(project, field, value) {
+  if (!['model', 'effort'].includes(field)) throw new Error('Unknown project option.');
+  return api('PUT', `/api/projects/${project.id}`, { [field]: value });
+}
+
+export function wireComposerChoices(root, project, info = null, onSaved = () => {}) {
+  const wire = (selector, field) => {
+    const select = $(selector, root);
+    if (!select) return;
+    let saved = select.value;
+    let saving = false;
+    select.addEventListener('change', async () => {
+      const value = select.value;
+      if (saving || value === saved) return;
+      saving = true;
+      select.disabled = true;
+      try {
+        const updated = await saveComposerChoice(project, field, value);
+        saved = value;
+        project[field] = updated[field];
+        onSaved(updated, field);
+      } catch (err) {
+        select.value = saved;
+        toast(err.message, 'error');
+      } finally {
+        saving = false;
+        select.disabled = false;
+      }
+    });
+  };
+  wire('#composer-model', 'model');
+  wire('#composer-effort', 'effort');
+}
+
+function mountComposerChoices() {
+  const box = $('#composer-choices', view?.el);
+  if (!box || !view) return;
+  box.innerHTML = composerChoicesHtml(view.project, view.agentInfo);
+  wireComposerChoices(box, view.project, view.agentInfo, (updated) => {
+    if (!view || updated.id !== view.projectId) return;
+    view.project = updated;
+    if (state.project?.id === updated.id) state.project = updated;
+    renderComposerHint();
+    mountComposerChoices();
+  });
+}
+
+async function loadComposerChoices() {
+  const shown = view;
+  const project = shown?.project;
+  if (!project) return;
+  try {
+    let info;
+    if (project.agent === 'claude') {
+      state.models ??= await api('GET', '/api/models');
+      info = { ...state.models, default_model: state.settings?.default_model };
+    } else if (project.agent === 'openrouter') {
+      info = await api('GET', '/api/agents/openrouter/models');
+    } else {
+      const data = await api('GET', `/api/agents?agent=${encodeURIComponent(project.agent)}`);
+      info = data?.[project.agent] ?? null;
+    }
+    if (view !== shown) return;
+    view.agentInfo = info;
+    mountComposerChoices();
+  } catch {
+    // The saved model still appears in the chip; Setup remains available if the model list cannot be loaded.
+  }
 }
 
 // Unsent text in the message box is kept in this browser, so a reload or a crash of the browser does not lose it.
@@ -533,10 +712,14 @@ function wireComposer(isNew) {
   const resize = () => {
     input.style.height = 'auto';
     const contentHeight = input.scrollHeight;
-    input.style.height = `${Math.min(contentHeight, 260)}px`;
-    input.style.overflowY = contentHeight > 260 ? 'auto' : 'hidden';
+    const maxHeight = Math.max(1, Math.round(window.innerHeight * 0.4));
+    input.style.height = `${Math.min(contentHeight, maxHeight)}px`;
+    input.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
     send.disabled = !input.value.trim();
   };
+  const resizeWithWindow = () => resize();
+  window.addEventListener('resize', resizeWithWindow);
+  view.composerCleanup = () => window.removeEventListener('resize', resizeWithWindow);
   input.value = loadDraft(key);
   resize();
   input.addEventListener('input', () => {
@@ -586,6 +769,8 @@ function wireComposer(isNew) {
     if (!(await confirmModal('Stop the agent?', 'It stops right away. Changes it already made stay in the folder; you can undo the whole session with "Undo" under it.', 'Stop'))) return;
     await attempt(() => api('POST', `/api/projects/${view.projectId}/stop`), 'Stopping…');
   });
+  mountComposerChoices();
+  loadComposerChoices();
   if (!('ontouchstart' in window)) input.focus();
 }
 
@@ -634,6 +819,8 @@ export function chatProjectUpdated(project) {
   view.project = project;
   renderQueue();
   renderWorking();
+  renderComposerHint();
+  mountComposerChoices();
   for (const turn of view.turns.values()) if (turn.run.status !== 'running') renderTurnEnd(turn);
 }
 
