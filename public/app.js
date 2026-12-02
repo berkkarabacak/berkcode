@@ -1,8 +1,7 @@
 // Claude Agent Runner – browser UI (plain JavaScript, no build step).
-// Laid out like Claude Code: projects and their conversations in the sidebar, the selected conversation (or
-// page) on the right. The chat lives in js/chat.js, shared helpers in js/util.js.
+// Projects and conversations in the sidebar, with the selected conversation or page in the main view.
 import {
-  $, $$, esc, md, state, api, toast, attempt, fmtTime, fmtCost, fmtDuration, timeAgo, shortAgo,
+  $, $$, esc, md, state, api, toast, attempt, fmtTime, fmtCost, fmtDuration, timeAgo,
   agentBadge, agentLabel, runCost, statusChip, modal, confirmModal, icon, isSubscription,
 } from './js/util.js';
 import { agentIcon } from './js/agentIcons.js';
@@ -16,8 +15,11 @@ import { settingsNavigation, revealSetting } from './js/settingsNav.js';
 import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/settingsPages.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
+import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js';
+import { searchDialog } from './js/searchDialog.js';
 
 const view = $('#view');
+$$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
 /** A limit as the forms show it: 0 means no limit. */
 const limitText = (v) => (Number(v) > 0 ? v : 'no limit');
 
@@ -99,6 +101,7 @@ async function refreshState() {
   state.serverMode = Boolean(s.server_mode);
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
+  $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
   renderBanner();
   settingsNav?.draw();
@@ -108,6 +111,7 @@ async function refreshState() {
   if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0) &&
       Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
     state.agentsCheckedAt = Date.now();
+    allAgentsLoaded = false;
     loadAgents().then(renderBanner);
   }
 }
@@ -185,7 +189,7 @@ async function offerStartWithWindows() {
 
 // ---------------- sidebar: folders, projects and their conversations ----------------
 
-/** A set of numbers kept in this browser (what is folded shut). */
+/** A set of preferences kept in this browser. */
 function storedSet(key) {
   try {
     return new Set(JSON.parse(localStorage.getItem(key) || '[]'));
@@ -215,18 +219,13 @@ const sidebar = {
   redraw: false, // new data came while an item was dragged or a menu was open: drawn once that is over
   moves: 0, // the owner's moves so far, and the ones still being saved: data loaded meanwhile may be older
   saving: 0,
-  search: {
-    active: false,
-    results: null,
-    error: '',
-    selected: -1,
-    timer: null,
-    request: 0,
-    returnFocus: null,
-    returnTarget: null,
-    openedSidebar: false,
-  },
 };
+const sidebarPreferences = storedSet('sidebarPreferences');
+function setSidebarPreference(key, enabled) {
+  if (enabled) sidebarPreferences.add(key);
+  else sidebarPreferences.delete(key);
+  storeSet('sidebarPreferences', sidebarPreferences);
+}
 state.folders = [];
 const SIDEBAR_CHATS = 6;
 /** This page, so that it can tell its own changes from other pages' (the sidebar's order). */
@@ -235,29 +234,31 @@ const PAGE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2
 /** The folder a project is shown in: 0 for none (also for a folder that is gone). */
 const listOf = (p) => (p.sidebar_folder_id && state.folders.some((f) => f.id === p.sidebar_folder_id) ? p.sidebar_folder_id : 0);
 /** Shut: the project's folder is folded shut, so its chats are not shown. */
-const inShutFolder = (p) => listOf(p) !== 0 && sidebar.collapsedFolders.has(listOf(p));
+const inShutFolder = (p) => sidebar.collapsedFolders.has(listOf(p));
 
 /** The projects of each list in the sidebar, in its order: folder -> projects, the folders in theirs, then 0 (in none). */
 function projectLists() {
-  const lists = new Map([...state.folders.map((f) => [f.id, []]), [0, []]]);
-  for (const p of state.projects) lists.get(listOf(p)).push(p);
-  return lists;
+  return groupProjects(state.projects, state.folders, { sortRecents: !sidebarPreferences.has('manualRecents') });
 }
 /** Every project's number, in the sidebar's order: the order the app keeps (a folder shows its projects in it too). */
 const allInOrder = (lists) => [...lists.values()].flat().map((p) => p.id);
 
 /** Loads the folders, the projects and the conversations of the ones shown open, then redraws the sidebar. */
+let sidebarRequest = 0;
 async function refreshSidebar() {
+  const request = ++sidebarRequest;
   const moves = sidebar.moves;
   const conversations = new Map();
   const [projects, folders] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/sidebar-folders').catch(() => state.folders)]);
-  const shut = new Set(folders.filter((f) => sidebar.collapsedFolders.has(f.id)).map((f) => f.id));
+  const shownProjects = groupProjects(projects, folders);
+  const route = state.route;
   await Promise.all(
-    projects
-      .filter((p) => !sidebar.collapsed.has(p.id) && !shut.has(p.sidebar_folder_id))
+    [...shownProjects].flatMap(([folder, list]) => list.filter((p) =>
+      (route?.name === 'project' && route.id === p.id) || (!sidebar.collapsedFolders.has(folder) && !sidebar.collapsed.has(p.id))))
       .map(async (p) => conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => null)))
   );
   // The owner moved something while this was loading, or a move is still being saved: this may show the old order.
+  if (request !== sidebarRequest) return;
   if (moves !== sidebar.moves || sidebar.saving) {
     refreshSidebarSoon();
     return;
@@ -275,15 +276,13 @@ function refreshSidebarSoon() {
   sidebarTimer = setTimeout(() => refreshSidebar().catch(() => {}), 250);
 }
 
-const needsAttention = (p) => !p.folder_exists || (!p.enabled && p.consecutive_failures >= 3 && p.paused_reason);
-
 // Folders, projects and chats are dragged to another place in the sidebar (js/sortable.js): a folder by its name, a
 // project by its name (also into another folder, or out of its folder), a chat within its pinned or unpinned group.
 const sorting = makeSortable($('#side-projects'), sortableFor, { onIdle: () => sidebar.redraw && renderSidebar() });
 
 /** What a pressed or focused element in the sidebar may be dragged as: a folder, a project, or a chat within its group. */
 function sortableFor(el) {
-  if (sidebar.selection || el.closest?.('.side-menu-btn')) return null; // selection mode has no dragging; ⋯ opens its menu
+  if (sidebar.selection || el.closest?.('.side-menu-btn, .side-pr, .side-toggle')) return null;
   const chat = el.closest?.('.side-chat-row[data-chat]');
   if (chat) {
     const group = chat.closest('.side-project');
@@ -311,7 +310,9 @@ function sortableFor(el) {
     };
   }
   const folderHead = el.closest?.('.side-folder-head');
-  if (folderHead) return { item: folderHead.parentElement, items: $$('#side-projects > .side-folder'), done: moveFolder };
+  if (folderHead && !folderHead.closest('.side-recents')) {
+    return { item: folderHead.parentElement, items: $$('#side-projects > .side-folder[data-folder]'), done: moveFolder };
+  }
   return null;
 }
 
@@ -323,8 +324,8 @@ const projectDropAt = (key) => (x, y) => {
   const box = $('#side-projects');
   const el = document.elementFromPoint(x, y);
   if (!el || !box.contains(el)) return null;
-  const out = el.closest('.side-drop-out');
-  if (out) return { el: out, kind: 'into', folder: 0, end: true };
+  const out = el.closest('.side-drop-out, .side-recents > .side-folder-head');
+  if (out) return key ? { el: out, kind: 'into', folder: 0, end: true } : null;
   const other = el.closest('.side-project');
   if (other) {
     const list = Number(other.parentElement.dataset.list);
@@ -333,7 +334,7 @@ const projectDropAt = (key) => (x, y) => {
     return { el: other, kind: y < head.top + head.height / 2 ? 'before' : 'after', folder: list, project: Number(other.dataset.project) };
   }
   const folder = el.closest('.side-folder');
-  const id = Number(folder?.dataset.folder);
+  const id = Number(folder?.dataset.folder ?? 0);
   if (!folder || id === key) return null;
   return { el: $('.side-folder-head', folder), kind: 'into', folder: id };
 };
@@ -440,6 +441,7 @@ function moveProject(key, from, to, how) {
   lists.set(key, inOrder(lists.get(key) ?? [], ids));
   const all = allInOrder(lists);
   state.projects = inOrder(state.projects, all);
+  if (key === 0) setSidebarPreference('manualRecents', true);
   renderSidebar();
   if (how === 'key') $(`.side-project[data-project="${ids[to]}"] .side-project-name`)?.focus();
   saveOrder('/api/order/projects', all);
@@ -490,7 +492,7 @@ async function putProjects(projectIds, target, { rect = null, selected = false }
       placed.scrollIntoView({ block: 'nearest' });
     } else {
       // Into a folder folded shut: the folder shows that it took it.
-      const head = $(`.side-folder[data-folder="${folder}"] .side-folder-head`);
+      const head = $(`[data-toggle-folder="${folder}"]`)?.closest('.side-folder-head');
       head?.classList.add('drop-flash');
       head?.addEventListener('animationend', () => head.classList.remove('drop-flash'), { once: true });
       if (!rect) $('.side-folder-name', head)?.focus({ preventScroll: true });
@@ -711,7 +713,7 @@ function askName(title, value, okLabel, save, { allowEmpty = false } = {}) {
   });
 }
 
-/** A new folder (from the button by "Projects", or for one project or a selection from a move menu). */
+/** A new folder from Recents, or for a project or selection from a move menu. */
 async function newFolder(projectId = null) {
   const folder = await askName('New folder', '', 'Create folder', (name) => sidebarSave(() => api('POST', '/api/sidebar-folders', { name, page: PAGE_ID })));
   if (!folder) return;
@@ -763,13 +765,31 @@ function folderMenu(button, f) {
   );
 }
 
-function projectMenu(button, p) {
+function moveProjectItems(p) {
   const here = listOf(p);
   const others = state.folders.filter((f) => f.id !== here);
-  const items = [{ label: 'Select', icon: 'check', run: () => startSelection('projects', { id: p.id, list: here }) }];
-  if (others.length) items.push({ heading: 'Move to folder' }, ...others.map((f) => ({ label: f.name, icon: 'folder', run: () => putProject(p.id, { kind: 'into', folder: f.id }) })));
-  items.push({ label: others.length ? 'New folder…' : 'Put in a new folder…', icon: 'folder-plus', run: () => newFolder(p.id) });
+  const items = others.map((f) => ({ label: f.name, icon: 'folder', run: () => putProject(p.id, { kind: 'into', folder: f.id }) }));
+  items.push({ label: 'New folder…', icon: 'folder-plus', run: () => newFolder(p.id) });
   if (here) items.push({ label: 'Take out of the folder', icon: 'folder-minus', run: () => putProject(p.id, { kind: 'into', folder: 0 }) });
+  return items;
+}
+
+function projectMenu(button, p) {
+  openMenu(button, [
+    { label: 'Select', icon: 'check', run: () => startSelection('projects', { id: p.id, list: listOf(p) }) },
+    { heading: 'Move to folder' },
+    ...moveProjectItems(p),
+  ], { onClose: menuClosed });
+}
+
+function recentsMenu(button) {
+  const items = [{ label: 'New folder…', icon: 'folder-plus', run: () => newFolder() }];
+  if (sidebarPreferences.has('manualRecents')) {
+    items.push({ label: 'Sort by latest activity', icon: 'clock', run: () => {
+      setSidebarPreference('manualRecents', false);
+      renderSidebar();
+    } });
+  }
   openMenu(button, items, { onClose: menuClosed });
 }
 
@@ -819,11 +839,12 @@ async function deleteSelectedProjects() {
 function showConversationChange(projectId, updated) {
   const chats = (sidebar.conversations.get(projectId) ?? []).map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
   sidebar.conversations.set(projectId, [...chats.filter((c) => c.pinned), ...chats.filter((c) => !c.pinned)]);
+  if (headerChatFallback?.id === updated.id) headerChatFallback = updated;
   renderSidebar();
   if (state.route?.name === 'project' && state.route.id === projectId) renderProjectHeader();
 }
 
-async function renameChat(p, c) {
+async function renameChat(p, c, { focusSidebar = true } = {}) {
   const renamed = await askName(
     'Rename chat',
     c.title,
@@ -834,7 +855,7 @@ async function renameChat(p, c) {
   );
   if (!renamed) return;
   showConversationChange(p.id, renamed);
-  $(`[data-chat-link="${c.id}"]`)?.focus({ preventScroll: true }); // its row: the ⋯ button is hidden until then
+  if (focusSidebar) $(`[data-chat-link="${c.id}"]`)?.focus({ preventScroll: true });
 }
 
 async function setChatPinned(p, c, pinned) {
@@ -936,216 +957,10 @@ function chatMenu(button, p, c) {
 }
 
 /** Data that came while a menu was open is shown once it closes. */
-const menuClosed = () => sidebar.redraw && renderSidebar();
-
-const searchInput = $('#side-search');
-
-function searchSnippetHtml(message) {
-  let html = '';
-  let at = 0;
-  for (const range of message.marks ?? []) {
-    const [start, length] = Array.isArray(range) ? range : [];
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || length < 1 || start < at || start + length > message.snippet.length) continue;
-    html += `${esc(message.snippet.slice(at, start))}<mark>${esc(message.snippet.slice(start, start + length))}</mark>`;
-    at = start + length;
-  }
-  return html + esc(message.snippet.slice(at));
+function menuClosed() {
+  if (sidebar.redraw) renderSidebar();
+  renderProjectHeader();
 }
-
-function searchResultHref(kind, item) {
-  const project = `#/project/${item.project_id ?? item.id}`;
-  if (kind === 'projects') return project;
-  const chat = `${project}/chat/${item.id}`;
-  return kind === 'messages' ? `${chat}/run/${item.run_id}/message/${item.seq}` : chat;
-}
-
-function searchResultHtml(kind, item, index) {
-  const title = kind === 'projects' ? item.name : item.title;
-  return `<a class="side-search-result ${kind}" id="side-search-result-${index}" role="option" aria-selected="false" tabindex="-1" data-search-result="${index}" href="${searchResultHref(kind, item)}">
-    ${icon(kind === 'projects' ? 'folder' : 'chat', 15)}
-    <span class="side-search-result-text"><span class="side-search-result-title">${esc(title)}</span>
-      ${kind === 'projects' ? '' : `<span class="side-search-result-project">${esc(item.project_name)}</span>`}
-      ${kind === 'messages' ? `<span class="side-search-snippet">${searchSnippetHtml(item)}</span>` : ''}</span>
-  </a>`;
-}
-
-function renderSearchResults() {
-  const s = sidebar.search;
-  const box = $('#side-projects');
-  box.setAttribute('role', 'listbox');
-  box.setAttribute('aria-label', 'Search results');
-  box.setAttribute('aria-busy', String(!s.results && !s.error));
-  searchInput.setAttribute('aria-expanded', 'true');
-  if (!s.results && !s.error) {
-    box.innerHTML = '<div class="side-search-status" role="status">Searching…</div>';
-  } else if (s.error) {
-    box.innerHTML = `<div class="side-search-status" role="alert">${esc(s.error)}</div>`;
-  } else {
-    const groups = [
-      ['Projects', s.results.projects, 'projects'],
-      ['Chats', s.results.chats, 'chats'],
-      ['Messages', s.results.messages, 'messages'],
-    ];
-    let index = 0;
-    let any = false;
-    box.innerHTML = groups.map(([label, items, kind]) => {
-      if (!items.length) return '';
-      any = true;
-      const heading = `side-search-heading-${kind}`;
-      return `<section class="side-search-group" role="group" aria-labelledby="${heading}"><h2 id="${heading}">${label}<span>${items.length}</span></h2>
-        ${items.map((item) => searchResultHtml(kind, item, index++)).join('')}</section>`;
-    }).join('');
-    if (!any) box.innerHTML = '<div class="side-search-status" role="status">No matches</div>';
-  }
-  updateSearchSelection();
-}
-
-function updateSearchSelection() {
-  const s = sidebar.search;
-  const options = $$('.side-search-result', $('#side-projects'));
-  if (s.selected >= options.length) s.selected = -1;
-  for (const option of options) {
-    const active = Number(option.dataset.searchResult) === s.selected;
-    option.classList.toggle('active', active);
-    option.setAttribute('aria-selected', String(active));
-  }
-  if (s.selected >= 0 && options[s.selected]) searchInput.setAttribute('aria-activedescendant', options[s.selected].id);
-  else searchInput.removeAttribute('aria-activedescendant');
-}
-
-async function runSidebarSearch() {
-  const s = sidebar.search;
-  const query = searchInput.value;
-  const request = ++s.request;
-  try {
-    const results = await api('GET', `/api/search?q=${encodeURIComponent(query)}`);
-    if (request !== s.request || !s.active || searchInput.value !== query) return;
-    s.results = results;
-    s.error = '';
-  } catch {
-    if (request !== s.request || !s.active || searchInput.value !== query) return;
-    s.results = null;
-    s.error = 'Search failed. Try again.';
-  }
-  s.selected = -1;
-  renderSidebar();
-}
-
-function rememberSearchFocus(element) {
-  if (element === searchInput) return;
-  const s = sidebar.search;
-  s.returnFocus = element;
-  s.returnTarget = element && $('#side-projects').contains(element) ? focusTarget(element) : null;
-}
-
-function focusSidebarSearch() {
-  const s = sidebar.search;
-  rememberSearchFocus(document.activeElement);
-  s.openedSidebar = window.matchMedia('(max-width: 900px)').matches && !document.body.classList.contains('side-open');
-  if (s.openedSidebar) document.body.classList.add('side-open');
-  closeMenu();
-  searchInput.focus({ preventScroll: true });
-  searchInput.select();
-}
-
-function clearSidebarSearch() {
-  const s = sidebar.search;
-  clearTimeout(s.timer);
-  s.request++;
-  s.active = false;
-  document.body.classList.remove('side-searching');
-  s.results = null;
-  s.error = '';
-  s.selected = -1;
-  searchInput.value = '';
-  searchInput.setAttribute('aria-expanded', 'false');
-  searchInput.removeAttribute('aria-activedescendant');
-  const box = $('#side-projects');
-  box.removeAttribute('role');
-  box.removeAttribute('aria-label');
-  box.removeAttribute('aria-busy');
-  if (s.openedSidebar) document.body.classList.remove('side-open');
-  renderSidebar();
-  if (s.returnTarget) $(s.returnTarget, box)?.focus({ preventScroll: true });
-  else if (s.returnFocus?.isConnected) s.returnFocus.focus({ preventScroll: true });
-  else searchInput.focus({ preventScroll: true });
-  s.returnFocus = null;
-  s.returnTarget = null;
-  s.openedSidebar = false;
-}
-
-searchInput.addEventListener('pointerdown', () => {
-  rememberSearchFocus(document.activeElement);
-  sidebar.search.openedSidebar = false;
-});
-searchInput.addEventListener('focus', (e) => {
-  if (e.relatedTarget && e.relatedTarget !== searchInput) rememberSearchFocus(e.relatedTarget);
-});
-searchInput.addEventListener('input', () => {
-  const s = sidebar.search;
-  clearTimeout(s.timer);
-  s.request++;
-  s.active = searchInput.value.length > 0;
-  document.body.classList.toggle('side-searching', s.active);
-  s.results = null;
-  s.error = '';
-  s.selected = -1;
-  if (!s.active) {
-    searchInput.setAttribute('aria-expanded', 'false');
-    searchInput.removeAttribute('aria-activedescendant');
-  }
-  renderSidebar();
-  if (s.active) s.timer = setTimeout(runSidebarSearch, 200);
-});
-searchInput.addEventListener('keydown', (e) => {
-  const s = sidebar.search;
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    e.stopPropagation();
-    clearSidebarSearch();
-    return;
-  }
-  const options = $$('.side-search-result', $('#side-projects'));
-  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && options.length) {
-    e.preventDefault();
-    const step = e.key === 'ArrowDown' ? 1 : -1;
-    s.selected = s.selected < 0 ? (step > 0 ? 0 : options.length - 1) : (s.selected + step + options.length) % options.length;
-    updateSearchSelection();
-    options[s.selected]?.scrollIntoView({ block: 'nearest' });
-  } else if (e.key === 'Enter' && options.length) {
-    e.preventDefault();
-    options[s.selected < 0 ? 0 : s.selected].click();
-  }
-});
-
-window.addEventListener('keydown', (e) => {
-  if ($('#modal-root').children.length) return;
-  if (state.route?.name === 'settings') {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      const search = $('#settings-search');
-      if (search?.getClientRects().length) search.focus();
-      else location.hash = '#/settings';
-    }
-    return;
-  }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
-    focusSidebarSearch();
-    return;
-  }
-  const typing = e.target.isContentEditable || e.target.closest?.('input, textarea, select, [contenteditable="true"]');
-  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing) {
-    e.preventDefault();
-    focusSidebarSearch();
-    return;
-  }
-  if (e.key === 'Escape' && sidebar.search.active && $('#side-projects').contains(document.activeElement) && !menuOpen()) {
-    e.preventDefault();
-    e.stopPropagation();
-    clearSidebarSearch();
-  }
-});
 
 function renderSidebar() {
   // Not under an item that is being dragged, or under an open menu: once that is over.
@@ -1154,12 +969,6 @@ function renderSidebar() {
     return;
   }
   sidebar.redraw = false;
-  if (sidebar.search.active) {
-    renderSearchResults();
-    renderSelectionBar();
-    $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (state.route ?? {}).name));
-    return;
-  }
   pruneSelection();
   const lists = projectLists();
   sidebar.drawnFolders = state.folders.map((f) => f.id);
@@ -1167,17 +976,9 @@ function renderSidebar() {
   sidebar.drawnChats = new Map(state.projects.map((p) => [p.id, (sidebar.conversations.get(p.id) ?? []).map(({ id, pinned }) => ({ id, pinned }))]));
   const r = state.route ?? {};
   const box = $('#side-projects');
-  box.removeAttribute('role');
-  box.removeAttribute('aria-label');
-  box.removeAttribute('aria-busy');
   const focused = box.contains(document.activeElement) ? focusTarget(document.activeElement) : null;
-  const loose = lists.get(0);
-  box.innerHTML =
-    state.projects.length || state.folders.length
-      ? `${state.folders.map((f) => folderHtml(f, lists.get(f.id), r)).join('')}
-         <div class="side-loose" data-list="0">${loose.map((p) => projectGroupHtml(p, r)).join('')}
-           <div class="side-drop-out">Drop here to take it out of its folder</div></div>`
-      : '<div class="side-empty">No projects yet.</div>';
+  box.innerHTML = `${state.folders.map((f) => folderHtml(f, lists.get(f.id), r)).join('')}
+    ${folderHtml({ id: 0, name: 'Recents' }, lists.get(0), r)}`;
   // Keyboard focus stays on the same folder, project or chat when the sidebar is drawn anew (new data, or a move).
   if (focused) $(focused, box)?.focus({ preventScroll: true });
   $$('[data-toggle-folder]', box).forEach((b) =>
@@ -1192,12 +993,7 @@ function renderSidebar() {
   );
   $$('[data-toggle-project]', box).forEach((b) =>
     b.addEventListener('click', () => {
-      const id = Number(b.dataset.toggleProject);
-      if (sidebar.collapsed.has(id)) sidebar.collapsed.delete(id);
-      else sidebar.collapsed.add(id);
-      storeSet('collapsedProjects', sidebar.collapsed);
-      renderSidebar();
-      if (!sidebar.collapsed.has(id)) refreshSidebar().catch(() => {});
+      toggleProjectChats(Number(b.dataset.toggleProject));
     })
   );
   $$('[data-more]', box).forEach((b) =>
@@ -1210,8 +1006,12 @@ function renderSidebar() {
   );
   $$('[data-folder-menu]', box).forEach((b) =>
     b.addEventListener('click', () => {
-      const f = state.folders.find((x) => x.id === Number(b.dataset.folderMenu));
-      if (f) folderMenu(b, f);
+      const id = Number(b.dataset.folderMenu);
+      if (id === 0) recentsMenu(b);
+      else {
+        const f = state.folders.find((x) => x.id === id);
+        if (f) folderMenu(b, f);
+      }
     })
   );
   $$('[data-project-menu]', box).forEach((b) =>
@@ -1229,15 +1029,26 @@ function renderSidebar() {
     })
   );
   renderSelectionBar();
-  $$('.side-nav [data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === r.name));
+  for (const link of $$('.side-nav [data-nav]')) {
+    if (link.dataset.nav === r.name) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+}
+
+function toggleProjectChats(id) {
+  if (sidebar.collapsed.has(id)) sidebar.collapsed.delete(id);
+  else sidebar.collapsed.add(id);
+  storeSet('collapsedProjects', sidebar.collapsed);
+  renderSidebar();
+  if (!sidebar.collapsed.has(id)) refreshSidebar().catch(() => {});
 }
 
 function renderSelectionBar() {
   const bar = $('#side-selection');
   const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.selectionAction : null;
   const s = sidebar.selection;
-  bar.hidden = !s || sidebar.search.active;
-  if (!s || sidebar.search.active) {
+  bar.hidden = !s;
+  if (!s) {
     bar.innerHTML = '';
     return;
   }
@@ -1279,31 +1090,35 @@ function focusTarget(el) {
   }
   if (!project) return null;
   if (el.classList.contains('side-project-name')) return `.side-project[data-project="${project}"] .side-project-name`;
+  if (el.classList.contains('side-pr')) return `.side-project[data-project="${project}"] .side-pr`;
   if (el.classList.contains('new')) return `.side-project[data-project="${project}"] .side-chat.new`;
   return null;
 }
 
 function folderHtml(f, list, r) {
   const open = !sidebar.collapsedFolders.has(f.id);
-  const count = list.length;
-  // Folded shut, it shows what its projects would: one working, one needing attention, the one open on the right.
+  const recents = f.id === 0;
   const here = !open && r.name === 'project' && list.some((p) => p.id === r.id);
-  const dot = open
-    ? ''
-    : list.some((p) => p.active_run_id)
-      ? '<span class="side-dot working" title="Working now"></span>'
-      : list.some(needsAttention)
-        ? '<span class="side-dot attention" title="Needs your attention"></span>'
-        : '';
-  return `<div class="side-folder ${open ? 'open' : ''} ${here ? 'here' : ''}" data-folder="${f.id}">
+  const dot = !open && list.some((p) => p.active_run_id) ? indicatorHtml({ kind: 'working', label: 'Working now' }) : '';
+  return `<div class="side-folder ${recents ? 'side-recents' : ''} ${open ? 'open' : ''} ${here ? 'here' : ''}" ${recents ? '' : `data-folder="${f.id}"`}>
       <div class="side-folder-head">
-        <button class="side-folder-name" data-toggle-folder="${f.id}" aria-expanded="${open}" title="${esc(f.name)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">${icon('chevron', 14)}${icon('folder', 15)}<span class="side-folder-label">${esc(f.name)}</span></button>${dot}
-        <span class="side-folder-count" title="${count} project${count === 1 ? '' : 's'}">${count}</span>
-        <button class="side-menu-btn" data-folder-menu="${f.id}" aria-label="Rename or delete the folder ${esc(f.name)}" title="Rename or delete">${icon('dots', 16)}</button>
+        <button class="side-folder-name" data-toggle-folder="${f.id}" aria-expanded="${open}" aria-controls="side-folder-${f.id}" title="${esc(f.name)}" ${here ? 'aria-current="true"' : ''} ${recents ? '' : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}><span class="side-folder-label">${esc(f.name)}</span>${icon('chevron', 13)}</button>${dot}
+        <button class="side-menu-btn" data-folder-menu="${f.id}" aria-haspopup="menu" aria-expanded="false" aria-label="${recents ? 'Recents actions' : `Folder actions for ${esc(f.name)}`}" title="${recents ? 'Recents actions' : 'Folder actions'}">${icon('dots', 16)}</button>
       </div>
-      ${open ? `<div class="side-folder-body" data-list="${f.id}">${count ? list.map((p) => projectGroupHtml(p, r)).join('') : '<div class="side-folder-empty">Empty. Drag a project here.</div>'}</div>` : ''}
+      <div class="side-folder-body" id="side-folder-${f.id}" data-list="${f.id}" ${open ? '' : 'hidden'}>
+        ${open ? list.map((p) => projectGroupHtml(p, r)).join('') : ''}
+        ${open && !list.length ? `<div class="side-folder-empty">${recents ? 'No recent projects' : 'Drag a project here'}</div>` : ''}
+      </div>
+      ${recents ? '<div class="side-drop-out">Drop here to take it out of its folder</div>' : ''}
     </div>`;
 }
+
+function indicatorHtml(indicator, id = '') {
+  if (!indicator) return '';
+  return `<span ${id ? `id="${id}"` : ''} class="side-dot ${indicator.kind}" role="img" aria-label="${esc(indicator.label)}" title="${esc(indicator.label)}"></span>`;
+}
+
+const latestChatHref = (p) => `#/project/${p.id}/chat/${p.sidebar_conversation_id ?? p.conversation_id ?? 'new'}`;
 
 function projectGroupHtml(p, r) {
   const open = !sidebar.collapsed.has(p.id);
@@ -1313,45 +1128,56 @@ function projectGroupHtml(p, r) {
   const chats = sidebar.conversations.get(p.id) ?? [];
   const pinned = chats.filter((c) => c.pinned);
   const unpinned = chats.filter((c) => !c.pinned);
-  // Pinned chats are always shown; the limit applies to the rest.
-  const shown = sidebar.showAll.has(p.id) ? chats : [...pinned, ...unpinned.slice(0, SIDEBAR_CHATS)];
-  const dot = p.active_run_id
-    ? '<span class="side-dot working" title="Working now"></span>'
-    : needsAttention(p)
-      ? '<span class="side-dot attention" title="Needs your attention"></span>'
-      : '';
+  const newChatHere = here && r.chat === 'new';
+  const isHere = (c) => here && r.tab === 'chat' && r.chat === String(c.id);
+  const isRunning = (c) => c.id === p.active_conversation_id || c.running;
+  const shown = sidebar.showAll.has(p.id) ? chats : [...pinned, ...unpinned.filter((c, i) => i < SIDEBAR_CHATS || isHere(c) || isRunning(c))];
+  const statusId = `side-project-status-${p.id}`;
+  const dot = indicatorHtml(projectIndicator(p, agentsCache[p.agent], state.settings), statusId);
+  const pr = p.pull_request;
+  const projectHere = here && (!open || (!newChatHere && !shown.some(isHere)));
+  const selectionAttrs = (chosen) => selecting ? `role="button" aria-pressed="${chosen}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"';
   return `<div class="side-project ${open ? 'open' : ''} ${here ? 'here' : ''}" data-project="${p.id}">
       <div class="side-project-head ${selected ? 'selected' : ''}">
-        <button class="side-toggle" data-toggle-project="${p.id}" aria-label="${open ? 'Collapse' : 'Expand'} ${esc(p.name)}" aria-expanded="${open}">${icon('chevron', 14)}</button>
-        <a href="#/project/${p.id}" class="side-project-name" title="${esc(p.name)}" draggable="false" ${selecting ? `role="button" aria-pressed="${selected}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}>${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-project-label">${esc(p.name)}</span></a>${dot}
-        <span class="side-agent ${p.agent}">${agentIcon(p.agent, { size: 14, label: false })}</span>
-        <button class="side-menu-btn" data-project-menu="${p.id}" aria-label="Select or move ${esc(p.name)} to a folder" title="Select or move to a folder">${icon('dots', 16)}</button>
+        <a href="${latestChatHref(p)}" class="side-project-name" title="${esc(p.name)}" draggable="false" ${projectHere ? 'aria-current="page"' : ''} ${dot ? `aria-describedby="${statusId}"` : ''} ${selectionAttrs(selected)}>
+          ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}
+          <span class="side-agent ${p.agent}" aria-hidden="true">${agentIcon(p.agent, { size: 16, label: false })}</span>
+          <span class="side-project-label">${esc(p.name)}</span>
+        </a>${dot}
+        ${pr ? `<a class="side-pr" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open pull request #${pr.number}" title="Open pull request #${pr.number}">${icon('pull-request', 12)}<span>#${pr.number}</span></a>` : ''}
+        <button class="side-toggle" data-toggle-project="${p.id}" aria-label="${open ? 'Collapse' : 'Expand'} chats for ${esc(p.name)}" aria-expanded="${open}" aria-controls="side-chats-${p.id}">${icon('chevron', 13)}</button>
+        <button class="side-menu-btn" data-project-menu="${p.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Project actions for ${esc(p.name)}" title="Project actions">${icon('dots', 16)}</button>
       </div>
-      ${open ? `<div class="side-chats">
-        <a class="side-chat new ${here && r.chat === 'new' ? 'active' : ''}" href="#/project/${p.id}/chat/new">${icon('plus', 14)}<span>New chat</span></a>
+      <div class="side-chats" id="side-chats-${p.id}" ${open ? '' : 'hidden'}>${open ? `
+        <a class="side-chat new" href="#/project/${p.id}/chat/new" ${newChatHere ? 'aria-current="page"' : ''}>${icon('plus', 14)}<span>New chat</span></a>
         ${shown.map((c) => {
-          const active = here && r.tab === 'chat' && r.chat === String(c.id);
+          const active = isHere(c);
           const selected = sidebar.selection?.kind === 'chats' && sidebar.selection.ids.has(selectionKey('chats', p.id, c.id));
           return `<div class="side-chat-row ${active ? 'active' : ''} ${selected ? 'selected' : ''}" data-chat="${c.id}" data-pinned="${c.pinned ? 1 : 0}">
-            <a class="side-chat ${active ? 'active' : ''}" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat-link="${c.id}" draggable="false" ${selecting ? `role="button" aria-pressed="${selected}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'}>
-              ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}<span class="side-chat-title">${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}${c.running ? '<span class="side-dot working"></span>' : c.last_status === 'failed' ? '<span class="side-dot attention" title="Did not finish"></span>' : ''}<span class="side-chat-text">${esc(c.title)}</span></span>
-              <span class="side-chat-when">${esc(shortAgo(c.last_active))}</span></a>
-            <button class="side-menu-btn" data-chat-menu="${c.id}" aria-label="Select, rename, pin or delete chat ${esc(c.title)}" title="Select, rename, pin or delete">${icon('dots', 16)}</button>
+            <a class="side-chat" href="#/project/${p.id}/chat/${c.id}" title="${esc(c.title)}" data-chat-link="${c.id}" draggable="false" ${active ? 'aria-current="page"' : ''} ${selectionAttrs(selected)}>
+              ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}${c.pinned ? `<span class="side-chat-pin" title="Pinned">${icon('pin', 12)}</span>` : ''}<span class="side-chat-text">${esc(c.title)}</span>
+              ${isRunning(c) ? indicatorHtml({ kind: 'working', label: 'Working now' }) : ''}</a>
+            <button class="side-menu-btn" data-chat-menu="${c.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Chat actions for ${esc(c.title)}" title="Chat actions">${icon('dots', 16)}</button>
           </div>`;
         }).join('')}
         ${unpinned.length > SIDEBAR_CHATS ? `<button class="side-more" data-more="${p.id}">${sidebar.showAll.has(p.id) ? 'Show fewer' : `Show all ${chats.length}`}</button>` : ''}
-      </div>` : ''}
+      ` : ''}</div>
     </div>`;
 }
-
-$('#side-new-folder').addEventListener('click', () => newFolder());
 
 $('#side-projects').addEventListener('click', (e) => {
   if (e.button !== 0) return; // middle-click still opens the link in a new tab
   const choice = selectableAt(e.target);
-  if (!choice || (!sidebar.selection && !e.ctrlKey && !e.metaKey && !e.shiftKey)) return;
-  e.preventDefault();
-  toggleSelected(choice.kind, choice.item, e.shiftKey);
+  if (choice && (sidebar.selection || e.ctrlKey || e.metaKey || e.shiftKey)) {
+    e.preventDefault();
+    toggleSelected(choice.kind, choice.item, e.shiftKey);
+    return;
+  }
+  const project = e.target.closest('.side-project-name');
+  if (project?.hash === location.hash) {
+    e.preventDefault();
+    toggleProjectChats(choice.item.id);
+  }
 });
 $('#side-projects').addEventListener('keydown', (e) => {
   if (!sidebar.selection || (e.key !== ' ' && e.key !== 'Enter')) return;
@@ -1361,7 +1187,7 @@ $('#side-projects').addEventListener('keydown', (e) => {
   if (!e.repeat) toggleSelected(choice.kind, choice.item, e.shiftKey);
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || !sidebar.selection || menuOpen() || $('#modal-root').children.length) return;
+  if (e.key !== 'Escape' || !sidebar.selection || menuOpen() || search.isOpen() || $('#modal-root').children.length) return;
   e.preventDefault();
   e.stopPropagation();
   cancelSelection(true);
@@ -1406,12 +1232,20 @@ async function router() {
   }
   const r = state.route;
   const stale = routeGuard();
-  document.body.classList.remove('side-open');
+  const drawerWasOpen = closeDrawer();
+  closeMenu();
+  search.close();
+  if (r.name !== 'project' || previousRoute?.id !== r.id) {
+    $('#project-header').hidden = true;
+    $('#project-notices').hidden = true;
+  }
+  if (previousRoute?.id !== r.id || previousRoute?.chat !== r.chat) headerChatFallback = null;
   const showingSettings = r.name === 'settings';
   document.body.classList.toggle('show-settings', showingSettings);
   document.body.classList.toggle('settings-index', showingSettings && r.index);
-  $('#sidebar').hidden = showingSettings;
   $('#settings-sidebar').hidden = !showingSettings;
+  syncSidebar();
+  if (drawerWasOpen && !showingSettings) $('#side-open').focus({ preventScroll: true });
   if (showingSettings) {
     const enteringSettings = !settingsNav;
     settingsNav ??= settingsNavigation($('#settings-sidebar'), {
@@ -1470,11 +1304,19 @@ async function renderHome() {
 // ---------------- project: header and tabs ----------------
 
 const PROJECT_TABS = [
-  ['chat', 'Chat', 'chat'],
   ['memory', 'Memory', 'book'],
   ['runs', 'Runs', 'list'],
   ['setup', 'Setup', 'wrench'],
 ];
+let headerChatFallback = null;
+let renderedHeader = '';
+let renderedNotices = '';
+
+function headerConversation(r, p) {
+  const id = Number(r.tab === 'chat' ? r.chat : p.sidebar_conversation_id ?? p.conversation_id);
+  return (sidebar.conversations.get(p.id) ?? []).find((c) => c.id === id)
+    ?? (headerChatFallback?.id === id ? headerChatFallback : null);
+}
 
 async function renderProject() {
   const stale = routeGuard();
@@ -1492,7 +1334,13 @@ async function renderProject() {
     location.replace(`#/project/${p.id}/chat/${p.conversation_id ?? 'new'}`);
     return;
   }
-  view.innerHTML = `<header class="project-top" id="project-header"></header><div id="tab-content" class="tab-content ${r.tab === 'chat' ? 'is-chat' : 'is-page'}"></div>`;
+  const chatId = r.tab === 'chat' ? Number(r.chat) : p.sidebar_conversation_id ?? p.conversation_id;
+  if (chatId && !headerConversation(r, p)) {
+    const summary = await api('GET', `/api/projects/${p.id}/conversations/${chatId}?summary=1`).catch(() => null);
+    if (stale()) return;
+    headerChatFallback = summary;
+  }
+  view.innerHTML = `<div id="tab-content" class="tab-content ${r.tab === 'chat' ? 'is-chat' : 'is-page'}"></div>`;
   renderProjectHeader();
   const content = $('#tab-content');
   if (r.tab === 'chat') await renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), { focusRun: r.run, focusLog: r.log, stale, restore: restoreChat });
@@ -1504,41 +1352,71 @@ async function renderProject() {
 function renderProjectHeader() {
   const p = state.project;
   const r = state.route;
+  if (!p || r?.name !== 'project' || r.id !== p.id) return;
   const header = $('#project-header');
-  if (!header || !p || r?.name !== 'project') return;
-  const chatTitle =
-    r.tab !== 'chat' ? '' : r.chat === 'new' ? 'New chat' : (sidebar.conversations.get(p.id) ?? []).find((c) => String(c.id) === r.chat)?.title ?? '';
-  header.innerHTML = `
-    <div class="top-row">
-      <button class="icon-btn side-open-btn" id="side-open" aria-label="Show projects">${icon('menu', 18)}</button>
-      <div class="top-title">
-        <div class="top-project"><a href="#/project/${p.id}" title="${esc(p.name)}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? '<span class="status running">working</span>' : ''}</div>
-        <div class="top-sub">${chatTitle ? `<span class="top-chat" title="${esc(chatTitle)}">${esc(chatTitle)}</span><span class="sep">·</span>` : ''}<a href="#/schedules" title="Scheduled tasks">${icon('clock', 12)} <span class="top-schedule">${esc(p.schedule_text)}${p.enabled ? (p.next_run ? ` · next ${esc(fmtTime(p.next_run, p.timezone))}` : '') : ' · paused'}</span></a></div>
-      </div>
-      <nav class="top-tabs" aria-label="Project">${PROJECT_TABS.map(([k, l, ic]) => `<a href="#/project/${p.id}/${k}" class="${r.tab === k ? 'active' : ''}" aria-label="${l}" title="${l}" ${r.tab === k ? 'aria-current="page"' : ''}>${icon(ic, 14)}<span>${l}</span></a>`).join('')}</nav>
-      <div class="top-actions">
-        ${p.active_run_id ? '' : `<button class="ghost" id="hdr-run" title="Start a session on the standing task now">${icon('play', 13)} Run now</button>`}
-        <button class="icon-btn" id="hdr-folder" title="${state.serverMode ? 'Download the project files (ZIP)' : 'Open the project folder'}" aria-label="${state.serverMode ? 'Download the project files (ZIP)' : 'Open the project folder'}">${icon('folder', 16)}</button>
-        ${p.has_index_html ? `<button class="icon-btn" id="hdr-index" title="Open the website (index.html)" aria-label="Open the website (index.html)">${icon('globe', 16)}</button>` : ''}
-      </div>
-    </div>
+  const notices = $('#project-notices');
+  const chatTitle = headerConversation(r, p)?.title ?? (r.chat === 'new' ? 'New chat' : '');
+  const title = esc([p.name, chatTitle].filter(Boolean).join(' / '));
+  const html = `
+    <button class="top-session" id="top-session" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="${title}" title="${title}">
+      <span class="top-session-project">${esc(p.name)}</span>${chatTitle ? `<span class="top-session-slash" aria-hidden="true">/</span><span class="top-session-chat">${esc(chatTitle)}</span>` : ''}
+      ${icon('chevron', 13)}
+    </button>
+    <nav class="top-tabs" aria-label="Project views">${PROJECT_TABS.map(([tab, label, glyph]) => `<a class="icon-btn" data-top-tab="${tab}" href="#/project/${p.id}/${tab}" aria-label="${label}" title="${label}" ${r.tab === tab ? 'aria-current="page"' : ''}>${icon(glyph)}</a>`).join('')}</nav>
+    <button class="icon-btn top-more" id="top-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More project actions" title="More project actions">${icon('dots', 18)}</button>`;
+  if (!menuOpen(header) && renderedHeader !== html) {
+    const active = document.activeElement;
+    const focus = header.contains(active) && (active.id ? `#${active.id}` : `[data-top-tab="${active.dataset.topTab}"]`);
+    header.innerHTML = renderedHeader = html;
+    if (focus) $(focus, header)?.focus({ preventScroll: true });
+  }
+  const notes = `
     ${p.folder_exists ? '' : `<div class="top-note bad">The project folder was not found on this computer. Choose where it is in <a href="#/project/${p.id}/setup">Setup</a>.</div>`}
     ${p.paused_reason && !p.enabled ? `<div class="top-note">${esc(p.paused_reason)}</div>` : ''}`;
-  $('#side-open', header).addEventListener('click', () => document.body.classList.add('side-open'));
-  $('#hdr-run', header)?.addEventListener('click', () => runNow(p.id));
-  if (state.serverMode) {
-    // On a server the files are not on the visitor's computer: download them, or view the website in the browser.
-    $('#hdr-folder', header).addEventListener('click', () => (location.href = `/api/projects/${p.id}/download`));
-    $('#hdr-index', header)?.addEventListener('click', () => window.open(`/preview/${p.id}/`, '_blank', 'noopener'));
-  } else {
-    $('#hdr-folder', header).addEventListener('click', () => attempt(() => api('POST', `/api/projects/${p.id}/open`, { target: 'folder' })));
-    $('#hdr-index', header)?.addEventListener('click', () => attempt(() => api('POST', `/api/projects/${p.id}/open`, { target: 'index' })));
-  }
+  if (renderedNotices !== notes) notices.innerHTML = renderedNotices = notes;
+  notices.hidden = !notes.trim();
+  header.hidden = false;
+  syncSidebar();
 }
 
+$('#project-header').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  const p = state.project;
+  const r = state.route;
+  if (!button || !p || r?.id !== p.id) return;
+  if (button.id === 'top-session') {
+    const c = headerConversation(r, p);
+    const items = [{ label: 'New chat', icon: 'plus', run: () => { location.hash = `#/project/${p.id}/chat/new`; } }];
+    if (r.tab !== 'chat') items.unshift({ label: 'Open chat', icon: 'chat', run: () => { location.hash = latestChatHref(p); } });
+    if (c) items.push({ label: 'Rename chat…', icon: 'edit', run: () => renameChat(p, c, { focusSidebar: false }) });
+    items.push({ label: 'Move project to folder…', icon: 'folder', run: () => {
+      const current = state.projects.find((project) => project.id === p.id) ?? p;
+      openMenu($('#top-session'), [{ heading: 'Move project to folder' }, ...moveProjectItems(current)], { align: 'left', onClose: menuClosed });
+    } });
+    if (c && !c.deleted) items.push({ label: 'Delete chat…', icon: 'trash', danger: true, run: () => deleteChat(p, c) });
+    openMenu(button, items, { align: 'left', onClose: menuClosed });
+  } else if (button.id === 'top-more') {
+    const openLocal = (target) => attempt(() => api('POST', `/api/projects/${p.id}/open`, { target }));
+    const items = [];
+    if (!p.active_run_id) items.push({ label: 'Run now', icon: 'play', run: () => runNow(p.id) });
+    items.push({ label: state.serverMode ? 'Download project files (ZIP)' : 'Open folder', icon: 'folder', run: () => {
+      if (state.serverMode) location.href = `/api/projects/${p.id}/download`;
+      else openLocal('folder');
+    } });
+    if (p.has_index_html) items.push({ label: 'Open website', icon: 'globe', run: () => {
+      if (state.serverMode) window.open(`/preview/${p.id}/`, '_blank', 'noopener');
+      else openLocal('index');
+    } });
+    openMenu(button, items, { onClose: menuClosed });
+  }
+});
+
 async function refreshProjectHeader() {
-  if (state.route?.name !== 'project') return;
-  state.project = await api('GET', `/api/projects/${state.route.id}`);
+  const r = state.route;
+  if (r?.name !== 'project') return;
+  const p = await api('GET', `/api/projects/${r.id}`);
+  if (state.route !== r) return;
+  state.project = p;
   renderProjectHeader();
   chatProjectUpdated(state.project);
   refreshSidebarSoon();
@@ -1683,6 +1561,7 @@ function mergeAgentStatus(info, id) {
     agentsCache[agent] = status;
   }
   settingsNav?.draw();
+  renderSidebar();
 }
 
 async function loadAgents(refresh = false) {
@@ -2639,7 +2518,9 @@ function refreshCurrent() {
       else if (r?.name === 'usage') await renderUsagePage();
       else if (r?.name === 'project') {
         const before = state.project;
-        state.project = await api('GET', `/api/projects/${r.id}`);
+        const p = await api('GET', `/api/projects/${r.id}`);
+        if (state.route !== r) return;
+        state.project = p;
         renderProjectHeader();
         chatProjectUpdated(state.project);
         const content = $('#tab-content');
@@ -2764,15 +2645,139 @@ window.addEventListener('pageshow', (e) => {
 window.addEventListener('beforeunload', (e) => {
   if (state.editing) e.preventDefault();
 });
-$('#side-close').addEventListener('click', () => document.body.classList.remove('side-open'));
-$('#sign-out').addEventListener('click', async (e) => {
-  e.preventDefault();
-  await fetch('/api/logout', { method: 'POST' }).catch(() => {});
-  location.href = '/login';
+// ---------------- shell controls ----------------
+
+const narrowWindow = matchMedia('(max-width: 900px)');
+const sidebarElement = $('#sidebar');
+const showSidebarButton = $('#side-open');
+const hideSidebarButton = $('#side-close');
+let drawerOpen = false;
+
+function syncSidebar() {
+  const settings = state.route?.name === 'settings';
+  const narrow = narrowWindow.matches;
+  const desktopHidden = sidebarPreferences.has('hideSidebar');
+  const overlay = !settings && narrow && drawerOpen;
+  sidebarElement.hidden = settings || (!narrow && desktopHidden);
+  sidebarElement.inert = narrow && !overlay;
+  if (overlay) {
+    sidebarElement.setAttribute('role', 'dialog');
+    sidebarElement.setAttribute('aria-modal', 'true');
+  } else {
+    sidebarElement.removeAttribute('role');
+    sidebarElement.removeAttribute('aria-modal');
+  }
+  document.body.classList.toggle('side-hidden', !settings && !narrow && desktopHidden);
+  document.body.classList.toggle('side-open', overlay);
+  $('.main').inert = overlay;
+  showSidebarButton.hidden = settings || (!narrow && !desktopHidden);
+  showSidebarButton.setAttribute('aria-expanded', String(overlay));
+  const label = narrow ? 'Open sidebar' : 'Show sidebar';
+  showSidebarButton.setAttribute('aria-label', label);
+  showSidebarButton.title = label;
+  const glyph = narrow ? 'menu' : 'sidebar';
+  if (showSidebarButton.dataset.icon !== glyph) {
+    showSidebarButton.dataset.icon = glyph;
+    showSidebarButton.innerHTML = icon(glyph);
+  }
+  $('#app-topbar').hidden = settings || (showSidebarButton.hidden && $('#project-header').hidden);
+}
+
+function closeDrawer() {
+  if (!drawerOpen) return false;
+  drawerOpen = false;
+  return true;
+}
+
+function hideSidebar() {
+  closeMenu();
+  if (narrowWindow.matches) closeDrawer();
+  else setSidebarPreference('hideSidebar', true);
+  syncSidebar();
+  showSidebarButton.focus({ preventScroll: true });
+}
+
+showSidebarButton.addEventListener('click', () => {
+  if (narrowWindow.matches) drawerOpen = true;
+  else setSidebarPreference('hideSidebar', false);
+  syncSidebar();
+  hideSidebarButton.focus({ preventScroll: true });
 });
-$('#side-backdrop').addEventListener('click', () => document.body.classList.remove('side-open'));
+hideSidebarButton.addEventListener('click', hideSidebar);
+$('#side-backdrop').addEventListener('click', hideSidebar);
+sidebarElement.addEventListener('click', (e) => {
+  const link = e.target.closest('a[href^="#"]');
+  if (drawerOpen && link?.hash === location.hash && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) hideSidebar();
+});
+narrowWindow.addEventListener('change', () => {
+  const hadFocus = sidebarElement.contains(document.activeElement) || document.activeElement === showSidebarButton;
+  closeDrawer();
+  syncSidebar();
+  if (hadFocus) (showSidebarButton.hidden ? hideSidebarButton : showSidebarButton).focus({ preventScroll: true });
+});
+
+$('#side-account').addEventListener('click', (e) => {
+  const items = [
+    { label: 'Settings', icon: 'settings', run: () => { location.hash = '#/settings'; } },
+    { label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } },
+  ];
+  if (state.serverMode) items.push({ label: 'Sign out', icon: 'sign-out', run: async () => {
+    await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+    location.href = '/login';
+  } });
+  openMenu(e.currentTarget, items, { above: true, align: 'left', onClose: menuClosed });
+});
+
+const search = searchDialog($('#search-dialog'), {
+  beforeOpen() {
+    const element = document.activeElement;
+    const selector = $('#side-projects').contains(element) ? focusTarget(element) : null;
+    closeMenu();
+    return { element, selector };
+  },
+  restoreFocus(previous) {
+    const element = previous?.selector ? $(previous.selector, sidebarElement) : previous?.element;
+    if (element?.getClientRects().length && !element.closest('[inert]')) element.focus({ preventScroll: true });
+    else if (!showSidebarButton.hidden && !showSidebarButton.closest('[inert]')) showSidebarButton.focus({ preventScroll: true });
+    else $('#search-open').focus({ preventScroll: true });
+  },
+});
+$('#search-open').addEventListener('click', () => search.open());
+
+window.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.isComposing || $('#modal-root').children.length) return;
+  const command = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k';
+  if (state.route?.name === 'settings') {
+    if (command) {
+      e.preventDefault();
+      const input = $('#settings-search');
+      if (input?.getClientRects().length) input.focus();
+      else location.hash = '#/settings';
+    }
+    return;
+  }
+  const typing = e.target.isContentEditable || e.target.closest?.('input, textarea, select, [contenteditable="true"]');
+  if (command || (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing)) {
+    e.preventDefault();
+    search.open();
+  } else if (drawerOpen && !menuOpen() && !search.isOpen()) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideSidebar();
+    } else if (e.key === 'Tab') {
+      const items = $$('a[href], button:not([disabled])', sidebarElement).filter((el) => el.getClientRects().length > 0);
+      const first = items[0];
+      const last = items.at(-1);
+      if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    }
+  }
+});
 
 (async function init() {
+  syncSidebar();
   await refreshState().catch(() => {});
   await refreshSidebar().catch(() => {});
   connectEvents();

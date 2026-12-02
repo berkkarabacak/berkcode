@@ -173,6 +173,28 @@ function runRow(r) {
   };
 }
 
+function currentPullRequest(project) {
+  const { id, github_repo: repo, conversation_id: chat } = project;
+  if (!chat || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? '')) return null;
+  const meta = db.prepare('SELECT github_branch, github_pr, deleted_at FROM conversation_meta WHERE project_id = ? AND conversation_id = ?').get(id, chat);
+  if (meta?.deleted_at) return null;
+  const saved = parseJson(meta?.github_pr, null);
+  const reports = db.prepare(`
+    SELECT github FROM runs WHERE project_id = ? AND conversation_id = ? AND github IS NOT NULL
+      AND (? IS NULL OR github_branch = ?) ORDER BY id DESC
+  `).iterate(id, chat, meta?.github_branch ?? null, meta?.github_branch ?? null);
+  let pr = saved;
+  for (const report of reports) {
+    const recorded = parseJson(report.github, null)?.pull_request;
+    if (!recorded) continue;
+    // The branch record may have been refreshed since the run, including through a manual publish.
+    pr = saved ?? recorded;
+    break;
+  }
+  if (pr?.state !== 'open' || !Number.isSafeInteger(pr.number) || pr.number < 1) return null;
+  return { number: pr.number, url: `https://github.com/${repo}/pull/${pr.number}` };
+}
+
 function projectSummary(p) {
   const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);
   let folderExists = false;
@@ -191,7 +213,14 @@ function projectSummary(p) {
     billing: AGENTS[p.agent].billing,
     schedule_text: describeSchedule(p.schedule),
     next_run: nextRunFor(p),
-    last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, cost_usd: last.cost_usd, model: last.model } : null,
+    last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at, cost_usd: last.cost_usd, model: last.model } : null,
+    sidebar_conversation_id: p.conversation_id ?? (last ? db.prepare(`
+      SELECT r.conversation_id FROM runs r
+      LEFT JOIN conversation_meta m ON m.project_id = r.project_id AND m.conversation_id = r.conversation_id
+      WHERE r.project_id = ? AND r.conversation_id IS NOT NULL AND m.deleted_at IS NULL
+      ORDER BY r.id DESC LIMIT 1
+    `).get(p.id)?.conversation_id ?? null : null),
+    pull_request: currentPullRequest(p),
     month_cost: monthCost(p.id),
     active_run_id: activeRunId(p.id),
     active_conversation_id: activeConversationId(p.id),
@@ -905,6 +934,7 @@ app.post('/api/projects/:id/conversations/:cid/restore', wrap((req) => {
 app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
   const p = requireProject(req.params.id);
   const conversation = requireConversation(p.id, req.params.cid);
+  if (req.query.summary === '1') return conversation;
   const cid = conversation.id;
   const { runs, earlier } = conversationRuns(p.id, cid, { before: Number(req.query.before) || null });
   const logsFor = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq');
@@ -1090,7 +1120,9 @@ async function restoreRunFolder(runId) {
 }
 
 async function publishProject(project, cid) {
-  return withIdleProject(project.id, () => publishGitHubProject(project, cid));
+  const result = await withIdleProject(project.id, () => publishGitHubProject(project, cid));
+  if (result.pull_request) emit('projects-changed', {});
+  return result;
 }
 
 app.post('/api/runs/:id/restore', wrap((req) => restoreRunFolder(req.params.id)));

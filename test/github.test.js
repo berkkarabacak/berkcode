@@ -285,6 +285,9 @@ test('an edited session pushes one commit and opens a draft pull request', async
   assert.deepEqual(waited.session.github, github);
   const conversation = await tool('get_conversation', { project: project.id });
   assert.deepEqual(conversation.sessions[0].github, github);
+  const sidebar = await api('GET', '/api/projects');
+  assert.deepEqual(sidebar.find((p) => p.id === project.id).pull_request,
+    { number: github.pull_request.number, url: github.pull_request.url });
 });
 
 test('nothing changes for a question, and a follow-up adds a commit to the same pull request', async () => {
@@ -319,6 +322,8 @@ test('a new chat branches from the latest base and can fall back to a normal pul
   assert.equal(current.session.github.error, undefined);
   assert.notEqual(current.session.github.branch, first.session.github.branch);
   assert.equal(current.session.github.pull_request.number, 2);
+  const summary = await api('GET', `/api/projects/${project.id}`);
+  assert.equal(summary.pull_request.number, 2, 'the project badge follows its current chat');
   assert.equal(prs[1].draft, undefined);
   assert.equal(git(bare, 'rev-parse', current.session.github.commit + '^'), remoteHead('main'));
   assert.equal(fs.existsSync(path.join(project.folder, 'game.html')), false);
