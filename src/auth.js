@@ -257,7 +257,7 @@ export function resetLoginLimits() {
 // ---------- Routes ----------
 
 /** Reachable without signing in: the sign-in page and what it needs, and the health check. */
-const OPEN_PATHS = new Set(['/login', '/api/login', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js']);
+const OPEN_PATHS = new Set(['/login', '/api/login', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js', '/js/theme.js']);
 
 const rpcError = (message) => ({ jsonrpc: '2.0', error: { code: -32001, message }, id: null });
 const TOKEN_HELP = 'Sign in from your client, or make a script token under Settings → Claude Code and send Authorization: Bearer <token>.';

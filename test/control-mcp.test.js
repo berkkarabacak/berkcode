@@ -870,6 +870,7 @@ test('OAuth discovery, public registration, normal sign-in and browser consent',
   const page = await call(web, 'GET', signedIn.json.continue, { cookie });
   assert.equal(page.status, 200);
   assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.match(page.headers['content-security-policy'], /script-src 'self'/);
   assert.equal(page.headers['cache-control'], 'no-store');
   assert.match(page.text, /width=device-width/);
   assert.match(page.text, /Fake &lt;Claude&gt; wants to use Claude Agent Runner/);

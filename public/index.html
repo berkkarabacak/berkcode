@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Claude Agent Runner</title>
   <link rel="icon" href="/icon.ico" />
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -40,7 +41,17 @@
       </header>
       <div id="banner"></div>
       <div class="project-notices" id="project-notices" hidden></div>
-      <div id="view" class="view page-view"><p class="muted">Loading…</p></div>
+      <div class="view-layout">
+        <div id="view" class="view page-view"><p class="muted">Loading…</p></div>
+        <aside class="project-panel" id="project-panel" aria-label="Project views" hidden>
+          <div class="panel-resize" id="panel-resize" role="separator" aria-label="Project panel width" aria-orientation="vertical" aria-controls="panel-content" tabindex="0"></div>
+          <header class="project-panel-bar">
+            <nav id="panel-tabs" aria-label="Project panel views"></nav>
+            <button type="button" class="icon-btn" id="panel-close" aria-label="Close project panel" title="Close project panel" data-icon="x"></button>
+          </header>
+          <div class="project-panel-content" id="panel-content"></div>
+        </aside>
+      </div>
     </main>
   </div>
   <dialog class="search-dialog" id="search-dialog" aria-label="Search projects and chats">

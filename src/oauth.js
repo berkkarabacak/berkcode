@@ -55,7 +55,8 @@ const html = (value) => value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '
 function consentPage(client, redirect, request, { canWrite, writeChecked }) {
   return '<!doctype html>' +
     '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-    '<title>Connect to Claude Agent Runner</title><link rel="icon" href="/icon.ico"><link rel="stylesheet" href="/style.css"></head>' +
+    '<title>Connect to Claude Agent Runner</title><link rel="icon" href="/icon.ico">' +
+    '<script src="/js/theme.js"></script><link rel="stylesheet" href="/style.css"></head>' +
     '<body class="oauth-consent-page"><main class="oauth-consent"><img src="/icon.png" alt="" width="52" height="52">' +
     '<h1>' + html(client.client_name) + ' wants to use Claude Agent Runner</h1>' +
     '<p class="muted">You’ll return to <b>' + html(redirect.host) + '</b>.</p>' +
@@ -97,7 +98,7 @@ function authorize(client, params, res) {
 
 function browserRoute(req, res, next) {
   res.set({
-    'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin',
   });
