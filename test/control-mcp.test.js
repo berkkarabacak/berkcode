@@ -307,8 +307,19 @@ test('a wait without progress notifications gets keep-alive comments on its stre
   assert.equal(r.data.wait_note, undefined, 'the reply came within the wait');
 
   // The MCP SDK's own client (the one Claude Code uses) skips the comments too.
-  const sdk = await waitsClient.callTool({ name: 'send_message', arguments: { project: waitsProject, message: '[fake:wait=1500] [fake:echo] heard', wait_seconds: 30 } }, undefined, { timeout: 60_000 });
-  assert.match(JSON.parse(sdk.content[0].text).reply, /^Echo \d+: heard$/);
+  const use = async (name, args) => {
+    const result = await waitsClient.callTool({ name, arguments: args }, undefined, { timeout: 60_000 });
+    assert.ok(!result.isError, result.content?.[0]?.text);
+    return JSON.parse(result.content[0].text);
+  };
+  let answer = await use('send_message', { project: waitsProject, message: '[fake:wait=1500] [fake:echo] heard', wait_seconds: 30 });
+  const deadline = Date.now() + 60_000;
+  while (answer.status === 'working' || answer.status === 'queued') {
+    assert.ok(Date.now() < deadline, `the reply did not arrive within 60 seconds: ${JSON.stringify(answer)}`);
+    answer = await use('wait_for_reply', { ticket: answer.ticket, wait_seconds: 30 });
+  }
+  assert.equal(answer.status, 'done', JSON.stringify(answer));
+  assert.match(answer.reply, /^Echo \d+: heard$/);
 });
 
 test('a wait without progress notifications that the server cuts short says so, and the ticket goes on', async () => {

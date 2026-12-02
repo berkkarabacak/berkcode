@@ -11,8 +11,6 @@ RUN apt-get update \
 
 # Change KIMI_VERSION to a newer release to upgrade the CLI.
 ARG KIMI_VERSION=2.8.1
-ARG CODEX_VERSION=0.172.0
-ARG GEMINI_VERSION=0.71.1
 
 # Kimi Code CLI with its official installer (glibc build) into /opt/kimi-code; its login lives in the volume.
 RUN set -eu; \
@@ -37,6 +35,8 @@ RUN set -eu; \
 
 # OpenAI's Codex CLI for the ChatGPT agent, the version the app was tested with; its login lives in the volume
 # (CODEX_HOME below).
+ARG CODEX_VERSION=0.172.0
+ARG GEMINI_VERSION=0.71.1
 RUN npm install -g --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000 \
        "@openai/codex@${CODEX_VERSION}" "@google/gemini-cli@${GEMINI_VERSION}" \
  && npm cache clean --force && codex --version && gemini --version
