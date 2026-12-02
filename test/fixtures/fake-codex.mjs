@@ -190,6 +190,10 @@ async function exec() {
   emit({ type: 'turn.started' });
   // Like a model thinking before its first step; the app stops a switched session before that.
   if (switched) await sleep(3000);
+  if (prompt.startsWith('The app restarted while you were working.')) {
+    message('Continued after restart.');
+    return completed();
+  }
 
   if (AUTH === '0' || process.env.FAKE_CODEX_EXEC_AUTH === '0') {
     const problem = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses';

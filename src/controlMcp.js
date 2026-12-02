@@ -19,7 +19,8 @@ import { appVersion, isInside } from './paths.js';
 import { getSetting } from './settings.js';
 import { AGENTS, listProjects, getProject, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
 import {
-  sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue, queueDelivery, MAX_MESSAGE_LENGTH,
+  sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue,
+  queueDelivery, restartedRun, restartRequest, MAX_MESSAGE_LENGTH,
 } from './runner.js';
 import { listConversations, conversationRuns, conversationTitle } from './conversations.js';
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
@@ -218,13 +219,27 @@ const earlierMessages = (field, earlier) =>
 // A ticket: { id, kind, projectId, ... }. kind "message": a message that started run `runId`, or waited in the queue
 // as item `queueId`. kind "run": a session on the standing task (`runId`). kind "idle" (no id): the project's agent
 // until it has nothing left to do.
-const tickets = new Map();
+const insertTicket = db.prepare('INSERT INTO mcp_tickets (id, kind, project_id, run_id, queue_id) VALUES (?, ?, ?, ?, ?)');
+const getTicket = db.prepare('SELECT id, kind, project_id AS projectId, run_id AS runId, queue_id AS queueId FROM mcp_tickets WHERE id = ?');
 
-function newTicket(data) {
-  const id = `t_${crypto.randomBytes(5).toString('hex')}`;
-  tickets.set(id, { id, ...data });
-  if (tickets.size > 1000) tickets.delete(tickets.keys().next().value);
-  return tickets.get(id);
+function newTicket({ kind, projectId, runId = null, queueId = null }) {
+  const id = `t_${crypto.randomBytes(16).toString('hex')}`;
+  insertTicket.run(id, kind, projectId, runId, queueId);
+  return { id, kind, projectId, runId, queueId };
+}
+
+/** Follow this turn across restarts. Earlier replies in the same run keep their original result. */
+function ticketTurn(runId, seq) {
+  let run = getRun.get(runId);
+  while (run) {
+    const turn = turnAfter(runLogs.all(run.id), seq);
+    if (run.status !== 'interrupted' || turn.answered) return { run, ...turn };
+    const next = restartedRun(run.id, seq);
+    if (!next) return { run, ...turn };
+    run = getRun.get(next);
+    seq = 0;
+  }
+  return null;
 }
 
 /**
@@ -243,13 +258,14 @@ function checkTicket(t, helpers) {
 
   if (t.kind === 'message') {
     const at = t.queueId != null ? queueDelivery(t.queueId) : { runId: t.runId, seq: firstUserSeq.get(t.runId)?.seq };
-    const run = at?.seq != null ? getRun.get(at.runId) : null;
-    if (run) {
-      const { turn, answered, more } = turnAfter(runLogs.all(run.id), at.seq);
+    const found = at?.seq != null ? ticketTurn(at.runId, at.seq) : null;
+    if (found) {
+      const { run, turn, answered, more } = found;
       const { reply, earlier, toolCalls, notes } = describeTurn(turn);
       if (p.github_repo && run.status === 'running' && answered) {
         return waiting({ status: 'working', latest_message: reply, note: 'The agent replied. The session and GitHub save are still finishing.' });
       }
+      if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', note: run.error });
       if (answered || run.status !== 'running') {
         const data = drop({
           ...base,
@@ -287,15 +303,17 @@ function checkTicket(t, helpers) {
   }
 
   if (t.kind === 'run') {
-    const run = getRun.get(t.runId);
-    if (!run) return final({ status: 'unknown', note: 'The session was not found.' });
-    const logs = runLogs.all(run.id);
+    const found = ticketTurn(t.runId, 0);
+    if (!found) return final({ status: 'unknown', note: 'The session was not found.' });
+    const { run, turn, answered } = found;
+    if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', note: run.error });
     if (run.status === 'running') {
-      return waiting({ status: 'working', latest_message: clip(logs.filter((l) => l.type === 'assistant').at(-1)?.content, 2000), session: { id: run.id, status: 'running' } });
+      return waiting({ status: 'working', latest_message: clip(runLogs.all(run.id).filter((l) => l.type === 'assistant').at(-1)?.content, 2000), session: { id: run.id, status: 'running' } });
     }
     // An agent's summary is only its very last text (Kimi's maybe just the last piece of it): the log comes first.
-    const { reply, earlier } = describeTurn(firstTurn(logs));
-    return final({ status: outcome(run.status), reply: reply || run.summary || '(no text reply)', ...earlierMessages('reply', earlier), session: sessionFacts(run, helpers) });
+    const { reply, earlier } = describeTurn(turn);
+    const status = run.status === 'interrupted' && answered ? 'done' : outcome(run.status);
+    return final({ status, reply: reply || run.summary || '(no text reply)', ...earlierMessages('reply', earlier), session: sessionFacts(run, helpers) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
@@ -314,7 +332,7 @@ function checkTicket(t, helpers) {
   const { reply, earlier } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
   return final({
     status: 'idle',
-    last_message: clip(lastMessage?.content, 2000),
+    last_message: clip(lastMessage?.content ?? restartRequest(last), 2000),
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
     ...earlierMessages('last_reply', earlier),
     session: sessionFacts(last, helpers),
@@ -559,12 +577,12 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'wait_for_reply',
-    "Waits for a reply that was not there yet: give the ticket you got. Without a ticket (for example after a call failed, or after the app restarted), give the project: it waits until the project's agent has nothing left to do, then shows its last reply.",
+    "Waits for a reply using the ticket you got, including after an app restart. Without a ticket, give the project: it waits until the project's agent has nothing left to do, then shows its last reply.",
     { ticket: z.string().optional(), project: projectRef.optional(), wait_seconds: waitField },
     async ({ ticket, project, wait_seconds }, extra) => {
       if (ticket?.trim()) {
-        const t = tickets.get(ticket.trim());
-        if (!t) throw new Error(`Unknown ticket "${ticket}". Tickets do not survive a restart of the app: call wait_for_reply with the project instead, or read the reply with get_conversation.`);
+        const t = getTicket.get(ticket.trim());
+        if (!t) throw new Error(`Unknown ticket "${ticket}". Call wait_for_reply with the project, or read the reply with get_conversation.`);
         return waitFor(t, wait_seconds, extra, helpers);
       }
       if (project == null) throw new Error('Give the ticket you got, or the project.');

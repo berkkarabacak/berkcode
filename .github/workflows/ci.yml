@@ -83,7 +83,7 @@ jobs:
     # Every change of main that passed the checks above goes to Berk's server (deploy/auto-deploy.sh on the server).
     # Never for pull requests, other branches or copies of this repository. The key and the server's address are in
     # the repository's "production" environment, which only main can use.
-    needs: [tests, container]
+    needs: [tests, tests-windows, container]
     if: github.repository == 'berkkarabacak/berkcode' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -94,7 +94,7 @@ jobs:
       group: production
       cancel-in-progress: false
     steps:
-      - name: Update the server to this commit (it first waits until no agent is working)
+      - name: Update the server to this commit (interrupted runs resume after restart)
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}

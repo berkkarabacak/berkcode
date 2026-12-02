@@ -6,7 +6,7 @@
 #       this script, /usr/local/sbin/agent-runner-deploy, with a commit id. Run it again after this script changed.
 #   agent-runner-deploy <commit>
 #       Updates /opt/agent-runner to that commit, which must be on GitHub's main branch and newer than the version
-#       running now. It waits until no agent is working (at most an hour), then runs deploy/run.sh and
+#       running now. It runs deploy/run.sh and
 #       deploy/smoke-test.sh. If those fail, the version before is put back.
 #   agent-runner-deploy status          the version running now and the last updates
 #   deploy/auto-deploy.sh uninstall     nothing updates by itself any more (removes the user, its key and the copy)
@@ -15,7 +15,6 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/agent-runner}"
 NAME="${NAME:-agent-runner}"
-WAIT_MINUTES="${WAIT_MINUTES:-60}"
 DEPLOY_USER=agent-runner-deploy
 SELF=/usr/local/sbin/agent-runner-deploy
 SUDOERS=/etc/sudoers.d/agent-runner-deploy
@@ -86,7 +85,7 @@ status_it() {
 }
 
 update_to() {
-  local commit="$1" before="" m busy
+  local commit="$1" before=""
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Usage: agent-runner-deploy <commit id, 40 characters> | status"
   [ -d "$APP_DIR/.git" ] || fail "$APP_DIR is not a copy of the code (deploy/HANDOVER.md, section 4)."
   install -d -m 755 "$STATE"
@@ -102,14 +101,6 @@ update_to() {
     return 0
   fi
   [ -n "$before" ] || before="$(git -C "$APP_DIR" rev-parse HEAD)"
-  # Nobody's work is cut off: wait until no agent is working. After WAIT_MINUTES the update goes ahead anyway (the app
-  # then stops and records the work that runs, as at every update).
-  for ((m = 0; m < WAIT_MINUTES; m++)); do
-    busy="$(busy_count)"
-    [ "$busy" -eq 0 ] && break
-    if [ "$m" -eq 0 ]; then echo "Waiting until the agents are done (and any restore of a backup): $busy at work (at most $WAIT_MINUTES minutes)."; fi
-    sleep 60
-  done
   git -C "$APP_DIR" checkout --quiet -B main "$commit"
   git -C "$APP_DIR" branch --quiet --set-upstream-to=origin/main main 2>/dev/null || true
   echo "== Updating to $(git -C "$APP_DIR" log -1 --format='%h %s')"

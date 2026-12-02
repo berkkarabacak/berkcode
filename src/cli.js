@@ -4,8 +4,7 @@
 //                                                               data/initial-password.txt (never printed)
 // Both sign everybody out. The running app keeps working; it reads the password from the shared database.
 //   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now, plus 1
-//                                                               while a backup is restored (updates wait for 0:
-//                                                               deploy/auto-deploy.sh)
+//                                                               while a backup is restored
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { setPassword, newPassword, MIN_PASSWORD_LENGTH } from './auth.js';

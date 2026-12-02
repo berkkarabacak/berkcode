@@ -84,13 +84,13 @@ else
 fi
 
 if docker container inspect "$NAME" >/dev/null 2>&1; then
-  echo "== Stopping the old container (active agent runs are stopped and recorded)"
+  echo "== Stopping the old container (interrupted agent runs resume at startup)"
   docker stop -t 40 "$NAME" >/dev/null || true
   docker rm "$NAME" >/dev/null
 fi
 
 echo "== Starting $NAME for $APP_URL, on 127.0.0.1:$PORT"
-run=(-d --name "$NAME" --restart unless-stopped
+run=(-d --name "$NAME" --restart unless-stopped --stop-timeout 40
   -e RUNNER_PUBLIC_URL="$APP_URL" -e TZ="$TZ_NAME"
   -p "127.0.0.1:$PORT:4280"
   -v "$DATA:/data$VOLUME_LABEL"
@@ -104,6 +104,18 @@ echo "== Waiting for the app"
 for _ in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:$PORT/api/ping" >/dev/null 2>&1; then
     echo "OK: $(curl -fsS "http://127.0.0.1:$PORT/api/ping")"
+    helper="/usr/local/sbin/agent-runner-deploy"
+    if [ -f "$helper" ] && ! cmp -s "$APP_DIR/deploy/auto-deploy.sh" "$helper"; then
+      # The running helper keeps reading its open copy after the rename.
+      if ! (
+        tmp="$(mktemp "${helper}.XXXXXX")" || exit 1
+        trap 'rm -f -- "$tmp"' EXIT
+        install -m 755 -o root -g root "$APP_DIR/deploy/auto-deploy.sh" "$tmp" &&
+          mv -fT -- "$tmp" "$helper"
+      ) 2>/dev/null; then
+        echo "WARNING: Could not refresh the installed deploy helper." >&2
+      fi
+    fi
     if [ -f "$DATA/app/initial-password.txt" ]; then
       echo "The sign-in password is in $DATA/app/initial-password.txt (never print it into logs or chats)."
     fi

@@ -177,7 +177,7 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 | `done` | The agent replied. `reply` holds its final message: what it said after its last step (a progress note after it does not count). When it said more while it worked, `earlier_messages` counts those messages and `get_conversation` shows them. `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
 | `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
 | `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
-| `held` | The queued message was held after a stop, a failure or a restart of the app. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
+| `held` | The queued message was held after a stop or a failure. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
 | `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
 | `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. | Continue. |
@@ -254,7 +254,8 @@ The agents cannot see your context, so make every message self-contained:
   final.
 - **Never send a message again because a call failed, timed out or was cut off** (for example "terminated"): it may
   have arrived, and the agent keeps working. Check with `wait_for_reply` and the same ticket or the `project`, or with
-  `get_conversation`. Tickets are lost when the app restarts; the `project` form always works.
+  `get_conversation`. After a restart or deploy, use the same ticket to wait for the resumed work. The app resumes
+  an interrupted request up to twice in the same conversation, then hands over waiting messages in order.
 - To run things in parallel, give independent work to separate projects (each has its own folder) and wait for each
   one.
 
@@ -317,7 +318,7 @@ Agent sign-in works from the app in a browser on web and desktop. If the panel f
 | `limit_reached` | The session hit its step, time or budget limit, or the app stopped it because it seemed stuck (`session.error` says which, and `session.next` what to do). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude and OpenRouter, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. After "seemed stuck", read `get_conversation` first and tell the agent what to do differently, so it does not get stuck the same way again. |
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
-| "Unknown ticket" | The app restarted: `wait_for_reply` with the `project`. |
+| "Unknown ticket" | Check the ticket, or call `wait_for_reply` with the `project`. |
 | A call that waited ends with an error such as "terminated" | The connection was cut, not the agent's work: `wait_for_reply` with the same ticket. Never send the message again. |
 | "The agent of … is already working" (from `run_now`) | `wait_for_reply` with the `project`, or `stop` it first, if the user agrees. |
 

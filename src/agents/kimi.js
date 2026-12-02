@@ -278,6 +278,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       configOptions = created.configOptions ?? null;
     }
     out.sessionId = sessionId;
+    ctx.rememberSession?.(sessionId);
 
     await rpc.request('session/set_mode', { sessionId, modeId: 'auto' }, 30_000).catch((err) => log('warning', `Could not switch Kimi to "Never Ask" mode: ${err.message}`));
 

@@ -7,7 +7,7 @@ import {
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
 /** App notes worth showing in the conversation; the other system lines are bookkeeping. */
-const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|plan is done|schedule was paused/i;
+const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|^The app restarted during this run|plan is done|schedule was paused/i;
 
 let view = null;
 
@@ -407,6 +407,7 @@ function renderTurnEnd(turn) {
   const head = {
     success: `${icon('check', 14)} Done`,
     stopped: `${icon('stop', 12)} Stopped`,
+    interrupted: `${icon('clock', 14)} Interrupted by restart`,
     limit_reached: `${icon('clock', 14)} ${esc(r.error ?? 'Limit reached')}`,
     skipped: `${icon('clock', 14)} Skipped`,
   }[r.status] ?? `${icon('alert', 14)} Did not finish`;
@@ -433,7 +434,7 @@ function renderTurnEnd(turn) {
       ${canRestore && (changed || r.status !== 'success') ? `<button type="button" class="linklike" data-restore>${icon('undo', 13)} Undo: restore the folder to before this</button>` : ''}
     </div>
     ${github?.error ? `<div class="end-error">Not saved to GitHub: ${esc(github.error)}</div>` : githubLinks.length ? `<div class="end-note">Saved to GitHub: ${githubLinks.join(' · ')}</div>` : ''}
-    ${r.status !== 'success' && r.status !== 'stopped' && r.error && r.status !== 'limit_reached' ? `<div class="end-error">${esc(r.error)}</div>` : ''}
+    ${r.error && !['success', 'stopped', 'interrupted', 'limit_reached'].includes(r.status) ? `<div class="end-error">${esc(r.error)}</div>` : ''}
     ${r.agent_note ? `<div class="end-note">The agent did not write a progress note, so the app added one to the project's memory.</div>` : ''}
     <div class="end-files" hidden>${filesHtml(r.changed_files)}</div>`;
   turn.end.querySelector('[data-files]')?.addEventListener('click', () => {
