@@ -12,6 +12,7 @@ import express from 'express';
 import yauzl from 'yauzl';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const model = 'deepseek/deepseek-v4.1-flash-1017';
@@ -208,7 +209,9 @@ before(async () => {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
   base = await until(() => output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1], 'the app to start');
   mcp = new Client({ name: 'openrouter-test', version: '1' });
-  await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base)));
+  await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), {
+    requestInit: { headers: await desktopScriptAuth(base) },
+  }));
 });
 
 after(async () => {

@@ -1,19 +1,21 @@
 // Signing in, for the web version (server mode): one shared password for everybody. The password is kept only as a
 // scrypt hash; a signed-in browser holds a random session token in a cookie, of which only the SHA-256 is stored.
-// Claude Code uses an access token instead, which opens its MCP server (/api/mcp) and the read-only API (/api/v1).
+// MCP clients and scripts use bearer tokens for /api/mcp and the read-only API (/api/v1).
 // Wrong passwords and wrong tokens are rate-limited per address and overall.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, now } from './db.js';
+import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
+import { db, now, transaction } from './db.js';
 import { getSetting, setSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR } from './paths.js';
-import { PUBLIC_URL, SERVER_MODE } from './serverMode.js';
+import { PUBLIC_ORIGIN, PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
+import { oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
 
 export const SESSION_COOKIE = 'ar_session';
 const SESSION_DAYS = 30;
 export const MIN_PASSWORD_LENGTH = 8;
-/** Claude Code's MCP server (src/controlMcp.js). In the web version it takes an access token instead of a session. */
+/** The app's MCP server (src/controlMcp.js). */
 export const MCP_PATH = '/api/mcp';
 export const PUBLIC_API_PATH = '/api/v1';
 const MAX_ACCESS_TOKENS = 20;
@@ -48,16 +50,20 @@ export const checkPassword = (password) => verifyPassword(password, getSetting('
 
 /**
  * Sets the shared password and signs everybody out, except the session with `keepSessionHash` (the browser that
- * changed it). Claude Code's access tokens are removed too: whoever had the old password may have made one. A
+ * changed it). OAuth grants and script tokens are removed too. A
  * password file left from the first start no longer applies, so it is removed.
  */
 export function setPassword(password, { keepSessionHash = null } = {}) {
   const value = String(password ?? '');
   if (value.trim().length < MIN_PASSWORD_LENGTH) throw new Error(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
-  setSetting('access_password_hash', hashPassword(value));
-  if (keepSessionHash) db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(keepSessionHash);
-  else db.prepare('DELETE FROM sessions').run();
-  db.prepare('DELETE FROM access_tokens').run();
+  const hash = hashPassword(value);
+  transaction(() => {
+    setSetting('access_password_hash', hash);
+    if (keepSessionHash) db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(keepSessionHash);
+    else db.prepare('DELETE FROM sessions').run();
+    db.prepare('DELETE FROM access_tokens').run();
+    revokeAllOAuthGrants();
+  }, 'IMMEDIATE');
   fs.rmSync(INITIAL_PASSWORD_FILE, { force: true });
 }
 
@@ -105,7 +111,6 @@ export function ensurePassword() {
 
 // ---------- Sessions ----------
 
-const tokenHash = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 const expiry = () => new Date(Date.now() + SESSION_DAYS * 86_400_000).toISOString();
 
 function readCookie(req, name) {
@@ -193,10 +198,8 @@ export function revokeAccessToken(id) {
 }
 
 /** The access token a request brings: undefined when it brings none, null when the one it brings is not valid. */
-export function accessTokenOf(req) {
-  const m = String(req.headers?.authorization ?? '').match(/^Bearer\s+(\S+)\s*$/i);
-  if (!m) return undefined;
-  const row = db.prepare('SELECT id, name, created_at, last_used FROM access_tokens WHERE token_hash = ?').get(tokenHash(m[1]));
+function accessTokenOf(token) {
+  const row = db.prepare('SELECT id, name, created_at, last_used FROM access_tokens WHERE token_hash = ?').get(tokenHash(token));
   if (!row) return null;
   if (!row.last_used || Date.now() - Date.parse(row.last_used) > 60_000) db.prepare('UPDATE access_tokens SET last_used = ? WHERE id = ?').run(now(), row.id);
   return { ...row };
@@ -256,20 +259,94 @@ export function resetLoginLimits() {
 const OPEN_PATHS = new Set(['/login', '/api/login', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js']);
 
 const rpcError = (message) => ({ jsonrpc: '2.0', error: { code: -32001, message }, id: null });
-const TOKEN_HELP = 'Make one in the app under Settings → Claude Code, and give it to Claude Code as the header "Authorization: Bearer <token>".';
+const TOKEN_HELP = 'Sign in from your client, or make a script token under Settings → Claude Code and send Authorization: Bearer <token>.';
 
-/**
- * Adds signing in and out to the app and makes every other page and API call require a session. Claude Code's MCP
- * server (MCP_PATH) and the read-only API (PUBLIC_API_PATH) also take an access token. The memory addresses for agents
- * (/mcp/...) have their own one-time tokens and only answer this machine (src/mcpHttp.js).
- */
+export function appOrigin(req) {
+  return SERVER_MODE ? PUBLIC_ORIGIN : new URL(`http://${req.hostname}:${req.socket.localPort}`).origin;
+}
+
+export function browserSession(req) {
+  if (req.headers.authorization !== undefined || (!SERVER_MODE && !isLoopback(req.socket.remoteAddress))) return null;
+  return sessionOf(req);
+}
+
+export function requireBrowser(req, res, next) {
+  const origin = req.get('origin');
+  if (origin && origin !== appOrigin(req)) return res.status(403).json({ error: 'Forbidden' });
+  req.session = browserSession(req);
+  if (!req.session) return res.status(401).json(SERVER_MODE
+    ? { error: 'Open the app in your browser and sign in.', sign_in: true }
+    : { error: 'Reload Claude Agent Runner in your browser.' });
+  next();
+}
+
+export function bearerChallenge(resource, scope = 'read', error) {
+  const metadata = getOAuthProtectedResourceMetadataUrl(resource);
+  return `Bearer resource_metadata="${metadata}", scope="${scope}"${error ? `, error="${error}"` : ''}`;
+}
+
+export function mountResourceAuth(app) {
+  app.use((req, res, next) => {
+    // Express ignores case and a trailing slash in route matching.
+    const requestPath = req.path.replace(/\/+$/, '').toLowerCase();
+    const mcp = requestPath === MCP_PATH;
+    const publicApi = requestPath === PUBLIC_API_PATH || requestPath.startsWith(`${PUBLIC_API_PATH}/`);
+    if (!mcp && !publicApi) {
+      if (!SERVER_MODE && /^Bearer\s+(?:aro_at_|aro_rt_|arc_)/i.test(req.get('authorization') ?? '')) {
+        return res.status(401).json({ error: 'This token only opens the MCP server and read-only API.' });
+      }
+      return next();
+    }
+    if (!SERVER_MODE && !isLoopback(req.socket.remoteAddress)) return res.sendStatus(403);
+    if (publicApi && req.method !== 'GET') {
+      return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
+    }
+
+    const error = (message) => publicApi ? { error: message } : rpcError(message);
+    const resource = new URL(mcp ? MCP_PATH : PUBLIC_API_PATH, appOrigin(req));
+    const scope = mcp ? 'read write' : 'read';
+    if (req.headers.authorization === undefined) {
+      const session = publicApi && browserSession(req);
+      if (session) {
+        req.session = session;
+        return next();
+      }
+      return res.set('WWW-Authenticate', bearerChallenge(resource, scope)).status(401)
+        .json(error(`This address needs an access token. ${TOKEN_HELP}`));
+    }
+
+    const address = String(req.ip ?? '');
+    const wait = tokenFailures.wait(address);
+    if (wait) return res.status(429).set('Retry-After', String(wait)).json(error('Too many wrong access tokens. Try again in a few minutes.'));
+    const bearer = req.get('authorization').match(/^Bearer\s+(\S+)\s*$/i)?.[1];
+    if (bearer?.startsWith('aro_at_')) req.oauthGrant = oauthGrantOf(bearer, resource.href);
+    else if (bearer) req.accessToken = accessTokenOf(bearer);
+    if (req.oauthGrant || req.accessToken) {
+      tokenFailures.succeeded(address);
+      return next();
+    }
+    tokenFailures.failed(address);
+    return res.set('WWW-Authenticate', bearerChallenge(resource, scope, 'invalid_token')).status(401)
+      .json(error(`This access token is not valid. ${TOKEN_HELP}`));
+  });
+}
+
+// The login page may resume the app's own authorization endpoint after checking the password.
+function authorizeReturn(value) {
+  if (typeof value !== 'string' || value.length > 8192) return null;
+  const base = 'https://app.invalid';
+  const url = URL.parse(value, base);
+  return url?.origin === base && url.pathname === '/oauth/authorize' ? url.pathname + url.search : null;
+}
+
+/** Adds password sign-in and protects the web app. Internal agent memory routes have their own local credentials. */
 export function mountAuth(app) {
-  // There is no OAuth here: MCP clients that look for it get a plain "not found" instead of the sign-in page.
   app.use('/.well-known', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   app.get('/login', (req, res) => {
-    if (sessionOf(req)) return res.redirect(302, '/');
-    res.set('Cache-Control', 'no-store').sendFile(path.join(APP_ROOT, 'public', 'login.html'));
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'strict-origin' });
+    if (sessionOf(req)) return res.redirect(302, authorizeReturn(req.query.continue) ?? '/');
+    res.sendFile(path.join(APP_ROOT, 'public', 'login.html'));
   });
 
   app.post('/api/login', (req, res) => {
@@ -284,40 +361,17 @@ export function mountAuth(app) {
       return res.status(401).json({ error: 'That password is not right.' });
     }
     loginSucceeded(address);
-    res.set('Set-Cookie', sessionCookie(createSession(req), req)).json({ ok: true });
+    const continuation = authorizeReturn(req.body?.continue);
+    res.set('Set-Cookie', sessionCookie(createSession(req), req)).json({ ok: true, ...(continuation && { continue: continuation }) });
   });
 
   app.use((req, res, next) => {
-    if (OPEN_PATHS.has(req.path) || req.path.startsWith('/mcp/')) return next();
-    // Routes ignore case and a trailing slash, so these access checks do too. An access token opens MCP and the
-    // read-only API, but no other route.
-    const requestPath = req.path.replace(/\/+$/, '').toLowerCase();
-    const mcp = requestPath === MCP_PATH;
-    const publicApi = requestPath === PUBLIC_API_PATH || requestPath.startsWith(`${PUBLIC_API_PATH}/`);
-    if (publicApi && req.method !== 'GET') {
-      return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
-    }
-    if ((mcp || publicApi) && req.headers.authorization) {
-      const address = String(req.ip ?? '');
-      const error = (message) => publicApi ? { error: message } : rpcError(message);
-      const wait = tokenFailures.wait(address);
-      if (wait) return res.status(429).set('Retry-After', String(wait)).json(error('Too many wrong access tokens. Try again in a few minutes.'));
-      const token = accessTokenOf(req);
-      if (token) {
-        tokenFailures.succeeded(address);
-        req.accessToken = token;
-        return next();
-      }
-      tokenFailures.failed(address);
-      return res.status(401).json(error(`This access token is not valid: it was removed, or the sign-in password was changed. ${TOKEN_HELP}`));
-    }
+    if (req.accessToken || req.oauthGrant || req.session || OPEN_PATHS.has(req.path) || req.path.startsWith('/mcp/')) return next();
     const session = sessionOf(req);
     if (session) {
       req.session = session;
       return next();
     }
-    if (mcp) return res.status(401).json(rpcError(`This address needs an access token. ${TOKEN_HELP}`));
-    if (publicApi) return res.status(401).json({ error: `This address needs an access token or a signed-in browser session. ${TOKEN_HELP}` });
     if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'Please sign in again.', sign_in: true });
     if (req.method === 'GET') return res.redirect(302, '/login');
     return res.status(401).send('Please sign in.');
@@ -338,17 +392,18 @@ export function mountAuth(app) {
     }
     return res.json({ ok: true });
   });
+}
 
-  // Managing access tokens takes a signed-in browser: a token itself only reaches MCP and the read-only API.
-  app.get('/api/access-tokens', (req, res) => res.json(listAccessTokens()));
-  app.post('/api/access-tokens', (req, res) => {
+export function mountAccessTokenSettings(app) {
+  app.get('/api/access-tokens', requireBrowser, (req, res) => res.json(listAccessTokens()));
+  app.post('/api/access-tokens', requireBrowser, (req, res) => {
     try {
-      res.json(createAccessToken(req.body?.name));
+      res.set('Cache-Control', 'no-store').json(createAccessToken(req.body?.name));
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
   });
-  app.delete('/api/access-tokens/:id', (req, res) =>
+  app.delete('/api/access-tokens/:id', requireBrowser, (req, res) =>
     revokeAccessToken(req.params.id) ? res.json({ ok: true }) : res.status(404).json({ error: 'This access token was already removed.' })
   );
 }

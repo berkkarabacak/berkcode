@@ -100,8 +100,8 @@ export function projectListFacts(helpers) {
 }
 
 /** The read model behind the MCP get_project tool. REST leaves queued message text out. */
-export function projectFacts(p, helpers, { includeQueueText = true } = {}) {
-  ensureStandardEntries(p.id);
+export function projectFacts(p, helpers, { includeQueueText = true, initializeMemory = true } = {}) {
+  if (initializeMemory) ensureStandardEntries(p.id);
   const s = helpers.projectSummary(p);
   const queue = s.queued.map(queueItem);
   return drop({
@@ -184,7 +184,9 @@ export function mountPublicApi(app, helpers) {
 
   app.get('/api/v1/overview', wrap(overview));
   app.get('/api/v1/projects', wrap(() => projectListFacts(helpers)));
-  app.get('/api/v1/projects/:id', wrap((req) => projectFacts(requireProject(req.params.id), helpers, { includeQueueText: false })));
+  app.get('/api/v1/projects/:id', wrap((req) => projectFacts(requireProject(req.params.id), helpers, {
+    includeQueueText: false, initializeMemory: !req.oauthGrant,
+  })));
   app.get('/api/v1/projects/:id/runs', wrap((req) => {
     const p = requireProject(req.params.id);
     return db.prepare('SELECT * FROM runs WHERE project_id = ? ORDER BY id DESC LIMIT ?').all(p.id, runLimit(req.query.limit)).map((run) => runFacts(run, helpers));

@@ -21,8 +21,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
   in the browser and on schedules. **Claude** uses Berk's Anthropic API key, **Kimi** and **ChatGPT** use his subscriptions,
   and **Gemini** uses his Google account quota.
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
-  same projects. Berk's own **Claude Code** can also use the agents, at `/api/mcp`, with access tokens he makes in the
-  app.
+  same projects. Claude Code and other MCP clients connect at `/api/mcp` and approve access in the browser.
 - **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.3.0 or newer). The web version
   is the app in *server mode*, packaged as one Docker image that is built on the server from this code.
 - **What it adds to a server, and nothing else:**

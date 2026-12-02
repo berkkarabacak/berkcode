@@ -27,7 +27,8 @@ import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { listModels } from './anthropicApi.js';
 import { subscriptionStatus } from './accounts.js';
-import { MCP_PATH } from './auth.js';
+import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
+import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
 import {
   drop, clip, scheduleText, outcome, queueItem, limitsOf, filesChanged, statusFacts, projectListFacts, projectFacts,
@@ -397,10 +398,17 @@ async function knownModels(agent) {
   return s?.loggedIn && s.models?.length ? s.models.map((m) => m.id) : null;
 }
 
-function buildServer(helpers) {
-  const server = new McpServer({ name: 'agent-runner', version: appVersion() }, { instructions: INSTRUCTIONS });
-  const tool = (name, description, inputSchema, run, annotations) =>
+function buildServer(helpers, viewOnly) {
+  const instructions = viewOnly ? 'View project status, conversations, files and memory in Claude Agent Runner.' : INSTRUCTIONS;
+  const server = new McpServer({ name: 'agent-runner', version: appVersion() }, { instructions });
+  const deniedTools = new Set();
+  const tool = (name, description, inputSchema, run, annotations) => {
+    if (viewOnly && !annotations?.readOnlyHint) {
+      deniedTools.add(name);
+      return;
+    }
     server.registerTool(name, { description, inputSchema, ...(annotations ? { annotations } : {}) }, async (args, extra) => asText(await run(args, extra)));
+  };
   const readOnly = { readOnlyHint: true };
 
   tool(
@@ -423,7 +431,7 @@ function buildServer(helpers) {
     'get_project',
     "One project in detail with its agent, model, folder, schedule, limits per session, memory plan, queue and recent conversations.",
     { project: projectRef },
-    async ({ project }) => projectFacts(resolveProject(project), helpers),
+    async ({ project }) => projectFacts(resolveProject(project), helpers, { initializeMemory: !viewOnly }),
     readOnly
   );
 
@@ -652,11 +660,17 @@ function buildServer(helpers) {
 
   tool(
     'memory',
-    "The agent's memory for a project: /memories/brief.md (what to build), /memories/plan.md (the checklist), /memories/progress.md (a note per session), /memories/decisions.md, and notes. read without a path lists the entries. write replaces an entry: use it to steer the agent, for example by changing the brief or the plan.",
-    { project: projectRef, action: z.enum(['read', 'write']), path: z.string().optional().describe('For example /memories/plan.md'), content: z.string().optional() },
+    "The agent's memory for a project: /memories/brief.md (what to build), /memories/plan.md (the checklist), /memories/progress.md (a note per session), /memories/decisions.md, and notes. read without a path lists the entries." +
+      (viewOnly ? '' : ' write replaces an entry: use it to steer the agent, for example by changing the brief or the plan.'),
+    {
+      project: projectRef,
+      action: viewOnly ? z.literal('read') : z.enum(['read', 'write']),
+      path: z.string().optional().describe('For example /memories/plan.md'),
+      ...(viewOnly ? {} : { content: z.string().optional() }),
+    },
     async ({ project, action, path: entryPath, content }) => {
       const p = resolveProject(project);
-      ensureStandardEntries(p.id);
+      if (!viewOnly) ensureStandardEntries(p.id);
       if (action === 'read' && !entryPath) {
         return { project: p.name, entries: listEntries(p.id).map((e) => ({ path: e.path, characters: e.content.length, updated_at: e.updated_at })) };
       }
@@ -670,7 +684,8 @@ function buildServer(helpers) {
       memoryStore(p.id, { changedBy: 'Claude Code' }).save(target, content);
       emit('memory-changed', { projectId: p.id });
       return { project: p.name, path: target, saved: true, characters: content.length };
-    }
+    },
+    viewOnly ? readOnly : undefined
   );
 
   tool(
@@ -772,13 +787,25 @@ function buildServer(helpers) {
     { destructiveHint: true }
   );
 
-  return server;
+  return { server, deniedTools };
 }
 
 /** POST /api/mcp: the MCP server for Claude Code. Stateless: every request gets a fresh server. */
 export function mountControlMcp(app, helpers) {
   app.post(MCP_PATH, async (req, res) => {
-    const server = buildServer({ ...helpers, attribution: requestAttribution(req) });
+    const viewOnly = Boolean(req.oauthGrant && !hasWriteScope(req.oauthGrant.scope));
+    const { server, deniedTools } = buildServer({ ...helpers, attribution: requestAttribution(req) }, viewOnly);
+    if (viewOnly && req.body?.method === 'tools/call') {
+      const { id, params } = req.body;
+      if ((typeof id === 'number' || typeof id === 'string') &&
+        (deniedTools.has(params?.name) || (params?.name === 'memory' && params.arguments?.action === 'write'))) {
+        const resource = new URL(MCP_PATH, appOrigin(req));
+        return res.status(403).set('WWW-Authenticate', bearerChallenge(resource, 'read write', 'insufficient_scope')).json({
+          jsonrpc: '2.0', id,
+          error: { code: -32001, message: 'This connection can only view data. This action requires write access.' },
+        });
+      }
+    }
     // Streamed answers (not one JSON body at the end), so long waits do not run into the client's timeouts. The SDK
     // writes the keep-alive comment on the open answer, only between whole messages; it is set here and checked by the
     // tests, so an update of the SDK cannot drop it unnoticed.

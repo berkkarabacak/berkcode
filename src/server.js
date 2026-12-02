@@ -6,7 +6,8 @@ import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, PUBLIC_ORIGIN, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { mountAuth, ensurePassword, createSession, sessionOf, sessionCookie } from './auth.js';
+import { mountAuth, mountResourceAuth, mountAccessTokenSettings, ensurePassword, createSession, sessionOf, sessionCookie } from './auth.js';
+import { mountOAuth } from './oauth.js';
 import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, appVersion, samePath, isInside } from './paths.js';
 import { db, backupDatabaseIfDue } from './db.js';
 import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
@@ -83,13 +84,6 @@ app.use((req, res, next) => {
 });
 const liftBodyTimeLimit = (req) => bodyTimeLimits.get(req)?.();
 
-app.use(express.json({ limit: '5mb' }));
-app.use((err, req, res, next) => {
-  if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
-  // The JSON parser's default error can include the submitted authorization code.
-  res.set('Cache-Control', 'no-store').status(err.status === 413 ? 413 : 400).json({ error: 'Could not read the authorization code.' });
-});
-
 // On a computer only its own browser, on pages served by this app, may use it (protects against other websites poking
 // at localhost). The web version also answers its public address, behind the server's HTTPS proxy.
 const publicHost = SERVER_MODE ? PUBLIC_HOST : null;
@@ -105,6 +99,15 @@ app.use('/api', (req, res, next) => {
   if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin) && origin !== publicOrigin) return res.status(403).json({ error: 'Forbidden' });
   next();
 });
+mountOAuth(app);
+app.use(express.json({ limit: '5mb' }));
+app.use((err, req, res, next) => {
+  if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
+  // The JSON parser's default error can include the submitted authorization code.
+  res.set('Cache-Control', 'no-store').status(err.status === 413 ? 413 : 400).json({ error: 'Could not read the authorization code.' });
+});
+mountResourceAuth(app);
+mountAccessTokenSettings(app);
 // The web version: everybody signs in with the shared password first.
 if (SERVER_MODE) mountAuth(app);
 else app.get(['/', '/index.html'], (req, res, next) => {
