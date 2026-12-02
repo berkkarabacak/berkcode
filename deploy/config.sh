@@ -58,3 +58,13 @@ app_port() {
     *) case "$(app_url)" in http://*) echo 80 ;; *) echo 443 ;; esac ;;
   esac
 }
+
+docker_pull_with_retries() {
+  local image="$1" attempt
+  for attempt in 1 2 3 4; do
+    if docker pull -q "$image" >/dev/null; then return 0; fi
+    echo "Docker pull of $image failed (attempt $attempt/4)." >&2
+    if [ "$attempt" -lt 4 ]; then sleep "$((attempt * 10))"; fi
+  done
+  return 1
+}

@@ -58,8 +58,13 @@ fi
 APP_URL="$(app_url)"
 save_config
 
+BASE_IMAGE="$(awk '$1 == "FROM" { print $2; exit }' "$APP_DIR/Dockerfile")"
+if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
+  docker_pull_with_retries "$BASE_IMAGE"
+fi
+
 echo "== Building $IMAGE from $APP_DIR (the first build takes a few minutes)"
-docker build --pull -t "$IMAGE" "$APP_DIR"
+docker build -t "$IMAGE" "$APP_DIR"
 
 echo "== Data folder $DATA (owned by the container's user 10001, private)"
 install -d -m 700 -o 10001 -g 10001 "$DATA"
