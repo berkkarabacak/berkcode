@@ -173,7 +173,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
-    'send_message', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+    'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
@@ -999,7 +999,7 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.deepEqual(message.result.tools.map((tool) => tool.name).sort(),
     ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_reply']);
   assert.equal(message.result.tools.find((tool) => tool.name === 'memory').inputSchema.properties.action.const, 'read');
-  for (const [name, args] of [['create_project', {}], ['memory', { action: 'write' }]]) {
+  for (const [name, args] of [['create_project', {}], ['send_to_projects', {}], ['memory', { action: 'write' }]]) {
     const denied = await rpc(bearer(read), { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });
     assert.equal(denied.status, 403);
     assert.match(denied.headers['www-authenticate'], /scope="read write", error="insufficient_scope"/);
@@ -1016,6 +1016,14 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.ok(!(await oauthTool(read, 'files', { project, action: 'list' })).isError);
   const memory = await oauthTool(read, 'memory', { project, action: 'read', path: '/memories/brief.md' });
   assert.match(memory.content[0].text, /A project created to test OAuth permissions/);
+  const sent = await oauthTool(write, 'send_to_projects', { messages: [{ project, message: '[fake:answer]' }], wait_seconds: 0 });
+  const { still_waiting: tickets } = JSON.parse(sent.content[0].text);
+  assert.equal(tickets.length, 1);
+  const followed = await oauthTool(read, 'wait_for_reply', { tickets, wait_seconds: 30 });
+  const batch = JSON.parse(followed.content[0].text);
+  assert.equal(batch.results[0].status, 'done');
+  assert.equal(batch.results[0].session.started_by, 'Fake <Claude>');
+  assert.deepEqual(batch.still_waiting, []);
   assert.ok(!(await oauthTool(write, 'delete_project', { project, confirm_name: 'OAuth fixture', delete_files: true })).isError);
 
   const api = (await exchange(id, await authorizeCode(id, cookie, { resource: apiResource }), { resource: apiResource })).json;
@@ -1225,4 +1233,166 @@ test('Gemini is available in the server API and can be created, listed and messa
   const usage = await call(desktop, 'GET', '/api/usage?period=today', { host: '127.0.0.1' });
   assert.ok(usage.json.by_agent.some((row) => row.agent === 'gemini' && row.account_label === 'Main'));
   await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
+});
+
+async function batchProjects(make, label) {
+  return Promise.all(['kimi', 'gemini', 'codex'].map(async (agent) => {
+    const made = await make('create_project', { name: `${label} ${agent}`, agent, brief: 'A project for testing a batch of replies.' });
+    assert.ok(made?.id);
+    return made.id;
+  }));
+}
+
+test('a ticket list defaults to any and wakes for the fast project even when it is listed last', async () => {
+  const projects = await batchProjects(tool, 'First reply');
+  const sent = await tool('send_to_projects', {
+    messages: [
+      { project: projects[0], message: '[fake:hang]' },
+      { project: projects[1], message: '[fake:hang]' },
+      { project: projects[2], message: '[fake:wait=2200] [fake:answer]' },
+    ],
+    wait_seconds: 0,
+  });
+  const tickets = sent.results.map((r) => r.ticket);
+  assert.deepEqual(sent.results.map((r) => r.project_id), projects);
+  assert.deepEqual(sent.still_waiting, tickets);
+  assert.equal(new Set(tickets).size, 3);
+
+  try {
+    const r = await streamCall(desktop, 'wait_for_reply', { tickets, wait_seconds: 20 });
+    const { results, still_waiting } = r.data;
+    assert.ok(r.ms < 5000, `the fast project's event woke the wait after ${r.ms} ms`);
+    assert.deepEqual(results.map((entry) => entry.ticket), tickets);
+    assert.deepEqual(results.map((entry) => entry.status), ['working', 'working', 'done']);
+    assert.deepEqual(still_waiting, tickets.slice(0, 2));
+    assert.match(results[2].reply, /the site has three pages/);
+    assert.equal(results[2].session.status, 'done');
+    for (const entry of results.slice(0, 2)) {
+      assert.ok(Object.hasOwn(entry, 'latest_message'));
+      assert.equal(typeof entry.tool_calls_so_far, 'number');
+    }
+  } finally {
+    await Promise.all(projects.map((project) => tool('stop', { project })));
+    await tool('wait_for_reply', { tickets, wait_for: 'all', wait_seconds: 30 });
+  }
+});
+
+test('all returns all three full replies in input order', async () => {
+  const projects = await batchProjects(tool, 'All replies');
+  const sent = await tool('send_to_projects', {
+    messages: [
+      { project: projects[0], message: '[fake:wait=2500] [fake:echo] Kimi finished' },
+      { project: projects[1], message: '[fake:answer]' },
+      { project: projects[2], message: '[fake:wait=1500] [fake:echo] Codex finished' },
+    ],
+    wait_seconds: 0,
+  });
+  const tickets = sent.results.map((r) => r.ticket);
+  const batch = await tool('wait_for_reply', { tickets, wait_for: 'all', wait_seconds: 30 });
+  assert.deepEqual(batch.still_waiting, []);
+  assert.deepEqual(batch.results.map((r) => r.ticket), tickets);
+  assert.deepEqual(batch.results.map((r) => r.status), ['done', 'done', 'done']);
+  assert.deepEqual(batch.results.map((r) => r.session.status), ['done', 'done', 'done']);
+  assert.match(batch.results[0].reply, /^Echo 1: Kimi finished$/);
+  assert.match(batch.results[1].reply, /Gemini reply 1/);
+  assert.match(batch.results[2].reply, /^Echo 1: Codex finished$/);
+});
+
+test('an unknown ticket gets its own error and does not finish an any wait', async () => {
+  const unknown = 't_never_issued';
+  const sent = await tool('send_message', { project: projectId, message: '[fake:wait=1500] [fake:echo] known', wait_seconds: 0 });
+  const batch = await tool('wait_for_reply', { tickets: [unknown, sent.ticket], wait_for: 'any', wait_seconds: 30 });
+  assert.deepEqual(batch.still_waiting, []);
+  assert.equal(batch.results[0].ticket, unknown);
+  assert.match(batch.results[0].error, /Unknown ticket/);
+  assert.equal(batch.results[1].ticket, sent.ticket);
+  assert.equal(batch.results[1].status, 'done');
+  assert.match(batch.results[1].reply, /^Echo \d+: known$/);
+});
+
+test('a batch queues a second message for the same project and preserves new_chat', async () => {
+  const sent = await tool('send_to_projects', {
+    messages: [
+      { project: projectId, message: '[fake:wait=2500] [fake:echo] first in batch' },
+      { project: projectId, message: '[fake:echo] second in batch', new_chat: true },
+    ],
+    wait_seconds: 0,
+  });
+  const [first, second] = sent.results;
+  assert.deepEqual([first.status, second.status], ['working', 'queued']);
+  assert.deepEqual(sent.still_waiting, [first.ticket, second.ticket]);
+  const snapshot = await tool('wait_for_reply', { tickets: sent.still_waiting, wait_seconds: 0 });
+  assert.equal(snapshot.results[1].status, 'queued');
+  assert.equal(snapshot.results[1].position_in_queue, 1);
+  assert.equal(snapshot.results[1].latest_message, null);
+  assert.equal(snapshot.results[1].tool_calls_so_far, 0);
+  const batch = await tool('wait_for_reply', { tickets: snapshot.still_waiting, wait_for: 'all', wait_seconds: 30 });
+  assert.deepEqual(batch.still_waiting, []);
+  assert.match(batch.results[0].reply, /^Echo \d+: first in batch$/);
+  assert.equal(batch.results[1].reply, 'Echo 1: second in batch');
+  assert.notEqual(batch.results[0].session.conversation_id, batch.results[1].session.conversation_id);
+});
+
+test('send_to_projects waits for good messages while reporting items that could not be sent', async () => {
+  const unready = await tool('create_project', { name: 'Claude with no key', agent: 'claude', brief: 'A project without agent credentials.' });
+  const [left, , right] = await batchProjects(tool, 'Partial batch');
+  const batch = await tool('send_to_projects', {
+    messages: [
+      { project: left, message: '[fake:wait=2000] [fake:echo] first good message' },
+      { project: 'Missing batch project', message: '[fake:answer]' },
+      { project: unready.id, message: '[fake:answer]' },
+      { project: right, message: '[fake:answer]' },
+    ],
+    wait_for: 'all',
+    wait_seconds: 30,
+  });
+  assert.deepEqual(batch.still_waiting, []);
+  assert.equal(batch.results.length, 4);
+  assert.deepEqual([batch.results[0].project_id, batch.results[3].project_id], [left, right]);
+  assert.deepEqual([batch.results[0].status, batch.results[3].status], ['done', 'done']);
+  assert.match(batch.results[0].reply, /^Echo 1: first good message$/);
+  assert.match(batch.results[3].reply, /the site has three pages/);
+  for (const entry of [batch.results[0], batch.results[3]]) assert.match(entry.ticket, /^t_[0-9a-f]+$/);
+  assert.equal(batch.results[1].project, 'Missing batch project');
+  assert.match(batch.results[1].error, /There is no project/);
+  assert.equal(batch.results[2].project, unready.id);
+  assert.match(batch.results[2].error, /No Claude API key is set/);
+});
+
+test('a multi-ticket wait sends combined progress every five seconds and applies the silent cap', async () => {
+  const stream = (name, args, meta) => streamCall(waits, name, args, meta);
+  const projects = await batchProjects(async (name, args) => (await stream(name, args)).data, 'Batch progress');
+  const { data: sent } = await stream('send_to_projects', {
+    messages: [
+      { project: projects[0], message: '[fake:hang]' },
+      { project: projects[1], message: '[fake:hang]' },
+      { project: projects[2], message: '[fake:wait=1200] [fake:answer]' },
+    ],
+    wait_seconds: 0,
+  });
+  const tickets = sent.results.map((r) => r.ticket);
+  try {
+    const [silent, live] = await Promise.all([
+      stream('wait_for_reply', { tickets, wait_for: 'all', wait_seconds: 600 }),
+      stream('wait_for_reply', { tickets, wait_for: 'all', wait_seconds: SILENT_MAX_WAIT + 1 }, { progressToken: 'batch' }),
+    ]);
+    assert.ok(silent.ms >= SILENT_MAX_WAIT * 1000 - 500 && silent.ms < SILENT_MAX_WAIT * 1000 + 5000, `silent wait took ${silent.ms} ms`);
+    assert.match(silent.data.wait_note, /Waited 6 of the 600 seconds asked for/);
+    assert.ok(!silent.messages.some((m) => m.method === 'notifications/progress'));
+    assert.ok(live.ms >= (SILENT_MAX_WAIT + 1) * 1000 - 500, `wait with progress took ${live.ms} ms`);
+    assert.equal(live.data.wait_note, undefined);
+    const notifications = live.messages.filter((m) => m.method === 'notifications/progress').map((m) => m.params);
+    assert.ok(notifications.length >= 2, JSON.stringify(notifications));
+    assert.deepEqual(notifications[0], { progressToken: 'batch', progress: 1, message: '0 of 3 replied; 3 working…' });
+    assert.deepEqual(notifications.at(-1), { progressToken: 'batch', progress: notifications.length, message: '1 of 3 replied; 2 working…' });
+    for (const r of [silent, live]) {
+      assert.deepEqual(r.data.results.map((entry) => entry.status), ['working', 'working', 'done']);
+      assert.deepEqual(r.data.still_waiting, tickets.slice(0, 2));
+      assert.match(r.data.results[0].latest_message, /Checking memory first/);
+      assert.ok(r.data.results[0].tool_calls_so_far > 0);
+    }
+  } finally {
+    await Promise.all(projects.map((project) => stream('stop', { project })));
+    await stream('wait_for_reply', { tickets, wait_for: 'all', wait_seconds: SILENT_MAX_WAIT });
+  }
 });

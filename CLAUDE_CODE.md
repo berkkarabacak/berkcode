@@ -147,7 +147,8 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `get_project` | Agent, folder, limits, plan steps, queue and recent conversations for one project | `project` |
 | `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `agent` (`claude`/`kimi`/`codex`/`gemini`/`openrouter`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
-| `wait_for_reply` | Keeps waiting: with the `ticket` you got, or with the `project`, until its agent has nothing left to do | `ticket` or `project`, [`wait_seconds`] |
+| `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
+| `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
 | `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
 | `files` | `list`: the project's files (no `node_modules`, `.git` and similar). `read`: one text file, at most 256 KB | `project`, `action`, [`path`] |
 | `memory` | `read` (without `path`: the list of entries) or `write` (replaces one entry) | `project`, `action`, [`path`, `content`] |
@@ -182,6 +183,12 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
 | `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. | Continue. |
 | `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
+
+`send_to_projects` and `wait_for_reply` with `tickets` return a `results` array in input order. Each known ticket
+uses the statuses above and includes the ticket itself, even when finished. Working and queued entries include
+`latest_message` and `tool_calls_so_far`, with `null` and 0 when there is no progress to show. A message that could
+not be sent or a ticket that was not found has an `error` field. `still_waiting` contains only the working and
+queued tickets. Pass that array as `tickets` in the next call.
 
 A finished reply, from a real session:
 
@@ -256,8 +263,32 @@ The agents cannot see your context, so make every message self-contained:
   have arrived, and the agent keeps working. Check with `wait_for_reply` and the same ticket or the `project`, or with
   `get_conversation`. After a restart or deploy, use the same ticket to wait for the resumed work. The app resumes
   an interrupted request up to twice in the same conversation, then hands over waiting messages in order.
-- To run things in parallel, give independent work to separate projects (each has its own folder) and wait for each
-  one.
+- For independent work across projects, use `send_to_projects`. With `wait_for: "any"`, a batch wait returns
+  when a ticket finishes. With `"all"`, it waits for every ticket to finish. Both modes return the current
+  results when the time is up. Batch waits send one combined progress notification every five seconds to clients
+  that request progress. Quiet clients get `wait_note` when the silent cap cuts the wait short. View-only
+  connections can use `wait_for_reply` with tickets.
+
+Send work to three projects and pick up replies as they finish.
+
+```js
+let batch = await send_to_projects({
+  messages: [
+    { project: "Shop", message: "Add a product search box." },
+    { project: "Billing", message: "Test refunds for partial payments." },
+    { project: "Help", message: "Update the shipping FAQ." },
+  ],
+  wait_seconds: 0,
+});
+for (;;) {
+  const { results, still_waiting } = batch;
+  for (const result of results) {
+    if (!still_waiting.includes(result.ticket)) console.log(result);
+  }
+  if (!still_waiting.length) break;
+  batch = await wait_for_reply({ tickets: still_waiting, wait_for: "any" });
+}
+```
 
 ### Checking the work
 - **Files:** `files` with `list`, then `read` the files that matter.
