@@ -9,15 +9,36 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep procps tini \
  && rm -rf /var/lib/apt/lists/*
 
+# Change KIMI_VERSION to a newer release to upgrade the CLI.
+ARG KIMI_VERSION=2.8.1
+ARG CODEX_VERSION=0.172.0
+ARG GEMINI_VERSION=0.71.1
+
 # Kimi Code CLI with its official installer (glibc build) into /opt/kimi-code; its login lives in the volume.
-RUN curl -fsSL https://code.kimi.com/kimi-code/install.sh | KIMI_INSTALL_DIR=/opt/kimi-code KIMI_NO_MODIFY_PATH=1 bash \
- && /opt/kimi-code/bin/kimi --version
+RUN set -eu; \
+    script=/tmp/kimi-install.sh; \
+    attempt=1; \
+    while [ "$attempt" -le 5 ]; do \
+        if curl -fsSL --retry 3 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 180 --output "$script" https://code.kimi.com/kimi-code/install.sh \
+            && KIMI_INSTALL_DIR=/opt/kimi-code KIMI_NO_MODIFY_PATH=1 KIMI_VERSION="$KIMI_VERSION" bash "$script" \
+            && /opt/kimi-code/bin/kimi --version; then \
+            rm -f "$script"; \
+            exit 0; \
+        fi; \
+        echo "Kimi CLI installation attempt ${attempt}/5 failed." >&2; \
+        rm -rf /opt/kimi-code; \
+        if [ "$attempt" -lt 5 ]; then \
+            sleep "$((attempt * 15))"; \
+        fi; \
+        attempt=$((attempt + 1)); \
+    done; \
+    rm -f "$script"; \
+    exit 1
 
 # OpenAI's Codex CLI for the ChatGPT agent, the version the app was tested with; its login lives in the volume
 # (CODEX_HOME below).
-ARG CODEX_VERSION=0.172.0
-ARG GEMINI_VERSION=0.71.1
-RUN npm install -g "@openai/codex@${CODEX_VERSION}" "@google/gemini-cli@${GEMINI_VERSION}" \
+RUN npm install -g --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000 \
+       "@openai/codex@${CODEX_VERSION}" "@google/gemini-cli@${GEMINI_VERSION}" \
  && npm cache clean --force && codex --version && gemini --version
 
 # The app runs as an unprivileged user with its home in the volume (uid 10001: no user of that number on the host).
