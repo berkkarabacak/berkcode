@@ -118,7 +118,10 @@ if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then LABEL=",Z";
 
 if [ "$HTTPS_PORT" = 443 ]; then ports="ports 80 and 443"; else ports="port $HTTPS_PORT"; fi
 echo "== Starting $NAME (Caddy) on $ports for https://$SITE"
-docker pull -q caddy:2 >/dev/null
+if ! docker_pull_with_retries caddy:2; then
+  docker image inspect caddy:2 >/dev/null 2>&1 || fail "Could not pull caddy:2 and no local copy is available."
+  echo "WARNING: Every pull of caddy:2 failed; using the copy already on this machine." >&2
+fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --restart unless-stopped --network host \
   -v "$CADDYFILE:/etc/caddy/Caddyfile:ro$LABEL" \
