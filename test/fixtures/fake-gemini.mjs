@@ -87,6 +87,14 @@ async function chat() {
 
   const use = (tool_name, parameters) => emit({ type: 'tool_use', tool_name, tool_id: randomUUID(), parameters });
   const output = (text) => emit({ type: 'tool_result', status: 'success', output: text });
+  if (prompt.includes('[fake:loop]')) {
+    for (let i = 0; i < 100; i++) {
+      use('run_shell_command', { command: 'cat index.html' });
+      output('<html></html>');
+      await sleep(20);
+    }
+    return complete();
+  }
   answer('Checking the project.');
   use('run_shell_command', { command: 'echo hello' });
   output('hello');

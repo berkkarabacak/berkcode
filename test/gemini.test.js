@@ -192,11 +192,13 @@ test('Stop, the step and time limits, and the stuck check end Gemini runs', asyn
   stopRun(p.id);
   assert.equal((await finish(p, start)).status, 'stopped');
 
-  updateProject(p.id, { turn_limit: 1 });
-  const steps = await send(p, 'Try to make a file.');
+  updateProject(p.id, { turn_limit: 3 });
+  const steps = await send(p, 'Loop. [fake:loop]');
   assert.equal(steps.status, 'limit_reached', steps.error);
-  assert.match(steps.error, /Step limit reached/);
-  assert.equal(fs.existsSync(path.join(p.folder, 'hello.txt')), false);
+  assert.match(steps.error, /Step limit reached \(3 steps\)/);
+  // Three allowed commands and the next one that triggers the stop; later events are ignored even on a busy machine.
+  assert.equal(steps.turns, 4);
+  assert.equal(logs(steps.id).filter((row) => row.type === 'tool').length, 4);
 
   extraEnv.RUNNER_STUCK_MS = '700';
   try {
