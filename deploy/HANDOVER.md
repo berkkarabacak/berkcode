@@ -159,9 +159,8 @@ checks (the "CI" workflow) is brought to this server by itself.
   `/usr/local/sbin/agent-runner-deploy <commit>`, as root through one sudo rule: no shell, no other command.
 - An update only takes a commit of GitHub's `main` that is newer than the one running. It runs `deploy/run.sh` and
   `deploy/smoke-test.sh` immediately. If either fails, it puts the previous version back.
-- For an existing installation, refresh the installed helper once after the new code is available. As root, run
-  `install -m 755 -o root -g root /opt/agent-runner/deploy/auto-deploy.sh /usr/local/sbin/agent-runner-deploy`.
-  The first update from a version that predates automatic resumption still uses that version's shutdown behavior.
+- The installed helper refreshes itself during the next update, once the new container answers. The first automatic
+  update to this version still waits for idle agents for up to 60 minutes because the old helper runs that update.
 - What it did: `agent-runner-deploy status`, and the log `/var/log/agent-runner-deploy.log`. GitHub shows every update
   under Actions → CI → "Deploy to the server".
 - Switching it off: `/opt/agent-runner/deploy/auto-deploy.sh uninstall` (or Berk disables the workflow on GitHub).
