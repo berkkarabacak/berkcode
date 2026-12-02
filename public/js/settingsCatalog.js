@@ -70,8 +70,11 @@ export const SETTINGS_PAGES = {
     ],
   },
   password: {
-    title: 'Password', icon: 'lock', mode: 'web', subtitle: 'Manage the password people use to sign in.',
-    rows: [row('password', 'Sign-in password', 'Changing it signs everybody else out and revokes app connections and access tokens.')],
+    title: 'Access', icon: 'lock', mode: 'web', subtitle: 'Manage how people and apps connect.',
+    rows: [
+      row('password', 'Sign-in password', 'Changing it signs everybody else out and revokes app connections and access tokens.'),
+      row('web-address', 'Web address', 'The main address people and apps use. Leave empty to use the server’s configured address.', { ...web, keywords: 'domain URL origin' }),
+    ],
   },
   share: {
     title: 'Share the app', icon: 'share', subtitle: 'Give family or friends access to the app.',
