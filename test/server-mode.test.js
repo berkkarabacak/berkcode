@@ -129,6 +129,7 @@ test('the web version lets nobody in without the password', async () => {
   assert.equal(projects.json.sign_in, true);
   assert.equal((await call(web, 'GET', '/api/search?q=test')).status, 401);
   assert.equal((await call(web, 'GET', '/api/usage?period=today')).status, 401);
+  assert.equal((await call(web, 'GET', '/api/projects/1/files')).status, 401);
   assert.equal((await call(web, 'GET', '/api/events')).status, 401);
   assert.equal((await call(web, 'GET', '/preview/1/')).status, 302);
 
@@ -136,6 +137,7 @@ test('the web version lets nobody in without the password', async () => {
   assert.equal(login.status, 200);
   assert.match(login.text, /Enter the password you were given/);
   assert.equal((await call(web, 'GET', '/style.css')).status, 200);
+  assert.equal((await call(web, 'GET', '/js/theme.js')).status, 200);
   assert.equal((await call(web, 'GET', '/', { host: 'evil.example' })).status, 403, 'other host names are refused');
 });
 
@@ -291,6 +293,38 @@ test('web projects and runs keep the browser label and a short session hash, inc
   assert.equal(conversation.runs.find((r) => r.id === run.id).started_by_label, run.started_by_label);
   const usage = (await call(web, 'GET', '/api/usage?period=today', { cookie })).json;
   assert.equal(usage.latest.find((r) => r.id === run.id).started_by_label, run.started_by_label);
+});
+
+test('the Files view lists folders and previews bounded project text', async () => {
+  const cookie = await signIn();
+  const { json: project } = await call(web, 'POST', '/api/projects', { cookie, body: { name: 'Files test', agent: 'kimi' } });
+  const endpoint = `/api/projects/${project.id}/files`;
+  const read = (relative) => call(web, 'GET', `${endpoint}?path=${encodeURIComponent(relative)}`, { cookie });
+  const folder = project.folder;
+  fs.mkdirSync(path.join(folder, 'src'));
+  fs.mkdirSync(path.join(folder, 'node_modules'));
+  fs.writeFileSync(path.join(folder, '.env'), 'fixture');
+  fs.writeFileSync(path.join(folder, 'src', 'my file.txt'), '<p>Project text</p>');
+  fs.writeFileSync(path.join(folder, 'large.txt'), 'a'.repeat(256 * 1024 + 128));
+  fs.writeFileSync(path.join(folder, 'image.bin'), Buffer.from([0, 0xff]));
+  if (process.platform !== 'win32') fs.symlinkSync(path.dirname(folder), path.join(folder, 'link'));
+
+  const root = await read('');
+  assert.equal(root.headers['cache-control'], 'no-store');
+  assert.deepEqual(root.json.entries, [
+    { name: 'src', directory: true },
+    { name: 'image.bin', directory: false },
+    { name: 'large.txt', directory: false },
+  ]);
+  assert.deepEqual((await read('src')).json.entries, [{ name: 'my file.txt', directory: false }]);
+  assert.deepEqual((await read('src/my file.txt')).json, { text: '<p>Project text</p>', truncated: false });
+  assert.deepEqual((await read('image.bin')).json, { binary: true });
+  const large = (await read('large.txt')).json;
+  assert.equal(large.truncated, true);
+  assert.equal(large.text.length, 256 * 1024);
+  for (const relative of ['.env', 'node_modules', '../', 'src/../large.txt', '/large.txt', 'link']) {
+    assert.equal((await read(relative)).status, 404, relative);
+  }
 });
 
 test('the web version: a long project name still gets a folder; a name that is too long gets a plain answer', async () => {

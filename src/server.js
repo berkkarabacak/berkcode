@@ -43,6 +43,7 @@ import {
 } from './conversations.js';
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
 import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
+import { inspectProjectFiles } from './projectFiles.js';
 import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
 import { setStartWithWindows, syncStartWithWindows, startWithWindowsHere } from './autostart.js';
 import { trayStatus } from './status.js';
@@ -1004,6 +1005,12 @@ app.post('/api/projects/:id/open', wrap((req) => {
   const p = requireProject(req.params.id);
   const target = req.body?.target === 'index' ? path.join(p.folder, 'index.html') : p.folder;
   openPath(target);
+}));
+
+app.get('/api/projects/:id/files', wrap((req, res) => {
+  const project = requireProject(req.params.id);
+  res.set('Cache-Control', 'no-store');
+  return inspectProjectFiles(project.folder, req.query.path ?? '');
 }));
 
 /** The project's files as a ZIP (without dependency and cache folders): how the web version hands them over. */

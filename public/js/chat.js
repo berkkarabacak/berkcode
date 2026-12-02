@@ -33,7 +33,7 @@ export function closeChat() {
 }
 
 /** Shows a conversation (a number) or a new, empty one ('new') in `el`. */
-export async function renderChat(el, project, conversationId, { focusRun = null, focusLog = null, stale = () => false, restore = null } = {}) {
+export async function renderChat(el, project, conversationId, { stale = () => false, restore = null } = {}) {
   closeChat();
   const isNew = conversationId === 'new';
   const data = isNew ? null : await api('GET', `/api/projects/${project.id}/conversations/${conversationId}`);
@@ -95,14 +95,20 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
       input.focus();
     })
   );
+  if (!isNew) scrollToBottom(true);
+  return data;
+}
+
+export async function focusChatRun(runId, logId, stale) {
   const shown = view;
+  if (!shown) return;
   const focusTarget = () => {
-    const turn = shown.turns.get(Number(focusRun));
+    const turn = shown.turns.get(runId);
     if (!turn) return null;
-    return focusLog ? $(`[data-log="${Number(focusLog)}"]`, turn.el) : turn.el;
+    return (logId && $(`[data-log="${logId}"]`, turn.el)) || turn.el;
   };
-  let target = focusRun ? focusTarget() : null;
-  while (focusRun && !target && $('#load-earlier', el)) {
+  let target = focusTarget();
+  while (!target && $('#load-earlier', shown.el)) {
     const first = Math.min(...shown.turns.keys());
     const loaded = await loadEarlier(first);
     if (!loaded || view !== shown || stale()) return;
@@ -110,16 +116,11 @@ export async function renderChat(el, project, conversationId, { focusRun = null,
   }
   if (view !== shown || stale()) return;
   if (target) {
-    target.scrollIntoView({ block: focusLog ? 'center' : 'start' });
+    target.scrollIntoView({ block: logId ? 'center' : 'start' });
     target.classList.add('highlight');
     setTimeout(() => target.classList.remove('highlight'), 2500);
     view.stick = isNearBottom();
-  } else if (isNew) {
-    view.scroll.scrollTop = 0;
-  } else {
-    scrollToBottom(true);
   }
-  return data;
 }
 
 function introHtml(project) {

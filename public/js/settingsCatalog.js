@@ -17,6 +17,7 @@ export const SETTINGS_PAGES = {
   general: {
     title: 'General', icon: 'settings', subtitle: 'Choose how the app behaves.',
     rows: [
+      row('appearance', 'Appearance', 'Choose the colour scheme for this browser.', { keywords: 'theme dark light system' }),
       row('switch-accounts', 'Switch accounts at usage limits', 'Continue on the next signed-in account of the same agent.'),
       row('catch-up', 'Catch up missed runs', 'Run once at startup if a scheduled run was missed while the app was closed.'),
       row('start-with-windows', 'Start with Windows', 'Start the app in the background when you sign in to Windows.', desktop),

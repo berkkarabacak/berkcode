@@ -12,6 +12,15 @@ const button = (id, label, style = '') =>
 
 function generalPage({ settings, serverMode, trayAvailable }) {
   const field = (id, key, options) => instantRow('general', id, key, settings[key], options);
+  const choice = globalThis.appTheme?.get() ?? 'system';
+  const options = ['System', 'Light', 'Dark'].map((label) => {
+    const value = label.toLowerCase();
+    return `<option value="${value}"${choice === value ? ' selected' : ''}>${label}</option>`;
+  }).join('');
+  const appearance = pageRow('general', 'appearance', {
+    labelFor: 'appearance',
+    control: `<select id="appearance" aria-describedby="setting-appearance-description">${options}</select>`,
+  });
   const behaviour = settingsSection('Behaviour', [
     field('switch-accounts', 'switch_accounts_on_limit', {
       describedBy: 'account-switch-warning',
@@ -24,7 +33,7 @@ function generalPage({ settings, serverMode, trayAvailable }) {
     trayAvailable ? field('tray-icon', 'tray_icon') : '',
     field('port', 'port'),
   ].join(''));
-  return `<div id="settings-form">${behaviour}${computer}</div>`;
+  return `<div id="settings-form">${settingsSection('Display', appearance)}${behaviour}${computer}</div>`;
 }
 
 function limitsPage({ settings }) {
@@ -377,6 +386,9 @@ export function wireSettingsPage(root, page, context) {
   const { settings, serverMode, refresh, onSave } = context;
   wireCopyButtons(root);
   wireInstantSettings(root, { request: context.saveSetting ?? api, onSaved: onSave });
+  if (page === 'general') {
+    $('#appearance', root).addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
+  }
   if (['chatgpt', 'kimi', 'gemini'].includes(page)) wireSubscriptionSettings(root, page, context);
   if (page === 'claude' || page === 'openrouter') {
     updateSpending(root, page, context);

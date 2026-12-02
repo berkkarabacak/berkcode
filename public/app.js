@@ -5,8 +5,10 @@ import {
   agentBadge, agentLabel, runCost, statusChip, modal, confirmModal, icon, isSubscription,
 } from './js/util.js';
 import { agentIcon } from './js/agentIcons.js';
-import { parseRoute as routeOf, MEMORY_SECTIONS } from './js/route.js';
-import { renderChat, closeChat, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
+import { parseRoute as routeOf, projectRoute, projectTabHref, PROJECT_TABS, MEMORY_SECTIONS } from './js/route.js';
+import { readPanelTab, savePanelTab, wirePanelResize } from './js/projectPanel.js';
+import { renderFiles } from './js/projectFiles.js';
+import { renderChat, closeChat, focusChatRun, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
 import { agentStatusHtml, newProjectFormHtml } from './js/newProject.js';
@@ -20,6 +22,12 @@ import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js
 import { searchDialog } from './js/searchDialog.js';
 
 const view = $('#view');
+const projectPanel = $('#project-panel');
+const panelContent = $('#panel-content');
+const panelTabs = $('#panel-tabs');
+const panelClose = $('#panel-close');
+const panelPhone = matchMedia('(width < 768px)');
+wirePanelResize(projectPanel, $('#panel-resize'), panelPhone);
 $$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
 /** A limit as the forms show it: 0 means no limit. */
 const limitText = (v) => (Number(v) > 0 ? v : 'no limit');
@@ -941,7 +949,10 @@ async function restoreChat(projectId, conversationId) {
   if (!restored) return;
   await refreshSidebar().catch(() => {});
   const r = state.route;
-  if (r?.name === 'project' && r.id === projectId && r.tab === 'chat' && r.chat === String(conversationId)) await renderProject();
+  if (r?.name === 'project' && r.id === projectId && r.tab === 'chat' && r.chat === String(conversationId)) {
+    clearProjectChat();
+    await renderProject(r);
+  }
 }
 
 function chatMenu(button, p, c) {
@@ -1188,7 +1199,7 @@ $('#side-projects').addEventListener('keydown', (e) => {
   if (!e.repeat) toggleSelected(choice.kind, choice.item, e.shiftKey);
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || !sidebar.selection || menuOpen() || search.isOpen() || $('#modal-root').children.length) return;
+  if (e.key !== 'Escape' || !projectPanel.hidden || !sidebar.selection || menuOpen() || search.isOpen() || $('#modal-root').children.length) return;
   e.preventDefault();
   e.stopPropagation();
   cancelSelection(true);
@@ -1216,6 +1227,7 @@ async function router() {
     return;
   }
   if (state.editing && !confirm('You have unsaved changes. Leave anyway?')) {
+    returnToPanelTab = null;
     ignoreNextRoute = true;
     location.hash = currentHash;
     return;
@@ -1225,13 +1237,16 @@ async function router() {
   currentHash = location.hash;
   routeSeq++;
   state.editing = false;
-  closeChat();
   closeUsage();
   state.route = parseRoute();
   if (state.route.name === 'settings' && !settingsAvailable(SETTINGS_PAGES[state.route.page], state)) {
     state.route = { name: 'settings', page: 'general', index: false };
   }
   const r = state.route;
+  if (r.name !== 'project' || previousRoute?.id !== r.id) {
+    clearProjectChat();
+    hideProjectPanel();
+  }
   const stale = routeGuard();
   const drawerWasOpen = closeDrawer();
   closeMenu();
@@ -1273,9 +1288,12 @@ async function router() {
     else if (r.name === 'schedules') await renderSchedules();
     else if (r.name === 'usage') await renderUsagePage();
     else if (r.name === 'new') await renderNewProject();
-    else if (r.name === 'project') await renderProject();
+    else if (r.name === 'project') await renderProject(r, previousRoute);
   } catch (err) {
     if (stale()) return;
+    clearProjectChat();
+    hideProjectPanel();
+    syncSidebar();
     if (!showingSettings) view.className = 'view page-view';
     view.innerHTML = `<div class="panel"><h2>Something went wrong</h2><p>${esc(err.message)}</p><a href="#/">Back to the start</a></div>`;
   }
@@ -1304,14 +1322,45 @@ async function renderHome() {
 
 // ---------------- project: header and tabs ----------------
 
-const PROJECT_TABS = [
-  ['memory', 'Memory', 'book'],
-  ['runs', 'Runs', 'list'],
-  ['setup', 'Setup', 'wrench'],
-];
 let headerChatFallback = null;
 let renderedHeader = '';
 let renderedNotices = '';
+let activeChat;
+let returnToPanelTab;
+
+const projectChatHref = ({ id, chat }) => `#/project/${id}/chat/${chat ?? 'new'}`;
+const currentProjectTab = (r) => r.panel ?? r.tab;
+
+function clearProjectChat() {
+  activeChat = null;
+  closeChat();
+}
+
+function hideProjectPanel() {
+  projectPanel.hidden = true;
+  panelContent.replaceChildren();
+}
+
+function closeProjectPanel() {
+  returnToPanelTab = state.route.panel;
+  location.hash = projectChatHref(state.route);
+}
+
+panelClose.addEventListener('click', closeProjectPanel);
+panelTabs.addEventListener('click', (event) => {
+  const tab = event.target.closest('[data-panel-tab]')?.dataset.panelTab;
+  if (tab && tab !== state.route.panel) location.hash = projectTabHref(state.route, tab);
+});
+
+function showProjectPanel(r) {
+  const hadPanel = !projectPanel.hidden;
+  const focusedTab = panelTabs.contains(document.activeElement) && document.activeElement.dataset.panelTab;
+  panelTabs.innerHTML = PROJECT_TABS.map(([tab, label]) => `<button type="button" class="icon-btn" data-panel-tab="${tab}" aria-controls="panel-content" aria-pressed="${r.panel === tab}">${label}</button>`).join('');
+  projectPanel.hidden = false;
+  syncSidebar();
+  if (!hadPanel && panelPhone.matches) panelClose.focus();
+  else if (focusedTab) $(`[data-panel-tab="${focusedTab}"]`, panelTabs)?.focus();
+}
 
 function headerConversation(r, p) {
   const id = Number(r.tab === 'chat' ? r.chat : p.sidebar_conversation_id ?? p.conversation_id);
@@ -1319,35 +1368,90 @@ function headerConversation(r, p) {
     ?? (headerChatFallback?.id === id ? headerChatFallback : null);
 }
 
-async function renderProject() {
+async function renderProject(requested, previous) {
   const stale = routeGuard();
-  const r = state.route;
-  const p = await api('GET', `/api/projects/${r.id}`);
+  const p = await api('GET', `/api/projects/${requested.id}`);
   if (stale()) return;
   state.project = p;
-  if (r.tab === 'run-link') {
-    const run = await api('GET', `/api/runs/${r.run}`).catch(() => null);
-    location.replace(run?.conversation_id ? `#/project/${p.id}/chat/${run.conversation_id}/run/${run.id}` : `#/project/${p.id}/runs`);
-    return;
+  if (requested.tab === 'run-link' && !(previous?.id === p.id && previous.chat)) {
+    const run = await api('GET', `/api/runs/${requested.run}`).catch(() => null);
+    if (stale()) return;
+    if (run?.project_id === p.id && run.conversation_id) {
+      requested = { ...requested, tab: 'chat', chat: String(run.conversation_id), panel: 'runs' };
+    }
   }
-  if (r.tab === 'chat' && !r.chat) {
-    // The project itself opens its current conversation, or a new chat when it has none yet.
-    location.replace(`#/project/${p.id}/chat/${p.conversation_id ?? 'new'}`);
-    return;
+  const remembered = history.state?.panelClosed ? null : readPanelTab();
+  const r = state.route = projectRoute(requested, p, previous, remembered);
+  if (r.tab === 'chat') {
+    savePanelTab(r.panel);
+    if (!requested.chat || (!requested.panel && r.panel)) {
+      const target = r.panel ? projectTabHref(r, r.panel, r.sub || r.run) : projectChatHref(r);
+      history.replaceState(null, '', target);
+      currentHash = location.hash;
+    }
+    if (!r.panel) history.replaceState({ panelClosed: true }, '');
   }
+  renderSidebar();
+  renderProjectHeader();
+  let chatReady;
+  if (r.tab === 'chat') {
+    const key = `${r.id}/${r.chat}`;
+    if (activeChat?.key !== key) {
+      view.innerHTML = '<div id="tab-content" class="tab-content is-chat"><p class="project-loading muted">Loading chat…</p></div>';
+      const content = $('#tab-content', view);
+      const chat = activeChat = { key };
+      chat.ready = renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), {
+        stale: () => activeChat !== chat, restore: restoreChat,
+      }).catch((error) => {
+        if (activeChat !== chat) return;
+        clearProjectChat();
+        content.innerHTML = `<p class="project-loading field-msg bad">${esc(error.message)}</p>`;
+      });
+    }
+    chatReady = activeChat.ready;
+  } else {
+    clearProjectChat();
+    view.innerHTML = '<div id="tab-content" class="tab-content is-page"></div>';
+  }
+  if (r.panel) showProjectPanel(r);
+  else {
+    const focusTab = returnToPanelTab ?? (projectPanel.contains(document.activeElement) ? previous?.panel : null);
+    hideProjectPanel();
+    syncSidebar();
+    if (focusTab) $(`[data-top-tab="${focusTab}"]`)?.focus({ preventScroll: true });
+  }
+  returnToPanelTab = null;
+
+  const requestedRun = r.chat && r.run && (r.log || /^#\/project\/[^/]+\/chat\/[^/]+\/run\//.test(location.hash));
+  if (requestedRun) chatReady.then(() => {
+    if (!stale()) return focusChatRun(r.run, r.log, stale);
+  }).catch(() => {});
+  const content = r.panel ? panelContent : $('#tab-content', view);
+  const otherView = currentProjectTab(r);
+  const rendering = otherView === 'chat' ? chatReady : renderProjectTab(content, r, stale);
   const chatId = r.tab === 'chat' ? Number(r.chat) : p.sidebar_conversation_id ?? p.conversation_id;
   if (chatId && !headerConversation(r, p)) {
     const summary = await api('GET', `/api/projects/${p.id}/conversations/${chatId}?summary=1`).catch(() => null);
     if (stale()) return;
     headerChatFallback = summary;
+    renderProjectHeader();
   }
-  view.innerHTML = `<div id="tab-content" class="tab-content ${r.tab === 'chat' ? 'is-chat' : 'is-page'}"></div>`;
-  renderProjectHeader();
-  const content = $('#tab-content');
-  if (r.tab === 'chat') await renderChat(content, p, r.chat === 'new' ? 'new' : Number(r.chat), { focusRun: r.run, focusLog: r.log, stale, restore: restoreChat });
-  else if (r.tab === 'setup') await renderSetupTab(content);
-  else if (r.tab === 'memory') await renderMemoryTab(content);
-  else await renderRunsTab(content);
+  await rendering;
+}
+
+async function renderProjectTab(content, r, stale) {
+  try {
+    content.scrollTop = 0;
+    content.innerHTML = '<p class="muted">Loading…</p>';
+    const tab = currentProjectTab(r);
+    if (tab === 'setup') await renderSetupTab(content);
+    else if (tab === 'memory') await renderMemoryTab(content);
+    else if (tab === 'files') await renderFiles(content, r.id, stale);
+    else if (r.run) await renderRunLog(content, r, stale);
+    else await renderRunsTab(content);
+  } catch (error) {
+    if (!stale()) content.innerHTML = `<p class="field-msg bad">${esc(error.message)}</p>`;
+  }
 }
 
 function renderProjectHeader() {
@@ -1363,7 +1467,7 @@ function renderProjectHeader() {
       <span class="top-session-project">${esc(p.name)}</span>${chatTitle ? `<span class="top-session-slash" aria-hidden="true">/</span><span class="top-session-chat">${esc(chatTitle)}</span>` : ''}
       ${icon('chevron', 13)}
     </button>
-    <nav class="top-tabs" aria-label="Project views">${PROJECT_TABS.map(([tab, label, glyph]) => `<a class="icon-btn" data-top-tab="${tab}" href="#/project/${p.id}/${tab}" aria-label="${label}" title="${label}" ${r.tab === tab ? 'aria-current="page"' : ''}>${icon(glyph)}</a>`).join('')}</nav>
+    <nav class="top-tabs" aria-label="Project views">${PROJECT_TABS.map(([tab, label, glyph]) => `<button class="icon-btn" type="button" data-top-tab="${tab}" aria-label="${label}" title="${label}" aria-pressed="${currentProjectTab(r) === tab}"${r.chat ? ` aria-controls="project-panel" aria-expanded="${r.panel === tab}"` : ''}>${icon(glyph)}</button>`).join('')}</nav>
     <button class="icon-btn top-more" id="top-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="More project actions" title="More project actions">${icon('dots', 18)}</button>`;
   if (!menuOpen(header) && renderedHeader !== html) {
     const active = document.activeElement;
@@ -1385,7 +1489,12 @@ $('#project-header').addEventListener('click', (event) => {
   const p = state.project;
   const r = state.route;
   if (!button || !p || r?.id !== p.id) return;
-  if (button.id === 'top-session') {
+  const tab = button.dataset.topTab;
+  if (tab) {
+    if (tab === r.panel) closeProjectPanel();
+    else if (tab === r.tab) location.hash = projectChatHref(r);
+    else location.hash = projectTabHref(r, tab);
+  } else if (button.id === 'top-session') {
     const c = headerConversation(r, p);
     const items = [{ label: 'New chat', icon: 'plus', run: () => { location.hash = `#/project/${p.id}/chat/new`; } }];
     if (r.tab !== 'chat') items.unshift({ label: 'Open chat', icon: 'chat', run: () => { location.hash = latestChatHref(p); } });
@@ -1799,7 +1908,7 @@ async function renderSetupTab(el) {
 
       ${state.serverMode ? `<label>Project folder on the server</label>
       <div class="mono small">${esc(p.folder)}</div>
-      <div class="muted small">The app chose this folder. Download its files with the folder button at the top.</div>` : `<label>Project folder</label>
+      <div class="muted small">The app chose this folder. Open the Files view to browse it.</div>` : `<label>Project folder</label>
       <div class="row"><input type="text" name="folder" value="${esc(p.folder)}" style="flex:1"/><button type="button" id="browse-folder">Browse…</button></div>
       <div class="field-msg ${p.folder_exists ? 'ok' : 'bad'}" id="folder-msg">${
         !p.folder_exists
@@ -1834,6 +1943,10 @@ async function renderSetupTab(el) {
       </div>
       <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription ? ` ${agentLabel(p.agent)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(p.agent)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
 
+      <h2>Schedule</h2>
+      <label class="inline-choice"><input type="checkbox" name="enabled"${p.enabled ? ' checked' : ''}/> Run on a schedule</label>
+      ${scheduleEditorHtml(p.schedule, p.timezone)}
+
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
     </form>
     <div class="panel">
@@ -1842,14 +1955,18 @@ async function renderSetupTab(el) {
       <button class="danger" id="delete-project">Delete project</button>
     </div>`;
   const form = $('#setup-form');
+  let savedSchedule = JSON.stringify(readSchedule(form));
+  let savedEnabled = p.enabled;
   wireCodexEffort(form, agentsInfo);
   wireOpenRouterModel(form);
+  wireScheduleEditor($('.schedule-editor', form));
   form.addEventListener('input', () => (state.editing = true));
   form.folder?.addEventListener('change', () => checkFolderField(form.folder, $('#folder-msg')));
   $('#browse-folder')?.addEventListener('click', (e) =>
     browseFolder(form.folder, e.currentTarget, () => {
+      if (stale()) return;
       state.editing = true;
-      checkFolderField(form.folder, $('#folder-msg'));
+      checkFolderField(form.folder, $('#folder-msg', form));
     })
   );
   $('#move-into-app')?.addEventListener('click', async (e) => {
@@ -1864,10 +1981,10 @@ async function renderSetupTab(el) {
     button.disabled = true;
     const moved = await attempt(() => api('POST', `/api/projects/${p.id}/move-into-app`), 'The folder was moved into the app folder.');
     button.disabled = false;
-    if (moved) {
+    if (moved && !stale()) {
       state.editing = false;
       await refreshProjectHeader();
-      await renderSetupTab(el);
+      if (!stale()) await renderSetupTab(el);
     }
   });
   form.addEventListener('submit', async (e) => {
@@ -1883,9 +2000,14 @@ async function renderSetupTab(el) {
       max_minutes: form.max_minutes.value,
       fresh_every: form.fresh_every.value || 10,
     };
+    const schedule = readSchedule(form);
+    if (JSON.stringify(schedule) !== savedSchedule) Object.assign(body, schedule);
+    if (form.enabled.checked !== savedEnabled) body.enabled = form.enabled.checked;
     if (form.budget_usd) body.budget_usd = form.budget_usd.value;
     if (form.effort) body.effort = form.effort.value;
-    if (await attempt(() => api('PUT', `/api/projects/${p.id}`, body), 'Saved')) {
+    if (await attempt(() => api('PUT', `/api/projects/${p.id}`, body), 'Saved') && !stale()) {
+      savedSchedule = JSON.stringify(schedule);
+      if ('enabled' in body) savedEnabled = body.enabled;
       state.editing = false;
       await refreshProjectHeader();
     }
@@ -2000,9 +2122,11 @@ function editScheduleModal(p) {
   );
 }
 
-// ---- Runs tab: every session, newest first; a row opens it in its conversation
+// ---- Runs tab: every session, newest first
 
-function runCardHtml(r, p, how) {
+const runDetails = (r, id) => projectTabHref(r, 'runs', id);
+
+function runCardHtml(r, p, how, href) {
   const agent = r.agent ?? p.agent;
   const facts = [
     r.duration_ms != null ? `<span>Duration ${esc(fmtDuration(r.duration_ms))}</span>` : '',
@@ -2014,14 +2138,15 @@ function runCardHtml(r, p, how) {
     <div class="run-card-top"><span class="run-card-started">${esc(fmtTime(r.started_at))}</span>${statusChip(r.status)}</div>
     <div class="run-card-details"><span>${agentBadge(agent)}</span><span>${how[r.trigger] ?? esc(r.trigger)}</span><span>Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>${facts ? `<span class="run-card-facts">${facts}</span>` : ''}</div>
     ${r.status === 'skipped' && r.error ? `<div class="run-card-error muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}`;
-  return r.conversation_id
-    ? `<a class="run-card clickable" href="#/project/${p.id}/chat/${r.conversation_id}/run/${r.id}" data-run="${r.id}">${content}</a>`
-    : `<div class="run-card" data-run="${r.id}">${content}</div>`;
+  return `<a class="run-card clickable" href="${href}" data-run="${r.id}">${content}</a>`;
 }
 
 async function renderRunsTab(el) {
+  const stale = routeGuard();
   const p = state.project;
+  const route = state.route;
   const runs = await api('GET', `/api/projects/${p.id}/runs`);
+  if (stale()) return;
   if (!runs.length) {
     el.innerHTML = `<div class="empty panel"><h2>No sessions yet</h2><p>Send a message in the Chat tab, press <b>Run now</b>, or wait for the schedule.</p></div>`;
     return;
@@ -2032,17 +2157,16 @@ async function renderRunsTab(el) {
       <thead><tr><th>#</th><th>Agent</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
       <tbody>${runs
         .map(
-          (r) => `<tr class="${r.conversation_id ? 'clickable' : ''}" data-run="${r.id}" data-conversation="${r.conversation_id ?? ''}" ${r.conversation_id ? 'tabindex="0" role="link"' : ''}>
+          (r) => `<tr class="clickable" data-run="${r.id}" tabindex="0" role="link">
             <td>${r.id}</td><td class="run-agent">${agentIcon(r.agent ?? p.agent, { label: false })}</td><td>${esc(fmtTime(r.started_at))}</td><td>${esc(r.started_by_label ?? 'Not recorded')}</td>
             <td>${statusChip(r.status)}${r.status === 'skipped' && r.error ? `<div class="muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}</td>
             <td>${fmtDuration(r.duration_ms)}</td><td>${r.turns ?? '—'}</td><td>${r.status === 'skipped' ? '—' : runCost(r.agent ?? p.agent, r.cost_usd)}</td><td>${r.changed_count ?? '—'}</td></tr>`
         )
         .join('')}</tbody>
     </table>
-    <div class="runs-cards">${runs.map((r) => runCardHtml(r, p, how)).join('')}</div>`;
-  $$('tr[data-conversation]', el).forEach((tr) => {
-    if (!tr.dataset.conversation) return;
-    const open = () => (location.hash = `#/project/${p.id}/chat/${tr.dataset.conversation}/run/${tr.dataset.run}`);
+    <div class="runs-cards">${runs.map((r) => runCardHtml(r, p, how, runDetails(route, r.id))).join('')}</div>`;
+  $$('tr[data-run]', el).forEach((tr) => {
+    const open = () => (location.hash = runDetails(route, tr.dataset.run));
     tr.addEventListener('click', open);
     tr.addEventListener('keydown', (e) => {
       if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
@@ -2052,22 +2176,44 @@ async function renderRunsTab(el) {
   });
 }
 
+function runLogLine({ seq, type, content }) {
+  return `<li data-seq="${Number(seq)}"><div class="muted small">${esc(type.replaceAll('_', ' '))}</div><pre>${esc(content)}</pre></li>`;
+}
+
+async function renderRunLog(el, route, stale) {
+  const run = await api('GET', `/api/runs/${route.run}`);
+  if (stale()) return;
+  if (run.project_id !== route.id) throw new Error('This session was not found in the project.');
+  el.innerHTML = `
+    <a class="run-log-back" href="${projectTabHref(route, 'runs')}">${icon('chevron', 14)} All sessions</a>
+    <div class="spread"><h2>Session #${run.id}</h2><span data-run-status>${statusChip(run.status)}</span></div>
+    <p class="muted small">${esc(fmtTime(run.started_at))} · ${esc(run.started_by_label ?? 'Not recorded')}</p>
+    ${run.conversation_id && String(run.conversation_id) !== route.chat
+      ? `<a href="#/project/${route.id}/chat/${run.conversation_id}/run/${run.id}">Open this session’s chat</a>` : ''}
+    ${run.error ? `<p class="field-msg bad">${esc(run.error)}</p>` : ''}
+    <ol class="run-log" data-run-log="${run.id}">${run.logs.map(runLogLine).join('')}</ol>
+    ${run.logs.length ? '' : '<p class="muted" data-no-log>No log entries yet.</p>'}`;
+}
+
 // ---- Memory tab
 
 const STANDARD_PATHS = ['/memories/brief.md', '/memories/plan.md', '/memories/progress.md', '/memories/decisions.md'];
 
 async function loadMemory() {
+  const stale = routeGuard();
   const entries = await api('GET', `/api/projects/${state.project.id}/memory`);
+  if (stale()) return false;
   state.memory = Object.fromEntries(entries.map((e) => [e.path, e]));
+  return true;
 }
 
 async function renderMemoryTab(el) {
   const section = state.route.sub || 'brief';
   state.memorySection = section;
-  await loadMemory();
+  if (!await loadMemory()) return;
   el.innerHTML = `
     <div class="memory-layout">
-      <nav class="subnav">${MEMORY_SECTIONS.map(([k, l]) => `<a href="#/project/${state.project.id}/memory/${k}" class="${section === k ? 'active' : ''}">${l}</a>`).join('')}</nav>
+      <nav class="subnav" aria-label="Memory sections">${MEMORY_SECTIONS.map(([k, l]) => `<a href="${projectTabHref(state.route, 'memory', k)}"${section === k ? ' class="active" aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
       <div id="memory-content"></div>
     </div>`;
   renderMemorySection();
@@ -2100,10 +2246,9 @@ function entryEditor(box, entryPath, title, { onSaved, hint = '' } = {}) {
   });
   $('#entry-save').addEventListener('click', async () => {
     const saved = await attempt(() => api('PUT', `/api/projects/${state.project.id}/memory`, { path: entryPath, content: $('#entry-text').value }), 'Saved');
-    if (saved) {
+    if (saved && box.isConnected) {
       state.editing = false;
-      await loadMemory();
-      onSaved ? onSaved() : renderMemorySection();
+      if (await loadMemory()) onSaved ? onSaved() : renderMemorySection();
     }
   });
 }
@@ -2183,10 +2328,9 @@ function renderPlan(box) {
     $('#plan-save').addEventListener('click', async () => {
       $$('.plan-step input[data-act=text]', box).forEach((inp) => (doc.steps[Number(inp.closest('.plan-step').dataset.i)].text = inp.value));
       const ok = await attempt(() => api('PUT', `/api/projects/${state.project.id}/memory`, { path: '/memories/plan.md', content: serializePlan(doc) }), 'Plan saved');
-      if (ok) {
+      if (ok && box.isConnected) {
         state.editing = false;
-        await loadMemory();
-        renderMemorySection();
+        if (await loadMemory()) renderMemorySection();
       }
     });
     $('#plan-text').addEventListener('click', () =>
@@ -2217,7 +2361,7 @@ function renderNotes(box, selected) {
   const entry = current ? state.memory[current] : null;
   box.innerHTML = `
     <div class="spread"><h2 style="margin-top:0">Decisions & notes</h2><button id="new-note">+ New note</button></div>
-    <div class="memory-layout" style="grid-template-columns:240px 1fr">
+    <div class="memory-layout notes-layout">
       <nav class="subnav">${others.map((p) => `<a href="javascript:void 0" data-path="${esc(p)}" class="${p === current ? 'active' : ''}">${esc(p.replace('/memories/', ''))}</a>`).join('')}</nav>
       <div>${
         entry
@@ -2243,9 +2387,8 @@ function renderNotes(box, selected) {
     $('#note-history').addEventListener('click', () => showHistory(entry.path));
     $('#note-delete')?.addEventListener('click', async () => {
       if (!(await confirmModal('Delete this note?', `<span class="mono">${esc(entry.path)}</span> will be deleted. You can still restore it from its history.`, 'Delete'))) return;
-      if (await attempt(() => api('POST', `/api/projects/${state.project.id}/memory/delete`, { path: entry.path }), 'Deleted')) {
-        await loadMemory();
-        renderNotes(box);
+      if (await attempt(() => api('POST', `/api/projects/${state.project.id}/memory/delete`, { path: entry.path }), 'Deleted') && box.isConnected) {
+        if (await loadMemory()) renderNotes(box);
       }
     });
   }
@@ -2254,13 +2397,19 @@ function renderNotes(box, selected) {
 function openMemoryPath(p) {
   const map = { '/memories/brief.md': 'brief', '/memories/plan.md': 'plan', '/memories/progress.md': 'progress' };
   if (map[p]) {
-    location.hash = `#/project/${state.project.id}/memory/${map[p]}`;
+    location.hash = projectTabHref(state.route, 'memory', map[p]);
     return;
   }
   state.memorySection = 'notes';
-  history.replaceState(null, '', `#/project/${state.project.id}/memory/notes`);
+  state.route.sub = 'notes';
+  history.replaceState(null, '', projectTabHref(state.route, 'memory', 'notes'));
   currentHash = location.hash;
-  $$('.memory-layout > .subnav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href').endsWith('/notes')));
+  $$('.memory-layout > .subnav a').forEach((a) => {
+    const active = a.hash === location.hash;
+    a.classList.toggle('active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
   renderNotes($('#memory-content'), p);
 }
 
@@ -2270,11 +2419,12 @@ function renderSearch(box) {
     <div class="row"><input type="text" id="mem-q" placeholder="Search words…" style="flex:1"/><button class="primary" id="mem-search">Search</button></div>
     <ul class="search-results" id="mem-results" style="margin-top:16px"></ul>`;
   const run = async () => {
-    const q = $('#mem-q').value.trim();
+    const q = $('#mem-q', box).value.trim();
     if (!q) return;
     const results = await attempt(() => api('GET', `/api/projects/${state.project.id}/memory/search?q=${encodeURIComponent(q)}`));
-    if (!results) return;
-    $('#mem-results').innerHTML = results.length
+    const list = $('#mem-results', box);
+    if (!results || !list?.isConnected) return;
+    list.innerHTML = results.length
       ? results
           .map((r) => `<li><a href="javascript:void 0" data-path="${esc(r.path)}" class="mono">${esc(r.path)}</a><div class="small">${esc(r.snippet).replace(/«/g, '<mark>').replace(/»/g, '</mark>')}</div></li>`)
           .join('')
@@ -2310,7 +2460,7 @@ function renderSession(box) {
   $('#fresh-session').addEventListener('click', async () => {
     if (await attempt(() => api('POST', `/api/projects/${p.id}/fresh-session`), 'The next run will start a fresh session')) {
       await refreshProjectHeader();
-      renderSession(box);
+      if (box.isConnected) renderSession(box);
     }
   });
   $('#export-browse').addEventListener('click', (e) => browseFolder($('#export-folder'), e.currentTarget));
@@ -2329,9 +2479,10 @@ function renderSession(box) {
 }
 
 async function showHistory(entryPath) {
+  const stale = routeGuard();
   const pid = state.project.id;
   const versions = await attempt(() => api('GET', `/api/projects/${pid}/memory/history?path=${encodeURIComponent(entryPath)}`));
-  if (!versions) return;
+  if (!versions || stale()) return;
   const current = state.memory[entryPath];
   modal(
     `<div class="spread"><h2 style="margin-top:0">History of <span class="mono">${esc(entryPath)}</span></h2><button data-close>Close</button></div>
@@ -2469,10 +2620,11 @@ function refreshCurrent() {
         state.project = p;
         renderProjectHeader();
         chatProjectUpdated(state.project);
-        const content = $('#tab-content');
+        const content = r.panel ? panelContent : $('#tab-content', view);
         if (!content || state.editing) return;
-        if (r.tab === 'runs') await renderRunsTab(content);
-        else if (r.tab === 'memory' && before?.active_run_id && !state.project.active_run_id) await renderMemoryTab(content);
+        const tab = currentProjectTab(r);
+        if (tab === 'runs' && !r.run) await renderRunsTab(content);
+        else if (tab === 'memory' && before?.active_run_id && !state.project.active_run_id) await renderMemoryTab(content);
       }
     } catch {
       /* ignore transient errors */
@@ -2513,7 +2665,10 @@ function onEventsOpen() {
     missedEvents = false;
     refreshState().catch(() => {});
     refreshSidebarSoon();
-    if (!state.editing) router();
+    if (!state.editing) {
+      clearProjectChat();
+      router();
+    }
   }
 }
 
@@ -2568,9 +2723,17 @@ function connectOwnEvents() {
 }
 
 function onServerEvent(ev) {
-  if (ev.type === 'log') chatOnLog(ev.data);
-  else if (ev.type === 'run-updated') {
+  if (ev.type === 'log') {
+    chatOnLog(ev.data);
+    const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
+    if (log && Number(log.lastElementChild?.dataset.seq ?? 0) < ev.data.seq) {
+      log.insertAdjacentHTML('beforeend', runLogLine(ev.data));
+      $('[data-no-log]', log.parentElement)?.remove();
+    }
+  } else if (ev.type === 'run-updated') {
     chatOnRunUpdated(ev.data);
+    const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
+    if (log) $('[data-run-status]', log.parentElement).innerHTML = statusChip(ev.data.status);
     refreshCurrent();
   } else if (['projects-changed', 'budget-paused', 'chat-queued'].includes(ev.type)) {
     if (ev.type === 'chat-queued') chatOnQueue(ev.data);
@@ -2578,8 +2741,8 @@ function onServerEvent(ev) {
   } else if (ev.type === 'sidebar-changed') {
     // Another page changed the order; this page already shows its own changes.
     if (ev.data?.by !== PAGE_ID) refreshSidebarSoon();
-  } else if (ev.type === 'memory-changed' && state.route?.tab === 'memory' && !state.editing) {
-    loadMemory().then(renderMemorySection);
+  } else if (ev.type === 'memory-changed' && state.route && currentProjectTab(state.route) === 'memory' && !state.editing) {
+    loadMemory().then((loaded) => { if (loaded && !state.editing) renderMemorySection(); }).catch(() => {});
   }
 }
 
@@ -2604,8 +2767,9 @@ function syncSidebar() {
   const narrow = narrowWindow.matches;
   const desktopHidden = sidebarPreferences.has('hideSidebar');
   const overlay = !settings && narrow && drawerOpen;
+  const sheet = !projectPanel.hidden && panelPhone.matches;
   sidebarElement.hidden = settings || (!narrow && desktopHidden);
-  sidebarElement.inert = narrow && !overlay;
+  sidebarElement.inert = sheet || (narrow && !overlay);
   if (overlay) {
     sidebarElement.setAttribute('role', 'dialog');
     sidebarElement.setAttribute('aria-modal', 'true');
@@ -2616,6 +2780,14 @@ function syncSidebar() {
   document.body.classList.toggle('side-hidden', !settings && !narrow && desktopHidden);
   document.body.classList.toggle('side-open', overlay);
   $('.main').inert = overlay;
+  for (const element of [view, $('#app-topbar'), $('#banner'), $('#project-notices')]) element.inert = sheet;
+  if (sheet) {
+    projectPanel.setAttribute('role', 'dialog');
+    projectPanel.setAttribute('aria-modal', 'true');
+  } else {
+    projectPanel.removeAttribute('role');
+    projectPanel.removeAttribute('aria-modal');
+  }
   showSidebarButton.hidden = settings || (!narrow && !desktopHidden);
   showSidebarButton.setAttribute('aria-expanded', String(overlay));
   const label = narrow ? 'Open sidebar' : 'Show sidebar';
@@ -2661,6 +2833,10 @@ narrowWindow.addEventListener('change', () => {
   syncSidebar();
   if (hadFocus) (showSidebarButton.hidden ? hideSidebarButton : showSidebarButton).focus({ preventScroll: true });
 });
+panelPhone.addEventListener('change', () => {
+  syncSidebar();
+  if (panelPhone.matches && !projectPanel.hidden && !projectPanel.contains(document.activeElement)) panelClose.focus();
+});
 
 $('#side-account').addEventListener('click', (e) => {
   const items = [
@@ -2692,6 +2868,21 @@ $('#search-open').addEventListener('click', () => search.open());
 
 window.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.isComposing || $('#modal-root').children.length) return;
+  if (!projectPanel.hidden && !menuOpen() && !search.isOpen()) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeProjectPanel();
+      return;
+    }
+    if (panelPhone.matches && e.key === 'Tab') {
+      const items = $$('a[href], button, input, textarea, select, summary, [tabindex]', projectPanel)
+        .filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
+      if (e.shiftKey ? document.activeElement === items[0] : document.activeElement === items.at(-1)) {
+        e.preventDefault();
+        (e.shiftKey ? items.at(-1) : items[0])?.focus();
+      }
+    }
+  }
   const command = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k';
   if (state.route?.name === 'settings') {
     if (command) {

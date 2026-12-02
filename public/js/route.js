@@ -13,6 +13,16 @@ export const MEMORY_SECTIONS = [
   ['session', 'Session & export'],
 ];
 
+export const PROJECT_TABS = [
+  ['memory', 'Memory', 'book'],
+  ['runs', 'Runs', 'list'],
+  ['files', 'Files', 'folder'],
+  ['setup', 'Setup', 'wrench'],
+];
+
+export const isProjectTab = (name) => PROJECT_TABS.some(([tab]) => tab === name);
+const memorySection = (section) => MEMORY_SECTIONS.some(([key]) => key === section) ? section : 'brief';
+
 /** Turns an address such as "#/project/7/memory/notes" into what the router shows: { name, id, tab, ... }. */
 export function parseRoute(hash) {
   const parts = String(hash ?? '').replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -34,7 +44,14 @@ export function parseRoute(hash) {
     const tab = parts[2] || 'chat';
     if (tab === 'chat') {
       const route = { name: 'project', id, tab, chat: parts[3] ?? null, run: parts[4] === 'run' ? Number(parts[5]) : null };
-      if (route.run && parts[6] === 'message') route.log = Number(parts[7]);
+      if (route.run) {
+        route.panel = 'runs';
+        if (parts[6] === 'message') route.log = Number(parts[7]);
+      } else if (route.chat && isProjectTab(parts[4])) {
+        route.panel = parts[4];
+        if (route.panel === 'memory') route.sub = memorySection(parts[5]);
+        if (route.panel === 'runs' && parts[5]) route.run = Number(parts[5]);
+      }
       return route;
     }
     // Links from earlier versions of the app.
@@ -43,10 +60,30 @@ export function parseRoute(hash) {
     if (tab === 'schedule') return { name: 'schedules' };
     // The Memory tab opens the section the address names; the brief when it names none (or one that does not exist).
     if (tab === 'memory') {
-      const sub = MEMORY_SECTIONS.some(([key]) => key === parts[3]) ? parts[3] : 'brief';
+      const sub = memorySection(parts[3]);
       return { name: 'project', id, tab, chat: null, sub };
     }
-    return { name: 'project', id, tab: ['runs', 'setup'].includes(tab) ? tab : 'chat', chat: null };
+    return { name: 'project', id, tab: isProjectTab(tab) ? tab : 'chat', chat: null };
   }
   return { name: 'home' };
+}
+
+/** Bare project links use the chat already on screen, then the project's current chat. */
+export function projectRoute(route, project, previous, rememberedTab = null) {
+  const currentChat = project.conversation_id != null ? String(project.conversation_id) : null;
+  const previousChat = previous?.id === route.id && previous.tab === 'chat' ? previous.chat : null;
+  if (route.tab === 'chat') {
+    const chat = route.chat ?? currentChat ?? 'new';
+    const panel = route.panel ?? (previousChat !== chat && isProjectTab(rememberedTab) ? rememberedTab : null);
+    return { ...route, chat, ...(panel && { panel }) };
+  }
+  const panel = route.tab === 'run-link' ? 'runs' : route.tab;
+  const chat = previousChat ?? currentChat ?? (project.sidebar_conversation_id != null ? String(project.sidebar_conversation_id) : null);
+  return chat ? { ...route, tab: 'chat', chat, panel } : { ...route, tab: panel };
+}
+
+export function projectTabHref({ id, chat }, tab, detail) {
+  const project = `#/project/${id}`;
+  const base = chat ? `${project}/chat/${chat}` : project;
+  return `${base}/${tab}${detail ? `/${detail}` : ''}`;
 }
