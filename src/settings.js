@@ -38,6 +38,7 @@ export const DEFAULTS = {
   copy_settings_hash: '',
   // Web version: the shared sign-in password, as a scrypt hash (src/auth.js).
   access_password_hash: '',
+  web_address: '',
 };
 
 const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted']);

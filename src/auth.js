@@ -9,7 +9,8 @@ import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/
 import { db, now, transaction } from './db.js';
 import { getSetting, setSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR } from './paths.js';
-import { PUBLIC_ORIGIN, PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
+import { PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
+import { acceptsOrigin, webOrigin } from './webAddress.js';
 import { oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
 
 export const SESSION_COOKIE = 'ar_session';
@@ -262,7 +263,7 @@ const rpcError = (message) => ({ jsonrpc: '2.0', error: { code: -32001, message 
 const TOKEN_HELP = 'Sign in from your client, or make a script token under Settings → Claude Code and send Authorization: Bearer <token>.';
 
 export function appOrigin(req) {
-  return SERVER_MODE ? PUBLIC_ORIGIN : new URL(`http://${req.hostname}:${req.socket.localPort}`).origin;
+  return SERVER_MODE ? webOrigin() : new URL(`http://${req.hostname}:${req.socket.localPort}`).origin;
 }
 
 export function browserSession(req) {
@@ -272,7 +273,9 @@ export function browserSession(req) {
 
 export function requireBrowser(req, res, next) {
   const origin = req.get('origin');
-  if (origin && origin !== appOrigin(req)) return res.status(403).json({ error: 'Forbidden' });
+  if (origin && !(SERVER_MODE ? acceptsOrigin(origin) : origin === appOrigin(req))) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
   req.session = browserSession(req);
   if (!req.session) return res.status(401).json(SERVER_MODE
     ? { error: 'Open the app in your browser and sign in.', sign_in: true }

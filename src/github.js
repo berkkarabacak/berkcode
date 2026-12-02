@@ -7,7 +7,8 @@ import { getSetting } from './settings.js';
 import { redact } from './redact.js';
 import { conversationTitle, saveConversationFields } from './conversations.js';
 import { AGENTS } from './projects.js';
-import { PUBLIC_URL, SERVER_MODE } from './serverMode.js';
+import { SERVER_MODE } from './serverMode.js';
+import { webAddress } from './webAddress.js';
 
 const apiBase = process.env.RUNNER_GITHUB_API || 'https://api.github.com';
 const gitBase = process.env.RUNNER_GITHUB_GIT || 'https://github.com';
@@ -253,7 +254,8 @@ async function openPR(project, cid, branch, run, token) {
     const agent = AGENTS[run?.agent ?? project.agent].label;
     const model = run?.model || 'default model';
     const footer = `Made by ${agent} (${model}) in Agent Runner project ${project.name}`;
-    const link = SERVER_MODE && PUBLIC_URL ? `\n\n[Agent Runner chat](${PUBLIC_URL}/#/project/${project.id}/chat/${cid})` : '';
+    const address = SERVER_MODE && webAddress();
+    const link = address ? `\n\n[Agent Runner chat](${address}/#/project/${project.id}/chat/${cid})` : '';
     const request = {
       title: redact(conversationTitle(cid), token),
       body: redact(`${String(run?.summary ?? '').slice(0, 10_000)}\n\n${footer}${link}`.trim(), token),

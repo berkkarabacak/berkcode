@@ -1099,6 +1099,84 @@ test('the desktop app completes OAuth with the pinned SDK client and no app pass
   }
 });
 
+test('the web address becomes the OAuth issuer and resource while both browser origins are accepted', async () => {
+  const host = 'runner.example.test:8443';
+  const address = `https://${host}`;
+  const foreign = 'https://foreign.example.test';
+  const cookie = await signIn('198.51.100.31');
+  const saveAddress = (web_address) => call(web, 'PUT', '/api/settings/web-address', { cookie, body: { web_address } });
+  const metadataPath = '/.well-known/oauth-protected-resource';
+  const issuerPath = '/.well-known/oauth-authorization-server';
+  async function checkDiscovery(base, requestHost = PUBLIC) {
+    const issuer = (await call(web, 'GET', issuerPath, { host: requestHost })).json;
+    assert.equal(issuer.issuer, base);
+    for (const [name, path] of [['authorization', 'authorize'], ['token', 'token'], ['registration', 'register'], ['revocation', 'revoke']]) {
+      assert.equal(issuer[`${name}_endpoint`], `${base}/oauth/${path}`);
+    }
+    for (const [path, requestPath, scope] of [['/api/mcp', '/api/mcp', 'read write'], ['/api/v1', '/api/v1/overview', 'read']]) {
+      const challenge = await call(web, 'GET', requestPath, { host: requestHost });
+      assert.equal(challenge.status, 401);
+      assert.equal(challenge.headers['www-authenticate'], `Bearer resource_metadata="${base}${metadataPath}${path}", scope="${scope}"`);
+      const metadata = await call(web, 'GET', metadataPath + path, { host: requestHost });
+      assert.equal(metadata.json.resource, base + path);
+      assert.deepEqual(metadata.json.authorization_servers, [base]);
+    }
+  }
+
+  await checkDiscovery(ORIGIN);
+  assert.equal((await call(web, 'GET', issuerPath, { host })).status, 403);
+  const id = (await register()).json.client_id;
+  const oldTokens = (await exchange(id, await authorizeCode(id, cookie))).json;
+  const oldCode = await authorizeCode(id, cookie);
+  const script = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Address test' } })).json;
+  assert.equal((await saveAddress(address)).status, 200);
+  try {
+    await checkDiscovery(address);
+    await checkDiscovery(address, host);
+    for (const h of [host, PUBLIC, '127.0.0.1', 'localhost']) assert.equal((await call(web, 'GET', issuerPath, { host: h })).status, 200);
+    assert.equal((await call(web, 'GET', issuerPath, { host: 'foreign.example.test' })).status, 403);
+    for (const Origin of [address, ORIGIN, 'http://localhost:4280', 'http://127.0.0.1']) {
+      assert.equal((await call(web, 'GET', '/api/ping', { host, headers: { Origin } })).status, 200);
+    }
+    for (const Origin of [foreign, `http://${host}`, `${address}0`]) {
+      assert.equal((await call(web, 'GET', '/api/ping', { host, headers: { Origin } })).status, 403);
+    }
+
+    const rejected = await call(web, 'GET', authorization(id), { cookie, host });
+    assert.equal(new URL(rejected.headers.location).searchParams.get('error'), 'invalid_target');
+    assert.equal((await exchange(id, oldCode)).json.error, 'invalid_grant');
+    assert.equal((await refresh(id, oldTokens)).json.error, 'invalid_grant');
+    assert.equal((await rpc(bearer(oldTokens))).status, 401);
+    assert.equal((await rpc(bearer({ access_token: script.token }))).status, 200);
+
+    for (const [path, origin, requestHost] of [['/api/mcp', address, host], ['/api/v1', ORIGIN, PUBLIC]]) {
+      const resource = address + path;
+      const page = await call(web, 'GET', authorization(id, { resource }), { cookie, host: requestHost });
+      assert.equal(page.status, 200);
+      const request = receipt(page);
+      assert.equal((await consent(cookie, request, 'allow', false, { Host: requestHost, Origin: foreign })).status, 403);
+      const approved = await consent(cookie, request, 'allow', false, { Host: requestHost, Origin: origin });
+      assert.equal(approved.status, 303);
+      const code = new URL(approved.headers.location).searchParams.get('code');
+      assert.equal((await exchange(id, code, { resource: ORIGIN + path })).json.error, 'invalid_target');
+      const tokens = await exchange(id, code, { resource });
+      assert.equal(tokens.status, 200, tokens.text);
+      assert.equal((await refresh(id, tokens.json, { resource: ORIGIN + path })).json.error, 'invalid_target');
+      assert.equal((await refresh(id, tokens.json, { resource })).status, 200);
+    }
+    const page = await call(web, 'GET', authorization(id, { resource: undefined }), { cookie, host });
+    assert.equal((await consent(cookie, receipt(page), 'cancel', false, { Origin: 'http://localhost:4280' })).status, 303);
+  } finally {
+    assert.equal((await saveAddress('')).status, 200);
+    await call(web, 'DELETE', `/api/access-tokens/${script.id}`, { cookie });
+  }
+  await checkDiscovery(ORIGIN);
+  assert.equal((await call(web, 'GET', issuerPath, { host })).status, 403);
+  assert.equal((await call(web, 'GET', '/api/ping', { headers: { Origin: address } })).status, 403);
+  assert.equal((await refresh(id, oldTokens)).json.error, 'invalid_grant');
+  assert.equal((await exchange(id, await authorizeCode(id, cookie))).status, 200);
+});
+
 test('wrong OAuth and script tokens share a limit, and changing the password revokes both', async () => {
   for (let i = 0; i < 30; i++) await rpc({ Authorization: 'Bearer ' + (i % 2 ? 'aro_at_' : 'arc_') + i, 'X-Forwarded-For': '198.51.100.30' });
   const held = await rpc({ Authorization: 'Bearer arc_one_more_guess', 'X-Forwarded-For': '198.51.100.30' });

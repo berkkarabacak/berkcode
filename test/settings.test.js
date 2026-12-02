@@ -65,6 +65,25 @@ test('existing controls and check targets are on the page that uses them', () =>
   assert.doesNotMatch(settingsPageHtml('help', web), /id="(?:open-logs|open-data|shutdown)"/);
 });
 
+test('Access and Claude Code offer the browser origin when it differs from the web address', (t) => {
+  const origin = 'https://app.example.test:8443';
+  globalThis.location = { origin };
+  t.after(() => { delete globalThis.location; });
+  for (const page of ['password', 'claude-code']) {
+    assert.match(settingsPageHtml(page, web), /data-web-address-suggestion>/);
+    assert.match(settingsPageHtml(page, web), /You opened the app at https:\/\/app\.example\.test:8443\. Use it as the web address\?/);
+    assert.doesNotMatch(settingsPageHtml(page, desktop), /data-use-web-address|id="web-address"/);
+  }
+  assert.match(settingsPageHtml('password', web), /id="web-address"[^>]+value="" placeholder="https:\/\/runner\.example"/);
+  assert.match(settingsPageHtml('claude-code', web), /agent-runner https:\/\/runner\.example\/api\/mcp/);
+  const updated = { ...web, settings: { web_address: origin } };
+  assert.match(settingsPageHtml('password', updated), /id="web-address"[^>]+value="https:\/\/app\.example\.test:8443"/);
+  const claudeCode = settingsPageHtml('claude-code', updated);
+  assert.match(claudeCode, /data-web-address-suggestion hidden/);
+  assert.match(claudeCode, /agent-runner https:\/\/app\.example\.test:8443\/api\/mcp/);
+  assert.match(claudeCode, /https:\/\/app\.example\.test:8443\/api\/v1/);
+});
+
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {
   const credentials = [
     ['claude', 'api_key_masked', 'Add key', ['Test', 'Replace']],

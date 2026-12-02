@@ -5,11 +5,13 @@ import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import yazl from 'yazl';
-import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, PUBLIC_ORIGIN, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { mountAuth, mountResourceAuth, mountAccessTokenSettings, ensurePassword, createSession, sessionOf, sessionCookie } from './auth.js';
+import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
+import { mountAuth, mountResourceAuth, mountAccessTokenSettings, ensurePassword, createSession, requireBrowser, sessionOf, sessionCookie } from './auth.js';
 import { mountOAuth } from './oauth.js';
+import { revokeAllOAuthGrants } from './oauthStore.js';
+import { acceptsHost, acceptsOrigin, normalizeWebAddress, webOrigin } from './webAddress.js';
 import { APP_ROOT, DATA_DIR, LOG_DIR, RUNTIME_INFO, PROJECTS_DIR, appVersion, samePath, isInside } from './paths.js';
-import { db, backupDatabaseIfDue } from './db.js';
+import { db, backupDatabaseIfDue, transaction } from './db.js';
 import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
@@ -86,17 +88,15 @@ const liftBodyTimeLimit = (req) => bodyTimeLimits.get(req)?.();
 
 // On a computer only its own browser, on pages served by this app, may use it (protects against other websites poking
 // at localhost). The web version also answers its public address, behind the server's HTTPS proxy.
-const publicHost = SERVER_MODE ? PUBLIC_HOST : null;
-const publicOrigin = SERVER_MODE ? PUBLIC_ORIGIN : null;
 if (SERVER_MODE) app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.use((req, res, next) => {
   const host = String(req.hostname ?? '').toLowerCase();
-  if (!['127.0.0.1', 'localhost'].includes(host) && host !== publicHost) return res.status(403).send('Forbidden');
+  if (!acceptsHost(host)) return res.status(403).send('Forbidden');
   next();
 });
 app.use('/api', (req, res, next) => {
   const origin = req.get('origin');
-  if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin) && origin !== publicOrigin) return res.status(403).json({ error: 'Forbidden' });
+  if (origin && !acceptsOrigin(origin)) return res.status(403).json({ error: 'Forbidden' });
   next();
 });
 mountOAuth(app);
@@ -332,6 +332,18 @@ app.get('/api/state', wrap(() => {
 
 app.get('/api/settings', wrap(() => uiSettings()));
 
+if (SERVER_MODE) app.put('/api/settings/web-address', requireBrowser, wrap((req) => {
+  const address = normalizeWebAddress(req.body?.web_address);
+  if (address === null) throw httpError(400, 'Enter an HTTPS address with just a host and optional port. HTTP is allowed for loopback and private IP addresses.');
+  transaction(() => {
+    const previousOrigin = webOrigin();
+    setSetting('web_address', address);
+    // Codes and grants are tied to the old resource. Clearing them also prevents reuse if the address changes back.
+    if (webOrigin() !== previousOrigin) revokeAllOAuthGrants();
+  }, 'IMMEDIATE');
+  return { web_address: address };
+}));
+
 app.get('/api/settings/github', wrap(githubTokenStatus));
 app.put('/api/settings/github', wrap(async (req) => {
   const token = String(req.body?.token ?? '').trim();
@@ -393,7 +405,7 @@ app.put('/api/settings', wrap(async (req) => {
       setSetting(key, wanted);
       continue;
     }
-    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash'].includes(key)) setSetting(key, value);
+    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.

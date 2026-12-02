@@ -74,12 +74,56 @@ function paidAgentPage(page, { settings, modelOptions }) {
 const githubPage = ({ settings }) => settingsSection('Repository access', githubTokenHtml(settings),
   'Create a <a href="https://github.com/settings/tokens" target="_blank" rel="noopener">fine-grained token</a> for the repositories you choose. Set <b>Contents</b> and <b>Pull requests</b> to <b>Read and write</b>. A classic token with the <b>repo</b> scope also works.');
 
-function claudeCodePage({ serverMode, publicUrl, port }) {
-  const base = serverMode ? publicUrl : `http://127.0.0.1:${port}`;
+function mcpCommand(base) {
   const url = `${base}/api/mcp`;
+  return commandBox(`claude mcp add --transport http agent-runner ${/^https?:\/\/\[/.test(base) ? `"${url}"` : url}`);
+}
+
+function webAddressSuggestion(base) {
+  const origin = globalThis.location?.origin;
+  if (!origin) return '';
+  return `<div class="setting-actions" data-web-address-suggestion${origin === base ? ' hidden' : ''}>
+    <span>You opened the app at ${esc(origin)}. Use it as the web address?</span>
+    <button type="button" data-use-web-address>Use this address</button>
+  </div>`;
+}
+
+function wireWebAddress(root, { publicUrl, saveSetting = api }, refreshApps) {
+  const form = $('#web-address-form', root);
+  const suggestion = $('[data-web-address-suggestion]', root);
+  const use = $('[data-use-web-address]', root);
+  let saving = false;
+  async function save(value) {
+    if (saving) return;
+    saving = true;
+    try {
+      if (!await confirmModal('Change the web address?', 'Apps connected with the old address must connect again.', 'Save address', false)) return;
+      const result = await attempt(() => saveSetting('PUT', '/api/settings/web-address', { web_address: value }), 'Web address saved.');
+      if (!result || !root.isConnected) return;
+      const base = result.web_address || publicUrl;
+      if (form) form.elements.web_address.value = result.web_address;
+      if (suggestion) suggestion.hidden = location.origin === base;
+      const command = $('[data-mcp-connection]', root);
+      if (command) command.innerHTML = mcpCommand(base);
+      for (const resource of $$('[data-resource-path]', root)) resource.textContent = base + resource.dataset.resourcePath;
+      refreshApps?.();
+    } finally {
+      saving = false;
+    }
+  }
+  if (form) form.onsubmit = (event) => {
+    event.preventDefault();
+    return save(form.elements.web_address.value.trim());
+  };
+  if (use) use.onclick = () => save(location.origin);
+}
+
+function claudeCodePage({ serverMode, publicUrl, port, settings }) {
+  const base = serverMode ? settings.web_address || publicUrl : `http://127.0.0.1:${port}`;
   const connect = pageRow('claude-code', 'connection', {
-    detail: `${commandBox(`claude mcp add --transport http agent-runner ${url}`)}
-      <p class="settings-note">In Claude Code, use <code>/mcp</code> to connect and approve access in your browser.</p>`,
+    detail: `<div data-mcp-connection>${mcpCommand(base)}</div>
+      <p class="settings-note">In Claude Code, use <code>/mcp</code> to connect and approve access in your browser.</p>
+      ${serverMode ? webAddressSuggestion(base) : ''}`,
   });
   const connected = settingsSection('Connected apps',
     '<div id="setting-connected-apps" tabindex="-1"><div id="connected-app-list" aria-live="polite"></div></div>');
@@ -90,15 +134,17 @@ function claudeCodePage({ serverMode, publicUrl, port }) {
         control: '<div class="setting-actions"><input type="text" id="token-name" maxlength="60" placeholder="Token name" required><button type="submit" class="primary" id="token-make">Make an access token</button></div>',
         detail: '<div id="token-result" role="status"></div>',
       })}
-    </form>`, `Use a bearer token in scripts that call <code>${esc(url)}</code> or <code>${esc(base)}/api/v1</code>.`);
+    </form>`, `Use a bearer token in scripts that call <code data-resource-path="/api/mcp">${esc(base)}/api/mcp</code> or <code data-resource-path="/api/v1">${esc(base)}/api/v1</code>.`);
   return `<div id="claude-code">${settingsSection('Connection', connect)}${connected}${tokens}</div>`;
 }
 
 function wireConnectedApps(root) {
   const box = $('#connected-app-list', root);
+  let latestRequest = 0;
   async function showApps() {
+    const request = ++latestRequest;
     const apps = await api('GET', '/api/connected-apps').catch(() => null);
-    if (!root.isConnected) return;
+    if (!root.isConnected || request !== latestRequest) return;
     if (!apps) {
       box.innerHTML = '<p class="settings-note field-msg bad">Connected apps could not be loaded.</p>';
       return;
@@ -115,6 +161,7 @@ function wireConnectedApps(root) {
     };
   }
   showApps();
+  return showApps;
 }
 
 function wireAccessTokens(root) {
@@ -158,8 +205,8 @@ function wireAccessTokens(root) {
   };
 }
 
-function passwordPage() {
-  return settingsSection('Access', pageRow('password', 'password', {
+function passwordPage({ settings, publicUrl, serverMode }) {
+  const password = pageRow('password', 'password', {
     control: '<button type="button" id="password-change" aria-expanded="false" aria-controls="password-form">Change</button>',
     detail: `<form id="password-form" hidden>
       <label for="password-current">Current password</label>
@@ -170,7 +217,16 @@ function passwordPage() {
       <input id="password-again" type="password" name="again" autocomplete="new-password" required>
       <div class="setting-actions"><button class="primary" type="submit">Change password</button>${button('password-cancel', 'Cancel')}</div>
     </form><div class="field-msg" id="password-msg" role="status"></div>`,
-  }));
+  });
+  const address = serverMode ? pageRow('password', 'web-address', {
+    labelFor: 'web-address',
+    control: `<form id="web-address-form" class="setting-actions">
+      <input id="web-address" name="web_address" type="url" autocomplete="url" spellcheck="false" aria-describedby="setting-web-address-description" value="${esc(settings.web_address || '')}" placeholder="${esc(publicUrl)}">
+      <button type="submit" class="primary">Save address</button>
+    </form>`,
+    detail: webAddressSuggestion(settings.web_address || publicUrl),
+  }) : '';
+  return settingsSection('Web app', password + address);
 }
 
 function wirePassword(root) {
@@ -391,10 +447,14 @@ export function wireSettingsPage(root, page, context) {
   }
   if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
   if (page === 'claude-code') {
-    wireConnectedApps(root);
+    const refreshApps = wireConnectedApps(root);
     wireAccessTokens(root);
+    if (serverMode) wireWebAddress(root, context, refreshApps);
   }
-  if (page === 'password') wirePassword(root);
+  if (page === 'password') {
+    wirePassword(root);
+    if (serverMode) wireWebAddress(root, context);
+  }
   if (page === 'share' && !serverMode) wireShare(root);
   if (page === 'backup') wireBackup(root, context);
   if (page === 'move') wireMove(root);

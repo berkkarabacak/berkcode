@@ -169,6 +169,38 @@ async function signIn(ip = '203.0.113.4', userAgent = '') {
   }));
 }
 
+test('only a signed-in web browser can save a valid web address', async () => {
+  const endpoint = '/api/settings/web-address';
+  const address = 'https://app.example.test:8443';
+  const body = { web_address: address };
+  const cookie = await signIn();
+  const save = (web_address) => call(web, 'PUT', endpoint, { cookie, body: { web_address } });
+  assert.equal((await call(web, 'PUT', endpoint, { body })).status, 401);
+  assert.equal((await call(web, 'PUT', endpoint, { cookie, body, headers: { Authorization: 'Bearer fixture' } })).status, 401);
+  assert.equal((await call(web, 'PUT', endpoint, { cookie, body, headers: { Origin: 'https://evil.example' } })).status, 403);
+  const local = { host: 'localhost', headers: { Origin: `http://localhost:${desktop.port}` }, body };
+  assert.equal((await call(desktop, 'PUT', endpoint, local)).status, 404);
+  for (const [server, options] of [[desktop, local], [web, { cookie, body }]]) {
+    assert.equal((await call(server, 'PUT', '/api/settings', options)).json.web_address, '', 'the general settings API cannot save it');
+  }
+
+  for (const value of [undefined, null, 123, ['https://app.example.test'], 'app.example.test', 'https://', 'https://.',
+    'https://app.example.test/path', 'https://app.example.test/?', 'https://app.example.test#', 'https://app.example.test:65536',
+    'https://user@app.example.test', 'https://app.example.test\\path', 'https://app.example.test;command',
+    'http://public.example.test', 'http://2.28.215.62:8443', 'http://172.32.0.1', 'http://[2001:db8::1]', 'http://127.1']) {
+    assert.equal((await save(value)).status, 400, JSON.stringify(value));
+  }
+  for (const [input, expected] of [['  HTTPS://APP.EXAMPLE.TEST:8443/  ', address],
+    ['http://localhost:8080', 'http://localhost:8080'], ['http://127.0.0.1', 'http://127.0.0.1'], ['http://[::1]:8080', 'http://[::1]:8080'],
+    ['http://10.2.3.4', 'http://10.2.3.4'], ['http://172.16.0.5', 'http://172.16.0.5'], ['http://192.168.0.10', 'http://192.168.0.10'],
+    ['http://[fd00::1]', 'http://[fd00::1]'], ['', '']]) {
+    const saved = await save(input);
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.json.web_address, expected);
+    assert.equal((await call(web, 'GET', '/api/state', { cookie })).json.settings.web_address, expected);
+  }
+});
+
 test('Settings can refresh just one subscription agent and get its server sign-in command', async () => {
   const cookie = await signIn();
   for (const [agent, command] of [['codex', /codex .*login --device-auth/], ['kimi', /kimi login/], ['gemini', /gemini/]]) {
