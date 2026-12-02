@@ -59,8 +59,9 @@ APP_URL="$(app_url)"
 save_config
 
 BASE_IMAGE="$(awk '$1 == "FROM" { print $2; exit }' "$APP_DIR/Dockerfile")"
-if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
-  docker_pull_with_retries "$BASE_IMAGE"
+if ! docker_pull_with_retries "$BASE_IMAGE"; then
+  docker image inspect "$BASE_IMAGE" >/dev/null 2>&1 || fail "Could not pull base image $BASE_IMAGE and no local copy is available."
+  echo "WARNING: Every pull of $BASE_IMAGE failed; using the local copy." >&2
 fi
 
 echo "== Building $IMAGE from $APP_DIR (the first build takes a few minutes)"
