@@ -20,8 +20,7 @@ const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
 const { createProject, getProject } = await import('../src/projects.js');
 const { ensureStandardEntries } = await import('../src/memory.js');
 const {
-  startRun, stopRun, stopAllRuns, activeRunId, queueMessage, queuedMessages, sendMessage, releaseQueued, removeQueued, clearQueue,
-  holdQueueAfterRestart, freshSessionReason,
+  startRun, stopRun, activeRunId, queueMessage, queuedMessages, sendMessage, releaseQueued, removeQueued, clearQueue, freshSessionReason,
 } = await import('../src/runner.js');
 const { listConversations } = await import('../src/conversations.js');
 const { db } = await import('../src/db.js');
@@ -263,27 +262,12 @@ test('a session that fails holds the messages waiting behind it', async () => {
   assert.equal(queuedMessages(project.id).length, 0);
 });
 
-test('closing the app holds the waiting messages instead of dropping them', async () => {
-  const { runId } = startRun(project.id, 'chat', { message: '[fake:slow] A long job' });
-  await sleep(600);
-  queueMessage(project.id, 'After the long job');
-  await stopAllRuns();
-  const r = run(runId);
-  assert.equal(r.status, 'stopped');
-  assert.match(r.error, /app was closed/);
-  const queue = queuedMessages(project.id);
-  assert.equal(queue.length, 1);
-  assert.match(queue[0].held_reason, /app was closed/);
-  clearQueue(project.id);
-});
-
-test('the queue is kept in the database; after a restart nothing is sent by itself', () => {
+test('waiting messages are stored and can be removed by the owner', () => {
   const kept = queueMessage(project.id, 'Kept over a restart');
   const removed = queueMessage(project.id, 'Removed by the owner');
   const stored = db.prepare('SELECT text, held_reason FROM chat_queue WHERE project_id = ? ORDER BY id').all(project.id);
   assert.deepEqual(stored.map((r) => r.text), ['Kept over a restart', 'Removed by the owner']);
-  holdQueueAfterRestart();
-  for (const m of queuedMessages(project.id)) assert.match(m.held_reason, /app was closed/);
+  for (const m of queuedMessages(project.id)) assert.equal(m.held_reason, null);
   assert.equal(removeQueued(project.id, removed.id), true);
   assert.equal(removeQueued(project.id, removed.id), false, 'it was already removed');
   assert.deepEqual(queuedMessages(project.id).map((m) => m.id), [kept.id]);

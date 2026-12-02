@@ -106,6 +106,7 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
         maxTurns: limits.maxTurns ?? undefined,
         maxBudgetUsd: limits.budgetUsd ?? undefined,
         resume: resume || undefined,
+        pathToClaudeCodeExecutable: process.env.RUNNER_CLAUDE_CLI || undefined,
         abortController: ctx.abort,
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
@@ -134,7 +135,10 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
       for await (const msg of q) {
         // Any message from the agent is a sign of work (the check for a stuck agent, src/stuck.js).
         ctx.touch?.();
-        if (msg.session_id) r.sessionId = msg.session_id;
+        if (msg.session_id && msg.session_id !== r.sessionId) {
+          r.sessionId = msg.session_id;
+          ctx.rememberSession?.(r.sessionId);
+        }
         if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
           r.assistantCount++;
           if (msg.error) {

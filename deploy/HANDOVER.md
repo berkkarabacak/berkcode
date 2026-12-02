@@ -143,9 +143,11 @@ Berk asks:
 cd /opt/agent-runner && git pull && deploy/run.sh
 ```
 
-- It builds the new version, stops the old container gracefully and starts the new one with the same settings. Agent
-  work that is running is stopped and recorded, waiting chat messages are kept, and the data stays.
-- If you can, release while no agent is working and no backup is being restored (`docker exec agent-runner node src/cli.js busy` shows `0`).
+- It builds the new version, stops the old container gracefully and starts the new one with the same settings. The
+  app gives active agents up to 20 seconds to stop. After startup, interrupted work continues in the same chat with
+  fresh step and time limits. A request can resume automatically twice, and queued messages follow in order.
+- An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
+  interrupted, upload that backup again.
 
 **Automatic updates from GitHub** (when Berk wants them): every change of the `main` branch that passed GitHub's
 checks (the "CI" workflow) is brought to this server by itself.
@@ -155,9 +157,11 @@ checks (the "CI" workflow) is brought to this server by itself.
   server's line from `ssh-keyscan -t ed25519 <address>`) and `APP_URL` (the app's address).
 - It adds the user `agent-runner-deploy`, without a password. Its key can only start
   `/usr/local/sbin/agent-runner-deploy <commit>`, as root through one sudo rule: no shell, no other command.
-- An update only takes a commit of GitHub's `main` that is newer than the one running. It waits until no agent is
-  working (at most an hour), then runs `deploy/run.sh` and `deploy/smoke-test.sh`; when those fail, the version before
-  is put back.
+- An update only takes a commit of GitHub's `main` that is newer than the one running. It runs `deploy/run.sh` and
+  `deploy/smoke-test.sh` immediately. If either fails, it puts the previous version back.
+- For an existing installation, refresh the installed helper once after the new code is available. As root, run
+  `install -m 755 -o root -g root /opt/agent-runner/deploy/auto-deploy.sh /usr/local/sbin/agent-runner-deploy`.
+  The first update from a version that predates automatic resumption still uses that version's shutdown behavior.
 - What it did: `agent-runner-deploy status`, and the log `/var/log/agent-runner-deploy.log`. GitHub shows every update
   under Actions → CI → "Deploy to the server".
 - Switching it off: `/opt/agent-runner/deploy/auto-deploy.sh uninstall` (or Berk disables the workflow on GitHub).

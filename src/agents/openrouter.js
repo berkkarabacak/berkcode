@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { db } from '../db.js';
+import { db, transaction } from '../db.js';
 import { getSetting } from '../settings.js';
 import { redact } from '../redact.js';
 import { budgetPaused } from '../projects.js';
@@ -193,7 +193,12 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
     const contextLimit = Math.floor((model?.context_length ?? DEFAULT_CONTEXT) * 0.75);
     const fixedTokens = estimateTokens(system) + estimateTokens(tools.definitions);
     const persist = () => {
-      saveSession.run(projectId, sessionId, out.model, JSON.stringify(history));
+      const save = () => saveSession.run(projectId, sessionId, out.model, JSON.stringify(history));
+      if (out.sessionId === sessionId) save();
+      else transaction(() => {
+        save();
+        ctx.rememberSession?.(sessionId);
+      });
       out.sessionId = sessionId;
       out.resumed = sessionId === resumeId;
     };
@@ -208,12 +213,14 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
       let steps = 0;
       let contextReset = false;
       history.push({ role: 'user', content: safe(next.text) });
+      persist();
       const restartForContext = () => {
         if (contextReset || history.length <= 1) return false;
         contextReset = true;
         sessionId = randomUUID();
         const handoff = steps ? '\n\nSome work on this request may already be done. Check the project files and memory before repeating any steps.' : '';
         history = [{ role: 'user', content: safe(freshPromptForTurn() + handoff) }];
+        persist();
         log('warning', 'The OpenRouter chat grew too long for this model. Starting a fresh session with the project memory.');
         return true;
       };

@@ -90,8 +90,10 @@ export async function subscriptionStatus(agent, { refresh = false } = {}) {
   return firstSignedIn ?? checkAccount(main);
 }
 
-export async function selectAccount(agent, { attempted, stopped }) {
+export async function selectAccount(agent, { attempted, stopped, preferredId }) {
   const accounts = accountsFor(agent);
+  const preferred = accounts.findIndex((account) => account.id === preferredId);
+  if (preferred > 0) accounts.unshift(...accounts.splice(preferred, 1));
   for (const account of accounts) {
     if (stopped()) break;
     if (attempted.has(account.id) || isResting(account)) continue;

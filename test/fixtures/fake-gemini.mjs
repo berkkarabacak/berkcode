@@ -69,6 +69,10 @@ async function chat() {
     emit({ type: 'result', status: 'error', error: { type: 'Error', message } });
     process.exitCode = 1;
   };
+  if (prompt.includes('The app restarted while you were working. Continue the task from where you stopped; check the files first.')) {
+    answer('Continued after restart.');
+    return complete();
+  }
   if (prompt.includes('[fake:hang]')) {
     answer('Working…');
     await sleep(60_000);

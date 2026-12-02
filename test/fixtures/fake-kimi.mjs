@@ -85,13 +85,16 @@ async function writeProgress(session, sessionId, cwd, title) {
 async function prompt(params) {
   const state = loadState();
   const session = state.sessions[params.sessionId];
-  const text = params.prompt.map((p) => p.text ?? '').join('\n');
+  let text = params.prompt.map((p) => p.text ?? '').join('\n');
   const sid = params.sessionId;
   cancelled.delete(sid);
   fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({
     sessionId: sid, text, home: process.env.HOME, kimiHome: home ?? null,
     noUpdate: process.env.KIMI_CODE_NO_AUTO_UPDATE, noCron: process.env.KIMI_DISABLE_CRON, steps: process.env.KIMI_LOOP_MAX_STEPS_PER_TURN,
   })}\n`);
+  if (text.startsWith('The app restarted while you were working.')) {
+    text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
+  }
   if (!extra && text.includes('[fake:main-quota]')) {
     throw Object.assign(new Error('Authentication required'), { code: -32000, data: { code: 'exceeded_current_quota_error' } });
   }

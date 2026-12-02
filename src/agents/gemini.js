@@ -70,10 +70,11 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
     };
     const lines = readline.createInterface({ input: processHandle.stdout });
     lines.on('line', (line) => {
-      if (ctx.stopReason || turn.forcedLimit || turn.switched) return;
+      if (turn.forcedLimit || turn.switched) return;
       let ev;
       try { ev = JSON.parse(line); } catch { return; }
       if (!ev?.type) return;
+      if (ctx.stopReason && (ctx.stopReason !== 'shutdown' || ev.type !== 'init')) return;
       ctx.touch?.();
       switch (ev.type) {
         case 'init':
@@ -83,6 +84,7 @@ export async function runGeminiConversation({ ctx, projectId, folder, limits, pr
             interrupt();
             break;
           }
+          if (turn.sessionId) ctx.rememberSession?.(turn.sessionId);
           out.model = ev.model || model;
           log('system', `Gemini ${sessionId ? 'continues its previous session' : 'started a new session'} · model ${safe(out.model)} · session ${safe(turn.sessionId)}`);
           break;

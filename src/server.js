@@ -36,7 +36,7 @@ import {
 } from './memory.js';
 import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
-  sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, holdQueueAfterRestart, MAX_MESSAGE_LENGTH,
+  sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
 } from './runner.js';
 import {
   listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
@@ -1339,6 +1339,7 @@ async function listen(firstPort) {
   // On a server the port is fixed: the proxy in front expects the app exactly there.
   const tries = SERVER_MODE ? 1 : 20;
   for (let port = firstPort; port < firstPort + tries; port++) {
+    if (shuttingDown) return null;
     const server = http.createServer(app);
     // Node's own time limit for a whole request (5 minutes) is off: restoring a large backup is one upload that can take
     // much longer. The headers still have to arrive within a minute (headersTimeout), every other request body within
@@ -1349,6 +1350,11 @@ async function listen(firstPort) {
         server.once('error', reject);
         server.listen(port, LISTEN_HOST, resolve);
       });
+      if (shuttingDown) {
+        server.close();
+        return null;
+      }
+      listener = server;
       return { server, port };
     } catch (err) {
       server.close();
@@ -1362,12 +1368,16 @@ async function listen(firstPort) {
 }
 
 let shuttingDown = false;
+let listener;
 async function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  listener?.close();
+  listener?.closeAllConnections();
   trayShuttingDown();
   console.log('Shutting down: stopping active runs…');
-  await Promise.all([stopAllRuns(25_000), stopLogins()]);
+  const grace = Number(process.env.RUNNER_SHUTDOWN_GRACE_MS);
+  await Promise.all([stopAllRuns(Number.isFinite(grace) && grace > 0 ? grace : undefined), stopLogins()]);
   try {
     const info = JSON.parse(fs.readFileSync(RUNTIME_INFO, 'utf8'));
     if (info.pid === process.pid) fs.rmSync(RUNTIME_INFO, { force: true });
@@ -1421,10 +1431,11 @@ if (running) {
   process.exit(EXIT_ALREADY_RUNNING);
 }
 const result = await listen(firstPort);
-if (result.alreadyRunning) {
+if (result?.alreadyRunning) {
   console.log(`The app is already running at http://127.0.0.1:${result.port}`);
   process.exit(EXIT_ALREADY_RUNNING);
 }
+if (!result) process.exit(0);
 // This is the only copy of the app on this data folder now, and no restore has started yet.
 cleanUpAfterRestore();
 
@@ -1463,7 +1474,6 @@ try {
 }
 
 recoverInterruptedRuns();
-holdQueueAfterRestart();
 startScheduler();
 const dailyBackup = () => {
   try {

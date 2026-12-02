@@ -84,13 +84,13 @@ else
 fi
 
 if docker container inspect "$NAME" >/dev/null 2>&1; then
-  echo "== Stopping the old container (active agent runs are stopped and recorded)"
+  echo "== Stopping the old container (interrupted agent runs resume at startup)"
   docker stop -t 40 "$NAME" >/dev/null || true
   docker rm "$NAME" >/dev/null
 fi
 
 echo "== Starting $NAME for $APP_URL, on 127.0.0.1:$PORT"
-run=(-d --name "$NAME" --restart unless-stopped
+run=(-d --name "$NAME" --restart unless-stopped --stop-timeout 40
   -e RUNNER_PUBLIC_URL="$APP_URL" -e TZ="$TZ_NAME"
   -p "127.0.0.1:$PORT:4280"
   -v "$DATA:/data$VOLUME_LABEL"

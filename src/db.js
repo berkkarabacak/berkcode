@@ -155,6 +155,20 @@ CREATE TABLE IF NOT EXISTS chat_queue (
 );
 CREATE INDEX IF NOT EXISTS chat_queue_project ON chat_queue(project_id, id);
 
+-- A queue item is removed in the same transaction that records its delivery in the conversation.
+CREATE TABLE IF NOT EXISTS chat_queue_deliveries (
+  queue_id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_tickets (
+  id TEXT PRIMARY KEY,
+  project_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  run_id INTEGER,
+  queue_id INTEGER
+);
 -- Signed-in browsers of the web version (src/auth.js). Only a hash of each session token is stored.
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -327,6 +341,11 @@ if (addColumnIfMissing('projects', 'folder_by_app', 'INTEGER NOT NULL DEFAULT 0'
 // message for runs started from the chat.
 const addedConversations = addColumnIfMissing('runs', 'conversation_id', 'INTEGER');
 addColumnIfMissing('runs', 'user_message', 'TEXT');
+addColumnIfMissing('runs', 'session_account_id', 'INTEGER');
+addColumnIfMissing('runs', 'restart_from', 'INTEGER');
+addColumnIfMissing('runs', 'restart_seq', 'INTEGER');
+addColumnIfMissing('runs', 'restart_count', 'INTEGER NOT NULL DEFAULT 0');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS runs_restart_from ON runs(restart_from) WHERE restart_from IS NOT NULL');
 addColumnIfMissing('projects', 'conversation_id', 'INTEGER');
 if (addedConversations) backfillConversations();
 

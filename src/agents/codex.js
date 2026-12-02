@@ -253,6 +253,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
               break;
             }
             if (!announced && turn.threadId) {
+              ctx.rememberSession?.(turn.threadId);
               announced = true;
               const name = offered.find((m) => m.id === out.model)?.name ?? out.model ?? 'default';
               log('system', `ChatGPT ${threadId ? 'continues its previous session' : 'started a new session'} · model ${name} · reasoning ${effort ?? 'default'} · session ${turn.threadId}`);
