@@ -361,6 +361,9 @@ test("a web version's older database: its project folders were made by the app, 
   const older = await startServer('older', { RUNNER_SERVER: '1' });
   const password = fs.readFileSync(path.join(older.dir, 'data', 'initial-password.txt'), 'utf8').trim();
   const cookie = cookieOf(await call(older, 'POST', '/api/login', { body: { password }, headers: { 'X-Forwarded-For': '203.0.113.9' } }));
+  const migrated = await call(older, 'GET', '/api/projects', { cookie });
+  assert.equal(migrated.status, 200);
+  assert.ok(migrated.json.every((project) => project.provider_sort === 'automatic'), 'older databases gain the Automatic provider preference');
   const token = (await call(older, 'POST', '/api/access-tokens', { cookie, body: { name: 'Claude Code' } })).json.token;
   const tool = async (name, args) => {
     const r = await call(older, 'POST', '/api/mcp', {

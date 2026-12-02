@@ -19,7 +19,7 @@ import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
-  budgetPaused, setSidebarFolder, AGENTS, EFFORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
+  budgetPaused, setSidebarFolder, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
 } from './projects.js';
 import { listFolders, folderNamed, cleanFolderName, deleteFolder } from './sidebarFolders.js';
 import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
@@ -207,9 +207,9 @@ export function backupInfo({ withFiles = false } = {}) {
  * sidebar folder it is in (folderNames: their names by number), or null.
  */
 function projectRecord(p, folderNames) {
-  const { id, name, agent, task_prompt, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder } = p;
+  const { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder } = p;
   const sidebar_folder = folderNames.get(p.sidebar_folder_id) ?? null;
-  return { id, name, agent, task_prompt, model, effort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder };
+  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -528,6 +528,7 @@ function cleanRecord(raw) {
       task_prompt: typeof raw.task_prompt === 'string' && raw.task_prompt.trim() ? raw.task_prompt : DEFAULT_TASK_PROMPT,
       model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null,
       effort: efforts ? (efforts.options.includes(raw.effort) ? raw.effort : efforts.default) : null,
+      provider_sort: agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(raw.provider_sort) ? raw.provider_sort : 'automatic',
       schedule: cleanSchedule(raw.schedule, timezone),
       timezone,
       restore_mode: raw.restore_mode === 'git' ? 'git' : 'zip',

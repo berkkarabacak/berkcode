@@ -17,7 +17,7 @@ import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js'
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
+import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
@@ -592,6 +592,12 @@ function checkAgentOptions(agent, body) {
     }
   } else if (body.effort) {
     delete body.effort;
+  }
+  if ('provider_sort' in body) {
+    const value = body.provider_sort || 'automatic';
+    if (agent !== 'openrouter' && value !== 'automatic') throw httpError(400, 'Provider preference is only available for OpenRouter projects.');
+    if (!OPENROUTER_PROVIDER_SORTS.includes(value)) throw httpError(400, 'Choose Automatic, Fastest, Cheapest or Lowest latency for the OpenRouter provider preference.');
+    body.provider_sort = value;
   }
   // Subscription agents have no dollar budget per run.
   if (isSubscription(agent) && body.budget_usd) delete body.budget_usd;
