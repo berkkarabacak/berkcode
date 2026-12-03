@@ -21,7 +21,7 @@ function ids(html) {
 test('every settings menu item renders a titled page in the shared order', () => {
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
-    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'gemini', 'claude', 'openrouter', 'github', 'claude-code',
+    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'gemini', 'antigravity', 'claude', 'openrouter', 'github', 'claude-code',
     'password', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
@@ -44,6 +44,7 @@ test('existing controls and check targets are on the page that uses them', () =>
     chatgpt: ['codex-check', 'codex-info', 'codex-actions', 'codex-accounts'],
     kimi: ['kimi-check', 'kimi-info', 'kimi-actions', 'kimi-accounts'],
     gemini: ['gemini-settings'],
+    antigravity: ['antigravity-check', 'antigravity-info', 'antigravity-actions', 'antigravity-accounts'],
     claude: ['test-key', 'key-msg'],
     openrouter: ['openrouter-settings', 'openrouter-key', 'openrouter-run-budget', 'openrouter-monthly-cap'],
     github: ['github-settings', 'github-token', 'github-remove', 'github-check', 'github-msg'],
@@ -61,6 +62,8 @@ test('existing controls and check targets are on the page that uses them', () =>
     for (const id of expected) assert.ok(rendered.includes(id), `${page} renders #${id}`);
   }
   for (const target of ['check', 'info', 'sign-in', 'accounts']) assert.match(settingsPageHtml('gemini', desktop), new RegExp(`data-gemini-${target}`));
+  assert.match(settingsPageHtml('gemini', desktop), /Personal Google accounts .*Use Antigravity instead./);
+  assert.match(settingsPageHtml('antigravity', web), /Use it for your own work only/);
   assert.doesNotMatch(settingsPageHtml('general', web), /name="(?:start_with_windows|tray_icon|port)"/);
   assert.doesNotMatch(settingsPageHtml('general', { ...desktop, trayAvailable: false }), /name="tray_icon"/);
   assert.doesNotMatch(settingsPageHtml('backup', web), /id="restore-folder"/);
@@ -184,7 +187,7 @@ test('account and ZIP controls keep their IDs when the server returns data', asy
   assert.ok(ids(zip['#share-result'].innerHTML).includes('share-show'));
   assert.deepEqual(requests, [
     ['GET', '/api/agents/codex/accounts'], ['GET', '/api/agents/kimi/accounts'],
-    ['GET', '/api/agents/gemini/accounts'], ['POST', '/api/share-copy'],
+    ['GET', '/api/agents/gemini/accounts'], ['GET', '/api/agents/antigravity/accounts'], ['POST', '/api/share-copy'],
   ]);
 });
 

@@ -6,15 +6,16 @@ import { spawn } from 'node:child_process';
  * commands the agent started; otherwise only the child itself.
  */
 export function killTree(child, { group = false } = {}) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
-  } else if (group) {
+  if (!child?.pid) return;
+  if (group && process.platform !== 'win32') {
     try {
       process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      child.kill('SIGKILL');
-    }
+      return;
+    } catch { /* The process group may have already ended. */ }
+  }
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill());
   } else {
     child.kill('SIGKILL');
   }

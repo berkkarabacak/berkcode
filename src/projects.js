@@ -31,11 +31,11 @@ export function resolveFolder(stored) {
 
 /** The agents a project can use. The agent is chosen when a project is created and cannot be changed. */
 export const AGENTS = {
-  claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
-  kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
-  // OpenAI's Codex CLI, signed in with a ChatGPT account: shown to people as "ChatGPT".
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
-  gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (your Google account)', billing: 'subscription' },
+  kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
+  gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (Gemini Code Assist)', billing: 'subscription' },
+  antigravity: { id: 'antigravity', label: 'Antigravity', long: 'Antigravity CLI (your Google AI plan)', billing: 'subscription' },
+  claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
   openrouter: { id: 'openrouter', label: 'OpenRouter', long: 'OpenRouter (your OpenRouter credits)', billing: 'api' },
 };
 export const KIMI_EFFORTS = EFFORTS.kimi.options;
@@ -43,7 +43,7 @@ export const KIMI_EFFORTS = EFFORTS.kimi.options;
 export const CODEX_EFFORTS = EFFORTS.codex.options;
 export const OPENROUTER_PROVIDER_SORTS = ['automatic', 'throughput', 'price', 'latency'];
 export { EFFORTS };
-const ALL_EFFORTS = new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS]);
+const ALL_EFFORTS = new Set(Object.values(EFFORTS).flatMap(({ options }) => options));
 /** Agents covered by a subscription: no dollar budget, and their model is resolved when a session starts. */
 export const isSubscription = (agent) => AGENTS[agent]?.billing === 'subscription';
 

@@ -37,6 +37,13 @@ gemini_version="$(sed -n 's/^ARG GEMINI_VERSION=//p' Dockerfile)"
 gemini_seen="$(docker exec -e RUNNER_DATA_DIR=/tmp/gemini-check -e GEMINI_CLI_HOME=/tmp/gemini-check/gemini -w /app agent-runner \
   node --input-type=module -e "const {geminiStatus} = await import('./src/agents/geminiInfo.js'); const s = await geminiStatus(); console.log([s.installed, s.version, s.loggedIn].join(' '))" 2>/dev/null)"
 check "the app finds Gemini CLI $gemini_version and checks its sign-in" "true $gemini_version false" "$gemini_seen"
+agy_version="$(sed -n 's/^ARG AGY_VERSION=//p' Dockerfile)"
+check "Antigravity CLI is installed at the pinned version" "$agy_version" "$(docker exec agent-runner agy --version)"
+check "Antigravity's login is kept in the volume" /data/app/antigravity "$(docker exec agent-runner printenv RUNNER_ANTIGRAVITY_HOME)"
+check "Antigravity's login folder exists at startup" yes "$(yes_if docker exec agent-runner test -d /data/app/antigravity)"
+agy_seen="$(docker exec -e RUNNER_DATA_DIR=/tmp/agy-check -e RUNNER_ANTIGRAVITY_HOME=/tmp/agy-check/antigravity -w /app agent-runner \
+  node --input-type=module -e "const {antigravityStatus} = await import('./src/agents/antigravityInfo.js'); const s = await antigravityStatus(); console.log([s.installed, s.version, s.loggedIn].join(' '))" 2>/dev/null)"
+check "the app finds Antigravity CLI $agy_version and checks its sign-in" "true $agy_version false" "$agy_seen"
 arch="$(docker exec agent-runner node -p process.arch)"
 check "Claude's engine for Linux ($arch) is installed" yes "$(yes_if docker exec -w /app agent-runner node -e "require.resolve('@anthropic-ai/claude-agent-sdk-linux-$arch/package.json')")"
 check "the log is rotated (json-file, 3 x 10 MB)" json-file "$(docker inspect -f '{{.HostConfig.LogConfig.Type}}' agent-runner)"

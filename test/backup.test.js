@@ -337,9 +337,9 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(manifest.includes_files, false);
   assert.ok(manifest.app_version && manifest.created_at);
   const secretNames = manifest.left_out.secrets.map((s) => s.name);
-  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'gemini_login']) assert.ok(secretNames.includes(name), name);
+  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'gemini_login', 'antigravity_login']) assert.ok(secretNames.includes(name), name);
   assert.ok(manifest.left_out.not_included.some((t) => /Run history and conversations/.test(t)));
-  assert.ok(manifest.left_out.not_included.some((t) => /logins of Kimi, ChatGPT .* and Gemini/.test(t)));
+  assert.ok(manifest.left_out.not_included.some((t) => /logins of ChatGPT .*, Kimi, Gemini and Antigravity/.test(t)));
 
   const settings = JSON.parse(entries.get('settings.json'));
   assert.equal(settings.default_turn_limit, 0);
@@ -1025,4 +1025,29 @@ test('a Gemini project restores with its model, files and memory; its Google log
   const memory = await ok(target, 'GET', `/api/projects/${restored.id}/memory`);
   assert.match(memory.find((entry) => entry.path === '/memories/brief.md').content, /check Gemini backups/);
   assert.equal(fs.existsSync(path.join(target.dir, 'data', 'gemini', '.gemini', 'oauth_creds.json')), false);
+});
+
+test('an Antigravity backup keeps the project model, thinking, files and memory and skips OAuth files', async () => {
+  const project = await ok(source, 'POST', '/api/projects', { json: {
+    name: 'Antigravity backup', agent: 'antigravity', model: 'fixture-flash', effort: 'high',
+    brief: 'A project to check Antigravity backups.', folder: path.join(source.dir, 'projects', 'Antigravity backup'),
+  } });
+  write(project.folder, 'agy.txt', 'Project file');
+  const profile = path.join(project.folder, 'custom-agy-home', 'antigravity-cli');
+  for (const name of ['antigravity-oauth-token', 'antigravity-oauth-token.runner-backup']) {
+    write(profile, name, '{"token":{"fixture":true}}');
+  }
+  const download = await call(source, 'GET', '/api/backup?files=1');
+  const entries = await unzip(download.buffer);
+  assert.ok([...entries.keys()].every((name) => !name.includes('antigravity-oauth-token')));
+  assert.equal(entries.get(`files/${project.id}/agy.txt`).toString(), 'Project file');
+  const report = await ok(target, 'POST', '/api/backup/import', { raw: download.buffer });
+  const restored = report.imported.find((p) => p.name === project.name);
+  assert.equal(restored.agent, 'antigravity');
+  assert.ok(report.set_again.some((t) => /Settings → Antigravity/.test(t)));
+  const saved = await ok(target, 'GET', `/api/projects/${restored.id}`);
+  assert.equal(saved.model, 'fixture-flash');
+  assert.equal(saved.effort, 'high');
+  const memory = await ok(target, 'GET', `/api/projects/${restored.id}/memory`);
+  assert.match(memory.find((entry) => entry.path === '/memories/brief.md').content, /check Antigravity backups/);
 });

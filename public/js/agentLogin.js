@@ -14,13 +14,14 @@ export function createLoginPanels(root, agent, onDone) {
 
   function render(entry) {
     const { state, link, code, identity, error, output } = entry.result;
+    const antigravity = agent === 'antigravity';
     const steps = link || code ? `<ol>
       ${link ? `<li><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Open this link</a></li>` : ''}
       ${code ? `<li>Enter this code <span class="agent-login-code"><code>${esc(code)}</code>
         <button type="button" class="small" data-copy="${esc(code)}">Copy</button></span></li>` : ''}
-      ${state === 'needs_code' ? `<li>Paste the code Google shows you
+      ${state === 'needs_code' ? `<li>${antigravity ? 'Paste the code Google shows you or the full callback URL' : 'Paste the code Google shows you'}
         <form class="setting-actions" data-login-code>
-          <input name="code" aria-label="Google authorization code" type="password" maxlength="2048"
+          <input name="code" aria-label="${antigravity ? 'Google authorization code or callback URL' : 'Google authorization code'}" type="password" maxlength="${antigravity ? 8192 : 2048}"
             autocomplete="off" spellcheck="false" required>
           <button type="submit" class="primary small">Done</button>
         </form></li>` : ''}

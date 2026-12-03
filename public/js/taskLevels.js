@@ -40,6 +40,7 @@ export function taskDefaultModel(agent, status) {
 }
 
 export function taskDefaultEffort(agent, status, model) {
+  if (agent === 'antigravity') return status?.defaultEffort ?? null;
   const effort = EFFORTS[agent]?.default ?? null;
   if (agent !== 'codex') return effort;
   const choice = status?.models?.find((item) => item.id === (model || taskDefaultModel(agent, status)));

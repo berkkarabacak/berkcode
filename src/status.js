@@ -7,6 +7,7 @@ import { activeRunId } from './runner.js';
 import { nextRunFor } from './scheduler.js';
 import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
 import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
+import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravityInfo.js';
 import { peekGeminiStatus, geminiStatusAge } from './agents/geminiInfo.js';
 import { accountsFor, extraAccountHome, subscriptionStatus } from './accounts.js';
 
@@ -47,13 +48,14 @@ function readinessOf(agent, peek, age) {
 const kimiReadiness = readinessOf('kimi', peekKimiStatus, kimiStatusAge);
 const codexReadiness = readinessOf('codex', peekCodexStatus, codexStatusAge);
 const geminiReadiness = readinessOf('gemini', peekGeminiStatus, geminiStatusAge);
+const antigravityReadiness = readinessOf('antigravity', peekAntigravityStatus, antigravityStatusAge);
 
 /**
  * The app's state: "attention" (the owner needs to do something), "working" (a session is running) or "idle",
  * with a tooltip and menu lines ({ kind: attention | working | info, text }).
  * Tests can supply the readiness of each subscription agent.
  */
-export function trayStatus({ kimi, codex, gemini, now = new Date() } = {}) {
+export function trayStatus({ kimi, codex, gemini, antigravity, now = new Date() } = {}) {
   const projects = listProjects();
   const attention = [];
   const working = [];
@@ -80,6 +82,12 @@ export function trayStatus({ kimi, codex, gemini, now = new Date() } = {}) {
     const g = gemini === undefined ? geminiReadiness() : gemini;
     if (g && !g.installed) attention.push('Gemini CLI is not installed');
     else if (g && !g.loggedIn) attention.push(/could not check/.test(g.message ?? '') ? 'Gemini sign-in could not be checked' : 'Gemini is not signed in');
+  }
+
+  if (projects.some((p) => p.agent === 'antigravity')) {
+    const status = antigravity === undefined ? antigravityReadiness() : antigravity;
+    if (status && !status.installed) attention.push('Antigravity CLI is not installed');
+    else if (status && !status.loggedIn) attention.push(/could not be checked/.test(status.message ?? '') ? 'Antigravity sign-in could not be checked' : 'Antigravity is not signed in');
   }
 
   for (const p of projects) {

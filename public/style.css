@@ -32,6 +32,7 @@
   --agent-claude: light-dark(#a64c2e, #efa88d);
   --agent-codex: light-dark(#076c53, #83d9bb);
   --agent-kimi: light-dark(#34529c, #9fb9ff);
+  --agent-antigravity: light-dark(#146553, #82dac3);
   --agent-gemini: light-dark(#674b8f, #c5adf3);
   --agent-openrouter: light-dark(#345b8c, #a3c8f5);
   --agent-ink: light-dark(#ffffff, #201b16);
@@ -176,6 +177,7 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 .side-agent.claude { color: var(--agent-claude); }
 .side-agent.kimi { color: var(--agent-kimi); }
 .side-agent.codex { color: var(--agent-codex); }
+.side-agent.antigravity { color: var(--agent-antigravity); }
 .side-agent.gemini { color: var(--agent-gemini); }
 .side-agent.openrouter { color: var(--agent-openrouter); }
 .side-toggle, .side-menu-btn { display: inline-flex; flex-shrink: 0; padding: 4px; }
@@ -415,7 +417,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .task-level-picker input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .task-level-hint { margin: 8px 0 0; }
 .task-level-hint:empty { display: none; }
-.new-project-agents { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.new-project-agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; }
 .new-project-agent { position: relative; display: block; min-width: 0; margin: 0; padding: 13px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); font-weight: 400; cursor: pointer; }
 .new-project-agent:hover { border-color: var(--border-strong); background: var(--panel-hover); }
 .new-project-agent.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -459,6 +461,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-icon.claude { --agent-accent: var(--agent-claude); }
 .agent-icon.codex { --agent-accent: var(--agent-codex); }
 .agent-icon.kimi { --agent-accent: var(--agent-kimi); }
+.agent-icon.antigravity { --agent-accent: var(--agent-antigravity); }
 .agent-icon.gemini { --agent-accent: var(--agent-gemini); }
 .agent-icon.openrouter { --agent-accent: var(--agent-openrouter); }
 .agent-icon.standalone { color: var(--agent-accent); }
@@ -467,6 +470,7 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-badge.claude { background: var(--accent-soft); color: var(--accent-dark); }
 .agent-badge.kimi { background: var(--blue-soft); color: var(--agent-kimi); }
 .agent-badge.codex { background: var(--green-soft); color: var(--agent-codex); }
+.agent-badge.antigravity { background: color-mix(in srgb, var(--agent-antigravity) 14%, transparent); color: var(--agent-antigravity); }
 .agent-badge.gemini { background: var(--purple-soft); color: var(--agent-gemini); }
 .agent-badge.openrouter { background: var(--blue-soft); color: var(--agent-openrouter); }
 .status { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--side); color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
@@ -579,6 +583,7 @@ tr.clickable:hover td { background: var(--side-hover); }
 .avatar.claude { background: var(--agent-claude); color: var(--agent-ink); }
 .avatar.kimi { background: var(--agent-kimi); color: var(--agent-ink); }
 .avatar.codex { background: var(--agent-codex); color: var(--agent-ink); }
+.avatar.antigravity { background: var(--agent-antigravity); color: var(--agent-ink); }
 .avatar.gemini { background: var(--agent-gemini); color: var(--agent-ink); }
 .avatar.openrouter { background: var(--agent-openrouter); color: var(--agent-ink); }
 .avatar .agent-icon { color: inherit; }

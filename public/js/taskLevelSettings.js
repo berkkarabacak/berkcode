@@ -13,7 +13,7 @@ const agentOptions = (current, exclude) =>
 
 const defaultLabel = (value) => value ? `Default (${value})` : 'Default';
 function defaultEffortLabel(agent, status, model) {
-  const label = EFFORT_LABELS[agent][taskDefaultEffort(agent, status, model)];
+  const label = EFFORT_LABELS[agent]?.[taskDefaultEffort(agent, status, model)];
   return label ? `Default: ${label.split(' (')[0]}` : 'Default';
 }
 
@@ -29,8 +29,11 @@ function modelControls(level, { agent, model, effort }, status) {
     (model && !models.some(({ id }) => id === model) ? option(model, model, model) : '') +
     models.map(({ id, name, display_name }) => option(id, name || display_name || id, model)).join('');
   const efforts = EFFORTS[agent];
-  const effortOptions = efforts ? option('', defaultEffortLabel(agent, status, model), effort) +
-    efforts.options.map((value) => option(value, EFFORT_LABELS[agent][value], effort)).join('') : '';
+  const offered = agent === 'antigravity' ? status?.thinkingLevels : null;
+  const choices = [...(offered ?? efforts?.options.map((id) => ({ id, name: EFFORT_LABELS[agent][id] })) ?? [])];
+  if (effort && !choices.some(({ id }) => id === effort)) choices.push({ id: effort, name: EFFORT_LABELS[agent][effort] ?? effort });
+  const effortOptions = option('', defaultEffortLabel(agent, status, model), effort) +
+    choices.map(({ id, name }) => option(id, name, effort)).join('');
   return selectField(`${prefix}-model`, 'model', 'Model', modelOptions) +
     (efforts ? selectField(`${prefix}-effort`, 'effort', 'Thinking effort', effortOptions) : '');
 }

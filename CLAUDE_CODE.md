@@ -1,13 +1,13 @@
 ---
 name: agent-runner
-description: Use Claude, Kimi, ChatGPT (Codex), Gemini or OpenRouter through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
+description: Use ChatGPT (Codex), Kimi, Gemini, Antigravity, Claude or OpenRouter through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
 ---
 
 # Claude Agent Runner: a guide for Claude Code
 
 You are Claude Code. This guide shows how to use **Claude Agent Runner**, an app that runs AI coding agents on
 projects, as your team of sub-agents. You can give them coding work, chat with them back and forth, and check what
-they did. Their work uses the app's Anthropic or OpenRouter API key, or its Kimi, ChatGPT and Gemini accounts. Hand implementation work to them and keep your own messages and reads short.
+they did. Their work uses the app's Anthropic or OpenRouter API key, or its ChatGPT, Kimi, Gemini and Antigravity accounts. Hand implementation work to them and keep your own messages and reads short.
 
 The app belongs to Berk Karabacak. His family and friends use it too.
 
@@ -91,7 +91,7 @@ counts. Run lists default to 20 sessions and allow at most 100. Usage periods ar
   - `/memories/progress.md`: a note per session;
   - `/memories/decisions.md`, and notes in `/memories/notes/`.
 
-  Choose `claude`, `kimi`, `codex` (ChatGPT), `gemini` or `openrouter` when creating a project. The project keeps that agent.
+  Choose `codex` (ChatGPT), `kimi`, `gemini`, `antigravity`, `claude` or `openrouter` when creating a project. The project keeps that agent.
 - **The agents** are full coding agents. Inside their project folder they read and write files and run commands:
   builds, tests, git, package installs.
   - On the desktop app they work on Windows. The OpenRouter shell uses cmd.exe there. On the web version they work on Linux.
@@ -129,15 +129,14 @@ Give `create_project` a `level` to use the owner's choices in **Settings → Tas
 If the chosen agent is unavailable, the app uses its ready backup with that agent's defaults.
 You can override the model or effort in your call. Give `agent` instead of `level` when the user asks for a specific agent.
 
-| | Kimi | ChatGPT (`codex`) | Gemini (`gemini`) | Claude | OpenRouter (`openrouter`) |
-|---|---|---|---|---|---|
-| Paid by | Berk's Kimi subscription quota | Berk's ChatGPT subscription quota | Berk's Google account quota | Berk's Anthropic account, per use, counted against the monthly cap | Berk’s OpenRouter credits, per use, counted against the OpenRouter cap |
-| Good for | most work, iterations, larger volumes | the same, or when the user asks for ChatGPT | coding work on the Google account, or when the user asks for Gemini | work that needs the strongest model, or when the user asks for Claude | access to tool-capable models such as DeepSeek V4.1 Flash 1017 |
+| | ChatGPT (`codex`) | Kimi (`kimi`) | Gemini (`gemini`) | Antigravity (`antigravity`) | Claude (`claude`) | OpenRouter (`openrouter`) |
+|---|---|---|---|---|---|---|
+| Paid by | ChatGPT subscription quota | Kimi subscription quota | Gemini Code Assist Standard or Enterprise | The owner's personal Google AI plan quota | Anthropic API use, counted against the monthly cap | OpenRouter credits, counted against the monthly cap |
 
 When giving an agent directly, leave `model` out for its default. Gemini uses Auto. For OpenRouter, you can pass a tool-capable model ID from `status`. Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. `effort` is the thinking level for `kimi` (`low`,
 `high` or `max`, default `max`) and for `codex` (`low`, `medium`, `high`, `xhigh`, `max` or `ultra`), as far as the model
 offers them (default `high`; a level the model does not have falls back to the model's own default). Higher levels
-are slower and use more of the subscription's limits.
+are slower and use more of the subscription's limits. Antigravity uses the CLI's current model and thinking level by default. Check `status` for the available Antigravity model IDs and thinking levels.
 
 ## 4. The tools
 
@@ -151,7 +150,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `status` | Task levels, agent readiness and models, monthly spending and caps, and who is working | none |
 | `list_projects` | Project IDs, names, agents, OpenRouter models, queues, schedules and last sessions | none |
 | `get_project` | Agent, folder, limits, plan steps, queue and recent conversations for one project | `project` |
-| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`claude`/`kimi`/`codex`/`gemini`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
+| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`gemini`/`antigravity`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
 | `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
@@ -332,7 +331,7 @@ for (;;) {
   - avoid starting paid sessions in a loop;
   - tell the user when the monthly spending gets close to the cap.
 
-  Kimi, ChatGPT and Gemini have usage limits on their accounts.
+  ChatGPT, Kimi, Gemini and Antigravity have usage limits on their accounts.
 - **Never resend after a timeout** (section 5, Waiting).
 - **No secrets** in messages, briefs or memory.
 - **Use only these tools**, not the app's other web addresses.
@@ -345,9 +344,8 @@ for (;;) {
 | "Kimi Code CLI is not signed in" | Open Settings → Kimi and press **Sign in** for the account. |
 | "not signed in with ChatGPT" or "Codex CLI … is not installed" | Open Settings → ChatGPT and press **Sign in**. On desktop, install Codex CLI there first if needed. |
 | "Gemini CLI is not signed in with Google" | Open Settings → Gemini and press **Sign in**. Follow the Google link, paste the authorization code into the panel and press **Done**. |
-
-Agent sign-in works from the app in a browser on web and desktop. If the panel fails, the selected account's **Use a terminal instead** disclosure shows its fallback command.
-| "Usage limit reached" (Kimi, ChatGPT or Gemini) | The account has used up its quota. Tell the user when it resets if the app shows a time. |
+| "Antigravity is not signed in" | Open Settings → Antigravity and press **Sign in**. Paste the authorization code or full callback URL into the panel. |
+| "Usage limit reached" (ChatGPT, Kimi, Gemini or Antigravity) | The account has used up its quota. Tell the user when it resets if the app shows a time. |
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude. |
 | "monthly budget cap reached" | The user can raise the agent’s cap in Settings or wait until next month. |
 | OpenRouter rejected its key, ran out of credit or could not use tools | Check the key under Settings → OpenRouter, check the credit or key limit in OpenRouter, or choose another model in Setup, depending on the error. |
@@ -375,4 +373,4 @@ send_message      { "project": 7, "message": "Change the headline to 'Fresh brea
                   → { "status": "done", "reply": "Changed the headline in index.html.", "session": { "id": 42, "conversation_id": 41, ... } }
 ```
 
-Then tell the user what was built, where the files are, and what it cost. Claude and OpenRouter sessions show `cost_usd`. Kimi, ChatGPT and Gemini use their named account's quota.
+Then tell the user what was built, where the files are, and what it cost. Claude and OpenRouter sessions show `cost_usd`. ChatGPT, Kimi, Gemini and Antigravity use their named account's quota.

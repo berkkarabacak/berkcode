@@ -123,9 +123,9 @@ const agentClass = (agent) => (Object.hasOwn(AGENT_LABELS, agent) ? agent : 'cla
 export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
 export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentIcon(agent, { size: 14 })}</span>`;
 /** These agents use account quotas. */
-export const isSubscription = (agent) => agent === 'kimi' || agent === 'codex' || agent === 'gemini';
+export const isSubscription = (agent) => AGENTS.some(({ id, subscription }) => id === agent && subscription);
 /** Subscription runs show no dollar cost. */
-export const runCost = (agent, value) => (agent === 'gemini' ? 'Google account quota' : isSubscription(agent) ? 'Subscription' : fmtCost(value));
+export const runCost = (agent, value) => (agent === 'antigravity' ? 'Google AI plan quota' : agent === 'gemini' ? 'Google account quota' : isSubscription(agent) ? 'Subscription' : fmtCost(value));
 export const statusChip = (s) => `<span class="status ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
 // ---------- Dialogs ----------

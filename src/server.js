@@ -28,6 +28,7 @@ import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, ma
 import { startLogin, loginState, sendLoginCode, cancelLogin, dropAccountLogin, stopLogins } from './loginSessions.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from './agents/codexInfo.js';
+import { antigravityHome } from './agents/antigravityInfo.js';
 import { geminiHome, GEMINI_INSTALL } from './agents/geminiInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -328,6 +329,7 @@ app.get('/api/state', wrap(() => {
     kimi_projects: projects.filter((p) => p.agent === 'kimi').length,
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
     gemini_projects: projects.filter((p) => p.agent === 'gemini').length,
+    antigravity_projects: projects.filter((p) => p.agent === 'antigravity').length,
     openrouter_projects: projects.filter((p) => p.agent === 'openrouter').length,
   };
 }));
@@ -456,7 +458,7 @@ app.post('/api/agents/codex/setup', wrap((req) => {
 /** Readiness of the agents for the "Add project" page and Settings. */
 app.get('/api/agents', wrap(async (req) => {
   const refresh = req.query.refresh === '1';
-  const status = async (agent, withLoginCommand = agent === 'gemini') => ({
+  const status = async (agent, withLoginCommand = ['gemini', 'antigravity'].includes(agent)) => ({
     ...await subscriptionStatus(agent, { refresh }),
     ...(withLoginCommand ? { login_command: mainLoginCommand(agent) } : {}),
     ...(agent === 'gemini' ? { install_command: GEMINI_INSTALL } : {}),
@@ -464,16 +466,17 @@ app.get('/api/agents', wrap(async (req) => {
   if (req.query.agent !== undefined) {
     const agent = req.query.agent;
     if (!isAccountAgent(agent)) throw httpError(404, 'This agent has no subscription status.');
-    return { [agent]: await status(agent, SERVER_MODE || agent === 'gemini') };
+    return { [agent]: await status(agent, SERVER_MODE || ['gemini', 'antigravity'].includes(agent)) };
   }
-  const [claudeModels, kimi, codex, gemini] = await Promise.all([
-    listModels(), status('kimi'), status('codex'), status('gemini'),
+  const [claudeModels, codex, kimi, gemini, antigravity] = await Promise.all([
+    listModels(), status('codex'), status('kimi'), status('gemini'), status('antigravity'),
   ]);
   return {
-    claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
-    kimi,
     codex,
+    kimi,
     gemini,
+    antigravity,
+    claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
     openrouter: paidAgentStatus('openrouter'),
   };
 }));
@@ -649,7 +652,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
-  if (!AGENTS[body.agent]) throw httpError(400, 'Choose Claude, Kimi, ChatGPT, Gemini or OpenRouter for this project.');
+  if (!AGENTS[body.agent]) throw httpError(400, 'Choose ChatGPT, Kimi, Gemini, Antigravity, Claude or OpenRouter for this project.');
   checkAgentOptions(body.agent, body);
   if (body.agent === 'openrouter') await checkOpenRouterModel(body);
   checkSchedule(body);
@@ -779,7 +782,7 @@ async function ensureAgentReady(p) {
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
-  if (p.agent === 'codex' || p.agent === 'gemini') {
+  if (['codex', 'gemini', 'antigravity'].includes(p.agent)) {
     const status = await subscriptionStatus(p.agent);
     if (!status.installed || !status.loggedIn) {
       const fresh = await subscriptionStatus(p.agent, { refresh: true });
@@ -1432,6 +1435,7 @@ const portArg = args.find((a) => a.startsWith('--port='));
 const firstPort = Number(portArg?.split('=')[1]) || Number(process.env.PORT) || getSetting('port') || 4280;
 
 fs.mkdirSync(geminiHome(), { recursive: true, mode: 0o700 });
+fs.mkdirSync(antigravityHome(), { recursive: true, mode: 0o700 });
 if (SERVER_MODE) {
   if (!PUBLIC_HOST) {
     console.error('The web version needs its public address: set RUNNER_PUBLIC_URL, for example https://agents.example.com.');

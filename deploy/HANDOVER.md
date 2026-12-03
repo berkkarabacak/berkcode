@@ -19,7 +19,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 ## 1. What it is
 - **Claude Agent Runner**: AI coding agents that build software projects for Berk, his family and his friends, by chat
   in the browser and on schedules. **Claude** uses Berk's Anthropic API key, **Kimi** and **ChatGPT** use his subscriptions,
-  and **Gemini** uses his Google account quota.
+  **Gemini** uses Gemini Code Assist Standard or Enterprise, and **Antigravity** uses his personal Google AI plan for his own work.
 - **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
   same projects. Claude Code and other MCP clients connect at `/api/mcp` and approve access in the browser.
 - **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.3.0 or newer). The web version
@@ -39,7 +39,7 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **Secrets.** Never print, paste into a chat or ticket, or commit:
   - the sign-in password (`<data folder>/app/initial-password.txt`), except when you hand it to Berk privately
     (section 6);
-  - the Claude API key, Kimi's login (in `<data folder>/home/`), ChatGPT's login (in `<data folder>/app/codex/`), Gemini's login (in `<data folder>/app/gemini/`) and
+  - the Claude API key, Kimi's login (in `<data folder>/home/`), ChatGPT's login (in `<data folder>/app/codex/`), Gemini's login (in `<data folder>/app/gemini/`), Antigravity's login and recovery copy (in `<data folder>/app/antigravity/`) and
     Claude Code access tokens.
 
   Berk signs in with his agent accounts and supplies his Claude key (section 6).
@@ -128,6 +128,7 @@ web servers stream without changes.
 - **Kimi:** Berk opens Settings → Kimi → **Sign in**, opens the link and confirms the code with his Kimi account.
 - **ChatGPT:** Berk enables *device code sign-in for Codex* in his ChatGPT Security settings. He opens Settings → ChatGPT → **Sign in** in the app, opens the link and enters the code.
 - **Gemini:** Berk opens Settings → Gemini → **Sign in**. He opens the Google link, pastes the authorization code Google gives him into the app and presses **Done**.
+- **Antigravity:** Berk opens Settings → Antigravity → **Sign in**. He opens the Google link and pastes the authorization code or full callback URL. The server image includes `agy`. The Main terminal command is `docker exec -it agent-runner agy acp --login --gemini-dir /data/app/antigravity --app-data-dir antigravity-cli`.
 - These steps also work for extra accounts in the Accounts list. If the panel fails, **Use a terminal instead** shows the account-specific `docker exec` command.
 - **Claude Code** (Berk, when he wants it): Settings → Claude Code → Make an access token.
 - **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Backup and restore → Download backup, then here Settings → Backup and restore → Restore from a backup. Nothing to do on the
@@ -188,6 +189,7 @@ checks (the "CI" workflow) is brought to this server by itself.
 | ChatGPT signed out | Settings → ChatGPT → **Sign in** |
 | Gemini signed out | Settings → Gemini → **Sign in** |
 | Gemini signed out | Use the command in Settings → Gemini (see section 6). |
+| Antigravity signed out | Settings → Antigravity → **Sign in** |
 | Stop / start | `docker stop agent-runner` / `docker start agent-runner` |
 | Remove completely | `docker rm -f agent-runner agent-runner-https`; `docker volume rm agent-runner-caddy-data agent-runner-caddy-config`; the site in the web server (5b, 5c) and a reload; `/etc/agent-runner`; the data folder, which holds all projects and their history: ask Berk first. |
 

@@ -15,6 +15,12 @@ const cli = {
     reasoning: ' with Max thinking',
   },
   gemini: { name: 'Gemini CLI' },
+  antigravity: { name: 'Antigravity CLI' },
+};
+
+const notes = {
+  gemini: 'Personal Google accounts (free, Google AI Pro and Ultra) can no longer use Gemini CLI. Use Antigravity instead. Gemini CLI still works with Gemini Code Assist Standard and Enterprise.',
+  antigravity: "Uses your Google AI plan through Google's Antigravity CLI. Use it for your own work only: Google does not allow sharing one plan with other people.",
 };
 
 export function subscriptionSettingsHtml(page) {
@@ -27,6 +33,7 @@ export function subscriptionSettingsHtml(page) {
   return {
     actions: `<button type="button" ${check}>Check again</button>`,
     content: `<div${gemini ? ' id="gemini-settings"' : ''}>
+      ${notes[page] ? `<p class="settings-note">${esc(notes[page])}</p>` : ''}
       ${settingsSection('Status', `<div ${info} aria-live="polite"><p class="settings-note">Checking…</p></div><div ${actions}></div><div id="setting-agent-setup" tabindex="-1" data-main-sign-in></div>`)}
       ${settingsSection('Accounts', `<div id="setting-accounts" tabindex="-1"><div ${accounts}></div></div>`)}
     </div>`,
@@ -36,6 +43,9 @@ export function subscriptionSettingsHtml(page) {
 export function setupRows(page, info, serverMode) {
   if (page === 'gemini') return geminiSetupRows(info, serverMode);
   if (serverMode || info.installed) return '';
+  if (page === 'antigravity') return pageRow(page, 'agent-setup', {
+    name: 'Installation', control: '<a href="https://antigravity.google/docs/cli/tutorial/" target="_blank" rel="noopener noreferrer">Install Antigravity CLI</a>',
+  });
   const { install } = cli[page];
   return pageRow(page, 'agent-setup', {
     id: undefined,
@@ -48,7 +58,7 @@ export function statusRows(page, info) {
   const { name, reasoning = '' } = cli[page];
   if (!info) return `<p class="settings-note field-msg bad">Could not check ${name}.</p>`;
   const version = pageRow(page, 'installed-version', {
-    description: page === 'gemini' ? info.path || '' : '',
+    description: ['gemini', 'antigravity'].includes(page) ? info.path || '' : '',
     control: info.installed ? esc(info.version || 'Unknown') : 'Not installed',
   });
   if (!info.installed) return version;

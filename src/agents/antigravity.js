@@ -1,0 +1,258 @@
+// Drives Antigravity over ACP and attaches project memory for the lifetime of the run.
+import {
+  ANTIGRAVITY_MISSING, ANTIGRAVITY_SIGN_IN, antigravityCommand, antigravityHome,
+  antigravityOption, antigravityChoices, isAntigravityAuthError, invalidateAntigravityStatus,
+  restoreAntigravityToken, saveAntigravityToken, openAntigravity, initializeAntigravity, closeAntigravity,
+} from './antigravityInfo.js';
+import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
+import { antigravityUsageLimit } from './usageLimit.js';
+import { killTree } from './processes.js';
+import { grantMemoryAccess } from '../mcpHttp.js';
+import { MEMORY_SERVER } from '../memoryTools.js';
+import { clip } from '../logFormat.js';
+import { redact } from '../redact.js';
+
+const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
+const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
+
+export async function runAntigravityConversation({
+  ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+}) {
+  const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
+    turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
+  const cmd = antigravityCommand();
+  if (!cmd) return { ...out, fatal: true, error: ANTIGRAVITY_MISSING };
+
+  const profile = home ?? antigravityHome();
+  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const grantKey = grant.url.split('/').at(-1);
+  const safe = (value) => redact(String(value ?? '').replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]')
+    .replace(/https?:\/\/127\.0\.0\.1:\d+\/mcp\/\w*/gi, '[memory address]')
+    .replace(/\b(?:ya29\.[\w.-]+|1\/\/[\w.-]+|Bearer\s+[^\s"',;]+)/gi, '[redacted]'));
+  const emit = (kind, value) => log(kind, safe(value));
+
+  let connection, rpc, caps, sessionId, cancelTimer;
+  let replaying = false;
+  let steps = initialTurnSteps;
+  let limited = initialTurnLimited;
+  let stepLimit = false;
+  let responseBuffer = '';
+  let lastAssistant = '';
+  let lastFlush = Date.now();
+  let planText = '';
+  const calls = new Map();
+
+  function flush() {
+    const text = responseBuffer.trim();
+    if (text) {
+      lastAssistant = safe(text);
+      log('assistant', lastAssistant);
+    }
+    responseBuffer = '';
+    lastFlush = Date.now();
+  }
+
+  function logCall(call) {
+    if (call.logged) return;
+    call.logged = true;
+    const entry = describeAcpTool(call);
+    emit(entry.type, entry.content);
+  }
+
+  function onNotification(method, params) {
+    if (method !== 'session/update' || replaying || params?.sessionId !== sessionId) return;
+    const u = params.update;
+    if (!u) return;
+    if (ACTIVITY.has(u.sessionUpdate)) ctx.touch?.();
+    switch (u.sessionUpdate) {
+      case 'agent_message_chunk':
+        if (u.content?.type === 'text') responseBuffer += u.content.text;
+        break;
+      case 'tool_call': {
+        if (stepLimit) break;
+        flush();
+        out.turns++;
+        steps++;
+        const call = { ...u };
+        calls.set(u.toolCallId, call);
+        if (hasInput(u.rawInput)) logCall(call);
+        if (limited && limits.maxTurns && steps > limits.maxTurns && !stepLimit && !ctx.stopReason) {
+          stepLimit = true;
+          log('warning', `The step limit (${limits.maxTurns} steps) was reached, so the session is being stopped.`);
+          rpc.notify('session/cancel', { sessionId });
+          cancelTimer = setTimeout(onAbort, 5000);
+        }
+        break;
+      }
+      case 'tool_call_update': {
+        const call = calls.get(u.toolCallId);
+        if (call) {
+          for (const key of ['rawInput', 'title', 'kind', 'locations']) {
+            if (u[key] != null) call[key] = u[key];
+          }
+          if (hasInput(call.rawInput) || u.status === 'completed' || u.status === 'failed') logCall(call);
+        }
+        if ((u.status === 'completed' || u.status === 'failed') && !call?.done) {
+          if (call) call.done = true;
+          const text = toolResultText(u);
+          if (text) emit(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(safe(text), 1500));
+        }
+        break;
+      }
+      case 'plan': {
+        const text = (u.entries ?? []).map((e) => `${e.status === 'completed' ? '[x]' : e.status === 'in_progress' ? '[~]' : '[ ]'} ${e.content}`).join('\n');
+        if (text && text !== planText) {
+          planText = text;
+          flush();
+          emit('tool', `To-do list:\n${text}`);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  async function onRequest(method, params) {
+    if (method !== 'session/request_permission') throw Object.assign(new Error('Method not supported'), { code: -32601 });
+    const options = params?.options ?? [];
+    const pick = options.find((o) => o.kind === 'allow_always') ?? options.find((o) => o.kind === 'allow_once');
+    if (!pick || ctx.stopReason || stepLimit) return { outcome: { outcome: 'cancelled' } };
+    emit('system', `Approved automatically: ${clip(params?.toolCall?.title ?? 'an action', 200)}`);
+    return { outcome: { outcome: 'selected', optionId: pick.optionId } };
+  }
+
+  const onAbort = () => killTree(connection?.child, { group: true });
+  const flushTimer = setInterval(() => {
+    if (responseBuffer.trim() && Date.now() - lastFlush > 2500 && /[\n.!?]\s*$/.test(responseBuffer)) flush();
+  }, 1000);
+
+  function fail(err, usageLimit = antigravityUsageLimit(err)) {
+    if (usageLimit) {
+      out.usageLimit = usageLimit;
+      out.interruptedSteps = steps;
+    } else if (isAntigravityAuthError(err)) {
+      out.fatal = true;
+      out.error = ANTIGRAVITY_SIGN_IN;
+      invalidateAntigravityStatus(home);
+    } else {
+      out.error = /\b503\b|no capacity available/i.test(err?.message ?? '') || err?.data?.code === 503
+        ? 'Antigravity has no capacity for this model right now. Try again later.'
+        : `Antigravity CLI reported a problem: ${clip(safe(err?.message), 600)}`;
+    }
+  }
+
+  try {
+    if (restoreAntigravityToken(profile)) log('system', 'Restored the saved Antigravity sign-in.');
+    connection = openAntigravity(cmd, profile, folder, { onNotification, onRequest });
+    rpc = connection.rpc;
+    ctx.conversation = { interrupt: () => { if (sessionId) rpc.notify('session/cancel', { sessionId }); } };
+    ctx.abort.signal.addEventListener('abort', onAbort);
+    if (ctx.abort.signal.aborted) onAbort();
+
+    caps = await initializeAntigravity(rpc, 60_000);
+    const append = caps._meta?.antigravity?.systemPrompt?.append;
+    const params = { cwd: folder, mcpServers: [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }],
+      ...(append && systemAppend ? { _meta: { antigravity: { systemPrompt: { append: systemAppend } } } } : {}) };
+    let config;
+    if (resumeId && !ctx.stopReason) {
+      const method = caps.sessionCapabilities?.resume ? 'session/resume' : 'session/load';
+      replaying = method === 'session/load';
+      try {
+        const resumed = await rpc.request(method, { sessionId: resumeId, ...params }, 120_000);
+        sessionId = resumeId;
+        out.resumed = true;
+        config = resumed?.configOptions;
+      } catch (err) {
+        if (err.code !== -32002) throw err;
+        out.resumeFailedReason = safe(err.message);
+        log('warning', 'The previous Antigravity session could not be found. Starting a fresh session with the project memory.');
+      } finally {
+        replaying = false;
+      }
+    }
+    if (!sessionId && !ctx.stopReason) {
+      const created = await rpc.request('session/new', params, 120_000);
+      sessionId = created?.sessionId;
+      if (!sessionId) throw new Error('Antigravity did not open a session.');
+      config = created.configOptions;
+    }
+    if (ctx.stopReason) {
+      out.outcomes.push('cancelled');
+      return out;
+    }
+    out.sessionId = sessionId;
+    ctx.rememberSession?.(sessionId);
+
+    async function setOption(category, value) {
+      const option = antigravityOption(config, category);
+      if (!value) return null;
+      if (!antigravityChoices(option).some(({ id }) => id === value)) return null;
+      if (option.currentValue === value) return value;
+      const result = await rpc.request('session/set_config_option', { sessionId, configId: option.id, value }, 30_000);
+      config = result?.configOptions ?? config;
+      return value;
+    }
+
+    let model, effort;
+    if (!out.resumed) {
+      model = await setOption('model', limits.model);
+      if (limits.model && !model) emit('warning', `Antigravity does not offer "${limits.model}" on this account. Using its default model.`);
+      effort = await setOption('thought_level', limits.effort);
+      if (limits.effort && !effort) emit('warning', `Antigravity does not offer "${limits.effort}" thinking for this model. Using its default level.`);
+      await setOption('mode', 'auto');
+    }
+    out.model = model ?? antigravityOption(config, 'model')?.currentValue ?? (out.resumed ? limits.model : null);
+    effort ??= antigravityOption(config, 'thought_level')?.currentValue;
+    emit('system', `Antigravity ${out.resumed ? 'continues its previous session' : 'started a new session'} · model ${out.model ?? 'default'} · thinking ${effort ?? 'default'} · session ${sessionId}`);
+
+    let text = out.resumed ? prompt : freshPrompt;
+    if (!append && systemAppend) text = `${systemAppend.trim()}\n\n${text}`;
+    while (text && !ctx.stopReason) {
+      let response, failure;
+      try {
+        response = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
+      } catch (err) {
+        failure = err;
+      }
+      clearTimeout(cancelTimer);
+      for (const call of calls.values()) logCall(call);
+      calls.clear();
+      flush();
+      const usageLimit = antigravityUsageLimit(failure ?? response);
+      const outcome = stepLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' :
+        failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';
+      out.outcomes.push(outcome);
+      if (outcome === 'error') {
+        if (failure || usageLimit) fail(failure, usageLimit);
+        else out.error = `Antigravity ended the turn (${safe(response?.stopReason ?? 'unknown reason')}).`;
+      }
+      if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
+      log('result', `${outcome === 'success' ? 'Finished' : 'Ended'} · ${out.turns} steps · uses your Google AI plan quota`);
+      const next = outcome === 'success' ? onTurnEnd() : null;
+      text = typeof next === 'string' ? next : next?.text;
+      limited = Boolean(next?.limited);
+      steps = 0;
+      lastAssistant = '';
+    }
+  } catch (err) {
+    flush();
+    out.outcomes.push(ctx.stopReason ? 'cancelled' : 'error');
+    if (!ctx.stopReason) fail(err);
+  } finally {
+    clearInterval(flushTimer);
+    clearTimeout(cancelTimer);
+    ctx.conversation = null;
+    ctx.abort.signal.removeEventListener('abort', onAbort);
+    try {
+      if (connection) await closeAntigravity(connection, caps, sessionId);
+      if (out.outcomes.includes('success')) saveAntigravityToken(profile);
+    } catch {
+      log('warning', 'Could not save the Antigravity sign-in recovery copy.');
+    } finally {
+      grant.revoke();
+    }
+  }
+  return out;
+}

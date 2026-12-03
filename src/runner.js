@@ -17,6 +17,7 @@ import { createRestorePoint, fingerprintFolder, diffFingerprints } from './resto
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
+import { runAntigravityConversation } from './agents/antigravity.js';
 import { runGeminiConversation } from './agents/gemini.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
@@ -29,7 +30,7 @@ const ABANDON_MS = 60_000;
 const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
 const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
-const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, gemini: runGeminiConversation, openrouter: runOpenRouterConversation };
+const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, gemini: runGeminiConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */
