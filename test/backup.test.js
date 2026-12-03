@@ -52,6 +52,8 @@ async function startServer(name, extraEnv = {}) {
       FAKE_KIMI_STATE: dir,
       RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
       FAKE_CODEX_STATE: dir,
+      RUNNER_ANTIGRAVITY_HOME: path.join(dir, 'data', 'antigravity'),
+      RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs')]),
       RUNNER_PUBLIC_URL: ORIGIN,
       RUNNER_SERVER: '',
       RUNNER_LAUNCHER: '',
@@ -1028,8 +1030,9 @@ test('a Gemini project restores with its model, files and memory; its Google log
 });
 
 test('an Antigravity backup keeps the project model, thinking, files and memory and skips OAuth files', async () => {
+  write(path.join(source.dir, 'data', 'antigravity', 'antigravity-cli'), 'antigravity-oauth-token', '{"token":{"fixture":true}}');
   const project = await ok(source, 'POST', '/api/projects', { json: {
-    name: 'Antigravity backup', agent: 'antigravity', model: 'fixture-flash', effort: 'high',
+    name: 'Antigravity backup', agent: 'antigravity', model: 'fixture-flash', effort: 'minimal',
     brief: 'A project to check Antigravity backups.', folder: path.join(source.dir, 'projects', 'Antigravity backup'),
   } });
   write(project.folder, 'agy.txt', 'Project file');
@@ -1047,7 +1050,7 @@ test('an Antigravity backup keeps the project model, thinking, files and memory 
   assert.ok(report.set_again.some((t) => /Settings → Antigravity/.test(t)));
   const saved = await ok(target, 'GET', `/api/projects/${restored.id}`);
   assert.equal(saved.model, 'fixture-flash');
-  assert.equal(saved.effort, 'high');
+  assert.equal(saved.effort, 'minimal');
   const memory = await ok(target, 'GET', `/api/projects/${restored.id}/memory`);
   assert.match(memory.find((entry) => entry.path === '/memories/brief.md').content, /check Antigravity backups/);
 });

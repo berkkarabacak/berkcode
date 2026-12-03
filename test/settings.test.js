@@ -63,7 +63,9 @@ test('existing controls and check targets are on the page that uses them', () =>
   }
   for (const target of ['check', 'info', 'sign-in', 'accounts']) assert.match(settingsPageHtml('gemini', desktop), new RegExp(`data-gemini-${target}`));
   assert.match(settingsPageHtml('gemini', desktop), /Personal Google accounts .*Use Antigravity instead./);
-  assert.match(settingsPageHtml('antigravity', web), /Use it for your own work only/);
+  const antigravity = settingsPageHtml('antigravity', web);
+  assert.match(antigravity, /Use it for your own work only: Google does not allow sharing one plan with other people\./);
+  assert.equal(antigravity.match(/Uses your Google AI plan through/g)?.length, 1);
   assert.doesNotMatch(settingsPageHtml('general', web), /name="(?:start_with_windows|tray_icon|port)"/);
   assert.doesNotMatch(settingsPageHtml('general', { ...desktop, trayAvailable: false }), /name="tray_icon"/);
   assert.doesNotMatch(settingsPageHtml('backup', web), /id="restore-folder"/);

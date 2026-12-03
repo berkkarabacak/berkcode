@@ -1,4 +1,5 @@
 // Drives Antigravity over ACP and attaches project memory for the lifetime of the run.
+import { stripVTControlCharacters } from 'node:util';
 import {
   ANTIGRAVITY_MISSING, ANTIGRAVITY_SIGN_IN, antigravityCommand, antigravityHome,
   antigravityOption, antigravityChoices, isAntigravityAuthError, invalidateAntigravityStatus,
@@ -31,8 +32,13 @@ export async function runAntigravityConversation({
     .replace(/https?:\/\/127\.0\.0\.1:\d+\/mcp\/\w*/gi, '[memory address]')
     .replace(/\b(?:ya29\.[\w.-]+|1\/\/[\w.-]+|Bearer\s+[^\s"',;]+)/gi, '[redacted]'));
   const emit = (kind, value) => log(kind, safe(value));
+  const diagnostic = (value) => safe(stripVTControlCharacters(String(value ?? '')))
+    .replace(/https?:\/\/[^\s<>"']+/gi, '[URL removed]')
+    .replace(/\b(?:basic\s+[^\s,;"']+|4\/[\w.+/=-]+|AIza[\w-]+|[\w/+.-]{36,}={0,2})/gi, '[redacted]')
+    .replace(/\b((?:[\w-]*(?:token|secret|password|credential|api[_ -]?key)|(?:authorization|device|user|oauth|auth)[_ -]?code|code|state)["']?[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi, '$1[redacted]');
 
   let connection, rpc, caps, sessionId, cancelTimer;
+  let includeStderr = false;
   let replaying = false;
   let steps = initialTurnSteps;
   let limited = initialTurnLimited;
@@ -136,10 +142,11 @@ export async function runAntigravityConversation({
       out.fatal = true;
       out.error = ANTIGRAVITY_SIGN_IN;
       invalidateAntigravityStatus(home);
+    } else if (/\b503\b|no capacity available/i.test(err?.message ?? '') || err?.data?.code === 503) {
+      out.error = 'Antigravity has no capacity for this model right now. Try again later.';
     } else {
-      out.error = /\b503\b|no capacity available/i.test(err?.message ?? '') || err?.data?.code === 503
-        ? 'Antigravity has no capacity for this model right now. Try again later.'
-        : `Antigravity CLI reported a problem: ${clip(safe(err?.message), 600)}`;
+      out.error = `Antigravity CLI reported a problem: ${clip(diagnostic(err?.message), 600)}`;
+      includeStderr = true;
     }
   }
 
@@ -226,7 +233,10 @@ export async function runAntigravityConversation({
       out.outcomes.push(outcome);
       if (outcome === 'error') {
         if (failure || usageLimit) fail(failure, usageLimit);
-        else out.error = `Antigravity ended the turn (${safe(response?.stopReason ?? 'unknown reason')}).`;
+        else {
+          out.error = `Antigravity ended the turn (${diagnostic(response?.stopReason ?? 'unknown reason')}).`;
+          includeStderr = true;
+        }
       }
       if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
       log('result', `${outcome === 'success' ? 'Finished' : 'Ended'} · ${out.turns} steps · uses your Google AI plan quota`);
@@ -251,6 +261,11 @@ export async function runAntigravityConversation({
     } catch {
       log('warning', 'Could not save the Antigravity sign-in recovery copy.');
     } finally {
+      if (includeStderr && connection) {
+        const tail = diagnostic(connection.stderrTail.join('')).trim().split(/\r?\n/).slice(-3)
+          .map((line) => clip(line, 500)).join('\n');
+        if (tail) out.error += `\n${tail}`;
+      }
       grant.revoke();
     }
   }

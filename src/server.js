@@ -17,7 +17,7 @@ import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
-import { paidAgentStatus, validateTaskLevels } from './taskLevels.js';
+import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
@@ -605,11 +605,14 @@ function checkSchedule(body) {
   }
 }
 
-function checkAgentOptions(agent, body) {
+async function checkAgentOptions(agent, body, currentEffort) {
   const efforts = EFFORTS[agent]?.options;
   if (efforts) {
     if (body.effort != null && body.effort !== '' && !efforts.includes(body.effort)) {
-      throw httpError(400, `The thinking level must be one of: ${efforts.join(', ')}.`);
+      if (agent !== 'antigravity') throw httpError(400, `The thinking level must be one of: ${efforts.join(', ')}.`);
+      if (body.effort !== currentEffort && !(await acceptsAntigravityEffort(body.effort))) {
+        throw httpError(400, 'Antigravity does not offer that thinking level.');
+      }
     }
   } else if (body.effort) {
     delete body.effort;
@@ -653,7 +656,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
   if (!AGENTS[body.agent]) throw httpError(400, 'Choose ChatGPT, Kimi, Gemini, Antigravity, Claude or OpenRouter for this project.');
-  checkAgentOptions(body.agent, body);
+  await checkAgentOptions(body.agent, body);
   if (body.agent === 'openrouter') await checkOpenRouterModel(body);
   checkSchedule(body);
   // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
@@ -699,7 +702,7 @@ async function updateProjectFromBody(current, input) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
   delete body.agent;
-  checkAgentOptions(current.agent, body);
+  await checkAgentOptions(current.agent, body, current.effort);
   if (current.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, current.model);
   checkSchedule({ timezone: current.timezone, ...body });
   if (SERVER_MODE) delete body.folder;

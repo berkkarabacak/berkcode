@@ -67,7 +67,7 @@ const option = (id, category, currentValue, values) => ({
 });
 const configOptions = () => [
   option('which-model', 'model', session.model, [['fixture-neon', 'Fixture Neon'], ['fixture-flash', 'Fixture Flash']]),
-  option('reasoning', 'thought_level', session.thinking, [['low', 'Low'], ['high', 'High']]),
+  option('reasoning', 'thought_level', session.thinking, [['low', 'Low'], ['high', 'High'], ['minimal', 'Minimal']]),
   option('mode', null, session.mode, [['auto', 'Auto'], ['plan', 'Plan']]),
 ];
 const sessions = path.join(profile, 'conversations');
@@ -126,6 +126,16 @@ async function handle(method, params) {
       assert.equal(params.mcpServers[0].name, 'agent_memory');
     }
     access = params.mcpServers[0]?.url;
+    if (access && process.env.FAKE_AGY_STARTUP_ERROR) {
+      await new Promise((resolve) => process.stderr.write([
+        'Older diagnostic line.',
+        'Could not open the project profile.',
+        'Authorization code: fake-authorization-value; access_token="fake-access-value"',
+        `Project memory at ${access}?code=fake-callback-value`,
+        '',
+      ].join('\n'), resolve));
+      process.exit(1);
+    }
     record({ method, cwd: params.cwd, append: params._meta?.antigravity?.systemPrompt?.append });
     sessionId = params.sessionId ?? randomUUID();
     assert.match(sessionId, /^[\w-]+$/);
@@ -170,7 +180,10 @@ async function handle(method, params) {
   if (text.includes('[fake:quota]') && home === process.env.RUNNER_ANTIGRAVITY_HOME) {
     throw error(-32603, 'HTTP 429: You have exhausted your quota. Your quota will reset after 2h30m.');
   }
-  if (text.includes('[fake:capacity]')) throw error(-32603, 'HTTP 503: No capacity available for model.');
+  if (text.includes('[fake:capacity]')) {
+    console.error('Fixture capacity diagnostic.');
+    throw error(-32603, 'HTTP 503: No capacity available for model.');
+  }
   if (text.includes('[fake:hang]')) {
     while (!cancelled) await delay(20);
     return { stopReason: 'cancelled' };
@@ -207,4 +220,10 @@ lines.on('line', async (line) => {
   } catch (e) {
     if (id !== undefined) send({ id, error: { code: e.code ?? -32603, message: e.message, data: e.data } });
   }
+});
+
+lines.on('close', async () => {
+  if (!access || !process.env.FAKE_AGY_SLOW_CLOSE) return;
+  await delay(120);
+  record({ method: 'closed cleanly', sessionId });
 });

@@ -15,7 +15,12 @@ export const DEFAULT_TASK_LEVELS = {
 
 export const taskAgent = (id) => AGENTS.find((agent) => agent.id === id);
 export const validTaskModel = (model) => typeof model === 'string' && model.length <= 200;
-export const validTaskEffort = (agent, effort) => effort === '' || Boolean(EFFORTS[agent]?.options.includes(effort));
+export const MAX_EFFORT_ID_LENGTH = 200;
+export const validEffortId = (id) => typeof id === 'string' && id.length <= MAX_EFFORT_ID_LENGTH &&
+  Boolean(id.trim()) && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(id);
+// Keep saved Antigravity choices when the CLI is unavailable or the current account has a different list.
+export const validTaskEffort = (agent, effort) => effort === '' ||
+  (agent === 'antigravity' ? validEffortId(effort) : Boolean(EFFORTS[agent]?.options.includes(effort)));
 export const validTaskBackup = (agent, backup) => backup === '' || (backup !== agent && Boolean(taskAgent(backup)));
 
 export function parseTaskLevels(stored) {

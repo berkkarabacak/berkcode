@@ -3,7 +3,7 @@ import { monthlyCapReached } from './projects.js';
 import { subscriptionStatus } from './accounts.js';
 import { listModels } from './anthropicApi.js';
 import { listOpenRouterModels } from './openrouterApi.js';
-import { agentProblem, AGENT_PROBLEMS } from '../public/js/agents.js';
+import { agentProblem, AGENT_PROBLEMS, EFFORTS } from '../public/js/agents.js';
 import {
   LEVELS, LEVEL_LABELS, MEANINGS, parseTaskLevels, taskAgent, taskBackupNote,
   taskDefaultModel, taskDefaultEffort, validTaskBackup, validTaskEffort, validTaskModel,
@@ -13,6 +13,13 @@ export { LEVELS, MEANINGS };
 
 export const getTaskLevels = () => parseTaskLevels(getSetting('task_levels'));
 const badRequest = (message) => Object.assign(new Error(message), { status: 400 });
+
+export async function acceptsAntigravityEffort(effort) {
+  if (!validTaskEffort('antigravity', effort)) return false;
+  if (effort === '' || EFFORTS.antigravity.options.includes(effort)) return true;
+  const status = await subscriptionStatus('antigravity').catch(() => null);
+  return Boolean(status?.thinkingLevels?.some(({ id }) => id === effort));
+}
 
 /** Match the model checks used by create_project when the provider's list is known. */
 export async function knownModels(agent) {
@@ -33,12 +40,16 @@ export async function validateTaskLevels(input) {
     try { input = JSON.parse(input); } catch { throw badRequest('Enter valid task levels.'); }
   }
   const levels = {};
+  const saved = getTaskLevels();
   for (const level of LEVELS) {
     const { agent, model = '', effort = '', backup = '' } = input?.[level] ?? {};
     const label = LEVEL_LABELS[level];
     if (!taskAgent(agent)) throw badRequest(`Choose an agent for ${label.toLowerCase()} work.`);
     if (!validTaskModel(model)) throw badRequest(`The model for ${label.toLowerCase()} work can be at most 200 characters.`);
-    if (!validTaskEffort(agent, effort)) throw badRequest(`${taskAgent(agent).label} does not offer that thinking effort.`);
+    const alreadySaved = saved[level].agent === agent && saved[level].effort === effort;
+    if (!validTaskEffort(agent, effort) || (agent === 'antigravity' && !alreadySaved && !(await acceptsAntigravityEffort(effort)))) {
+      throw badRequest(`${taskAgent(agent).label} does not offer that thinking effort.`);
+    }
     if (!validTaskBackup(agent, backup)) throw badRequest(`Choose a different agent or None for the ${level} backup.`);
     levels[level] = { agent, model: model.trim(), effort, backup };
   }

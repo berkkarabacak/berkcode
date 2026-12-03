@@ -1341,12 +1341,21 @@ test('Antigravity can be selected directly or through any task level and used as
   assert.equal(agents.antigravity.version, '1.5.23');
   assert.match(agents.antigravity.login_command, /acp --login --gemini-dir.*--app-data-dir antigravity-cli/);
   const common = { name: 'Temporary Antigravity project', brief: 'Check the Antigravity project through MCP.' };
-  const made = await tool('create_project', { ...common, agent: 'antigravity', model: 'fixture-flash', effort: 'high' });
+  const unsupported = await callTool('create_project', { ...common, agent: 'antigravity', effort: 'unoffered' });
+  assert.ok(unsupported.isError);
+  assert.match(unsupported.text, /does not offer that thinking level/);
+  const made = await tool('create_project', { ...common, agent: 'antigravity', model: 'fixture-flash', effort: 'minimal' });
   assert.equal(made.agent, 'antigravity');
   const project = await tool('get_project', { project: made.id });
   assert.equal(project.model, 'fixture-flash');
-  assert.equal(project.effort, 'high');
+  assert.equal(project.effort, 'minimal');
   assert.equal(project.limits_per_session.budget_usd, undefined);
+  const update = (effort) => call(desktop, 'PUT', `/api/projects/${made.id}`, { ...LOCAL, body: { effort } });
+  assert.equal((await update('unoffered')).status, 400);
+  assert.equal((await update('high')).json.effort, 'high');
+  const saved = await update('minimal');
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.limits.effort, 'minimal');
   const reply = await tool('send_message', { project: made.id, message: 'Say hello.' });
   assert.equal(reply.status, 'done');
   assert.match(reply.reply, /Antigravity reply 1/);
@@ -1354,19 +1363,22 @@ test('Antigravity can be selected directly or through any task level and used as
 
   const save = (task_levels) => call(desktop, 'PUT', '/api/settings', { ...LOCAL, body: { task_levels } });
   const levels = ['hard', 'medium', 'easy'];
-  const settings = (agent, backup) => Object.fromEntries(levels.map((level) => [level, { agent, backup }]));
+  const settings = (agent, backup, effort) => Object.fromEntries(levels.map((level) => [level, { agent, backup, effort }]));
   try {
+    assert.equal((await save(settings('antigravity', 'claude', 'unoffered'))).status, 400);
     for (const [agent, backup] of [['antigravity', 'claude'], ['claude', 'antigravity']]) {
-      assert.equal((await save(settings(agent, backup))).status, 200);
+      const { status, json } = await save(settings(agent, backup, agent === 'antigravity' ? 'minimal' : ''));
+      assert.equal(status, 200);
+      assert.equal(JSON.parse(json.task_levels).hard.effort, agent === 'antigravity' ? 'minimal' : '');
       const { antigravity, task_levels: facts } = await tool('status');
       assert.equal(antigravity.default_model, 'fixture-neon');
-      assert.deepEqual(antigravity.thinking_levels, ['low', 'high']);
+      assert.deepEqual(antigravity.thinking_levels, ['low', 'high', 'minimal']);
       for (const level of levels) {
         assert.equal(facts[level].backup, backup);
         const routed = await tool('create_project', { ...common, level });
         assert.equal(routed.agent, 'antigravity');
         assert.equal(routed.model, 'fixture-neon');
-        assert.equal(routed.effort, 'low');
+        assert.equal(routed.effort, agent === 'antigravity' ? 'minimal' : 'low');
         if (backup === 'antigravity') assert.match(routed.note, /backup Antigravity/);
         await tool('delete_project', { project: routed.id, confirm_name: routed.name, delete_files: true });
       }

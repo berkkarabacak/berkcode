@@ -47,7 +47,7 @@ legacy.exec(`
 legacy.close();
 
 const { db } = await import('../src/db.js');
-const { antigravityStatus, peekAntigravityStatus } = await import('../src/agents/antigravityInfo.js');
+const { antigravityCommand, antigravityStatus, peekAntigravityStatus } = await import('../src/agents/antigravityInfo.js');
 const { accountsFor, addAccount, accountDetails, extraAccountHome, removeAccount } = await import('../src/accounts.js');
 const { createProject, updateProject } = await import('../src/projects.js');
 const { activeRunId, sendMessage, stopRun } = await import('../src/runner.js');
@@ -95,6 +95,35 @@ async function finish(p, { runId }) {
 }
 const send = (p, message) => finish(p, sendMessage(p.id, message));
 
+test('finds agy on PATH or in the home bin and ignores the Antigravity editor launcher', (t) => {
+  for (const key of ['PATH', 'RUNNER_ANTIGRAVITY_COMMAND', 'HOME', 'USERPROFILE']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const bin = path.join(tmp, 'editor-bin');
+  const localBin = path.join(tmp, '.local', 'bin');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(localBin, { recursive: true });
+  process.env.PATH = bin;
+  process.env.HOME = process.env.USERPROFILE = tmp;
+  delete process.env.RUNNER_ANTIGRAVITY_COMMAND;
+  const editor = process.platform === 'win32' ? 'antigravity.exe' : 'antigravity';
+  fs.writeFileSync(path.join(bin, editor), '');
+  fs.writeFileSync(path.join(localBin, editor), '');
+  assert.equal(antigravityCommand(), null);
+
+  const name = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const local = path.join(localBin, name);
+  fs.writeFileSync(local, '');
+  assert.equal(antigravityCommand().command, local);
+  const cli = path.join(bin, name);
+  fs.writeFileSync(cli, '');
+  assert.equal(antigravityCommand().command, cli);
+});
+
 test('adds the Antigravity account without changing Gemini rows or reusing retired IDs', () => {
   assert.deepEqual(accountsFor('gemini').map((a) => [a.id, a.label, a.position, a.rest_until, a.reset_known]), [
     [3, 'Main', 0, null, 0], [5, 'Work', 1, 1900000000000, 1],
@@ -117,7 +146,7 @@ test('checks version and discovers models and thinking levels on a private copy 
   assert.equal(status.preferredModel, 'fixture-neon');
   assert.equal(status.defaultEffort, 'low');
   assert.deepEqual(status.models, [{ id: 'fixture-neon', name: 'Fixture Neon' }, { id: 'fixture-flash', name: 'Fixture Flash' }]);
-  assert.deepEqual(status.thinkingLevels, [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }]);
+  assert.deepEqual(status.thinkingLevels, [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'minimal', name: 'Minimal' }]);
   const probe = events().find(({ method }) => method === 'acp');
   assert.notEqual(probe.home, home);
   assert.equal(probe.shellHome, process.env.HOME);
@@ -128,7 +157,38 @@ test('checks version and discovers models and thinking levels on a private copy 
   assert.equal(events().at(-1).method, 'session/close');
 });
 
+test('lets agy finish saving after stdin ends', async () => {
+  const p = project('graceful-close');
+  process.env.FAKE_AGY_SLOW_CLOSE = '1';
+  try {
+    const run = await send(p, 'Say hello.');
+    assert.equal(run.status, 'success', run.error);
+    assert.equal(events().at(-2).method, 'session/close');
+    assert.equal(events().at(-1).method, 'closed cleanly');
+    assert.equal(events().at(-1).sessionId, run.session_id);
+  } finally {
+    delete process.env.FAKE_AGY_SLOW_CLOSE;
+  }
+});
+
+test('reports the last three startup diagnostics with credentials and the memory address removed', async () => {
+  const p = project('startup-error');
+  process.env.FAKE_AGY_STARTUP_ERROR = '1';
+  try {
+    const run = await send(p, 'Say hello.');
+    assert.equal(run.status, 'failed');
+    assert.match(run.error, /stopped \(exit code 1\)/);
+    assert.match(run.error, /Could not open the project profile\./);
+    assert.match(run.error, /Authorization code: \[redacted\]/);
+    assert.match(run.error, /Project memory at \[memory address\]/);
+    assert.doesNotMatch(JSON.stringify(logs(run.id)), /fake-(?:authorization|access|callback)-value|\/mcp\/|Older diagnostic line/);
+  } finally {
+    delete process.env.FAKE_AGY_STARTUP_ERROR;
+  }
+});
+
 test('runs a chat with memory, takes a queued turn, resumes later and updates usage', async () => {
+  const firstEvent = events().length;
   const p = project('whole-chat', { model: 'fixture-flash', effort: 'high' });
   const start = sendMessage(p.id, '[fake:wait] [fake:build] Build the project.');
   await until(() => logs(start.runId).some((row) => row.content.includes('Antigravity started a new session')));
@@ -148,7 +208,7 @@ test('runs a chat with memory, takes a queued turn, resumes later and updates us
   assert.equal(followed.session_mode, 'resumed');
   assert.equal(followed.summary, '[memory address]');
   assert.doesNotMatch(JSON.stringify(logs(followed.id)), /\/mcp\/[0-9a-f]{48}/);
-  const current = events();
+  const current = events().slice(firstEvent);
   assert.ok(current.some((event) => event.method === 'session/new' && /Claude Agent Runner/.test(event.append)));
   assert.ok(current.some((event) => event.method === 'session/resume' && /Claude Agent Runner/.test(event.append)));
   assert.deepEqual(current.filter((event) => event.method === 'session/set_config_option').map(({ id, value }) => [id, value]),
@@ -222,6 +282,7 @@ test('separates capacity from quota, honors the reset time and switches only whe
     const capacity = await send(p, '[fake:capacity] Try it.');
     assert.equal(capacity.status, 'failed');
     assert.match(capacity.error, /no capacity/i);
+    assert.doesNotMatch(capacity.error, /Fixture capacity diagnostic/);
     assert.equal((await accountDetails(main)).state, 'ready');
 
     assert.equal(getSetting('switch_accounts_on_limit'), false);

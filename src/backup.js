@@ -26,7 +26,7 @@ import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from '
 import { previewSchedule } from './scheduler.js';
 import { STORED_EXTENSIONS } from './restorePoints.js';
 import { DEFAULT_TASK_PROMPT } from './templates.js';
-import { LEVELS, LEVEL_LABELS, parseTaskLevels } from '../public/js/taskLevels.js';
+import { LEVELS, LEVEL_LABELS, parseTaskLevels, validEffortId } from '../public/js/taskLevels.js';
 
 export const BACKUP_APP = 'claude-agent-runner';
 export const BACKUP_FORMAT = 1;
@@ -535,7 +535,8 @@ function cleanRecord(raw) {
       agent,
       task_prompt: typeof raw.task_prompt === 'string' && raw.task_prompt.trim() ? raw.task_prompt : DEFAULT_TASK_PROMPT,
       model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null,
-      effort: efforts ? (efforts.options.includes(raw.effort) ? raw.effort : efforts.default) : null,
+      effort: agent === 'antigravity' ? (validEffortId(raw.effort) ? raw.effort : null) :
+        efforts ? (efforts.options.includes(raw.effort) ? raw.effort : efforts.default) : null,
       provider_sort: agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(raw.provider_sort) ? raw.provider_sort : 'automatic',
       schedule: cleanSchedule(raw.schedule, timezone),
       timezone,

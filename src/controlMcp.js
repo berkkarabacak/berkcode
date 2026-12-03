@@ -27,7 +27,7 @@ import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePat
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
-import { taskDefaultEffort, taskDefaultModel, taskAgent, validTaskEffort } from '../public/js/taskLevels.js';
+import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
@@ -530,9 +530,9 @@ function buildServer(helpers, viewOnly) {
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
       model: z.string().optional().describe('A model ID from status. Overrides the model chosen by the level.'),
       effort: z
-        .enum([...new Set(Object.values(EFFORTS).flatMap(({ options }) => options))])
+        .string().min(1).max(MAX_EFFORT_ID_LENGTH).refine(validEffortId)
         .optional()
-        .describe(`Thinking effort for kimi (${KIMI_EFFORTS.join(', ')}, default max) codex (${CODEX_EFFORTS.join(', ')}, default high), or antigravity (${EFFORTS.antigravity.options.join(', ')}, as offered by the model).`),
+        .describe(`Thinking effort for Kimi (${KIMI_EFFORTS.join(', ')}, default max), ChatGPT (${CODEX_EFFORTS.join(', ')}, default high), or Antigravity (${EFFORTS.antigravity.options.join(', ')}, plus other levels shown in status).`),
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },

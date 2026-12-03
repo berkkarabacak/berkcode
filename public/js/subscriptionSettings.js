@@ -20,7 +20,7 @@ const cli = {
 
 const notes = {
   gemini: 'Personal Google accounts (free, Google AI Pro and Ultra) can no longer use Gemini CLI. Use Antigravity instead. Gemini CLI still works with Gemini Code Assist Standard and Enterprise.',
-  antigravity: "Uses your Google AI plan through Google's Antigravity CLI. Use it for your own work only: Google does not allow sharing one plan with other people.",
+  antigravity: 'Use it for your own work only: Google does not allow sharing one plan with other people.',
 };
 
 export function subscriptionSettingsHtml(page) {

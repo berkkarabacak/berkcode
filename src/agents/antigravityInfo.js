@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { DATA_DIR, TMP_DIR } from '../paths.js';
 import { SERVER_MODE } from '../serverMode.js';
@@ -25,15 +26,11 @@ export function antigravityCommand() {
     const [command, ...args] = JSON.parse(process.env.RUNNER_ANTIGRAVITY_COMMAND);
     return { command, args };
   }
-  const names = process.platform === 'win32' ? ['agy.exe', 'antigravity.exe'] : ['agy', 'antigravity'];
-  for (const dir of String(process.env.PATH ?? '').split(path.delimiter).filter(Boolean)) {
-    for (const name of names) {
-      const candidate = path.join(dir.replace(/^"(.*)"$/, '$1'), name);
-      if (fs.existsSync(candidate)) return { command: candidate, args: [] };
-    }
-  }
-  for (const name of names) {
-    const candidate = path.join(os.homedir(), '.local', 'bin', name);
+  const name = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const dirs = String(process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  dirs.push(path.join(os.homedir(), '.local', 'bin'));
+  for (const dir of dirs) {
+    const candidate = path.join(dir.replace(/^"(.*)"$/, '$1'), name);
     if (fs.existsSync(candidate)) return { command: candidate, args: [] };
   }
   return null;
@@ -120,10 +117,15 @@ export function installAntigravityLogin(home, stagedHome) {
 export function openAntigravity(cmd, home, cwd, handlers = {}) {
   const child = spawn(cmd.command, [...cmd.args, 'acp', '--process-per-session', '--dangerously-skip-permissions',
     '--disable-telemetry', '--log-file', os.devNull, ...antigravityHomeArgs(home)], {
-    cwd, env: antigravityEnv(), detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    cwd, env: antigravityEnv(), detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const stderrTail = [];
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderrTail.push(chunk);
+    if (stderrTail.length > 30) stderrTail.shift();
   });
   const rpc = new JsonRpcConnection(child, { ...handlers, name: 'Antigravity CLI' });
-  return { rpc, child };
+  return { rpc, child, stderrTail };
 }
 
 export async function initializeAntigravity(rpc, timeout) {
@@ -136,25 +138,20 @@ export async function initializeAntigravity(rpc, timeout) {
   return caps;
 }
 
-export async function closeAntigravity({ rpc, child }, caps, sessionId) {
+export async function closeAntigravity({ rpc, child }, caps, sessionId, { quick = false } = {}) {
   try {
     if (sessionId && caps?.sessionCapabilities?.close) await rpc.request('session/close', { sessionId }, 2500).catch(() => {});
   } finally {
     child.stdin.end();
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      await new Promise((resolve) => {
-        const done = () => {
-          clearTimeout(timer);
-          child.off('close', done);
-          resolve();
-        };
-        const timer = setTimeout(done, 3000);
-        child.once('close', done);
-        killTree(child, { group: true });
-      });
-    } else {
-      killTree(child, { group: true });
+    if (!quick && child.pid && child.exitCode === null && child.signalCode === null) {
+      // Wait for agy to save the session. Workers can keep the pipes open after agy exits.
+      await once(child, 'exit', { signal: AbortSignal.timeout(3000) }).catch(() => {});
     }
+    const drained = child.pid && !(child.stdout.closed && child.stderr.closed)
+      ? once(child, 'close', { signal: AbortSignal.timeout(3000) }).catch(() => {})
+      : null;
+    killTree(child, { group: true });
+    await drained;
   }
 }
 
@@ -202,8 +199,8 @@ async function check(home = antigravityHome()) {
       fs.copyFileSync(cliFile(home, file), target);
     }
     connection = openAntigravity(cmd, probe, cwd);
-    caps = await initializeAntigravity(connection.rpc, 6000);
-    const session = await connection.rpc.request('session/new', { cwd, mcpServers: [] }, 10_000);
+    caps = await initializeAntigravity(connection.rpc, 30_000);
+    const session = await connection.rpc.request('session/new', { cwd, mcpServers: [] }, 30_000);
     sessionId = session?.sessionId;
     if (!sessionId) throw new Error('Antigravity did not open a session.');
     const model = antigravityOption(session.configOptions, 'model');
@@ -215,7 +212,7 @@ async function check(home = antigravityHome()) {
       ...status, message: 'Antigravity sign-in could not be checked. Check the CLI installation and press Check again.',
     };
   } finally {
-    if (connection) await closeAntigravity(connection, caps, sessionId);
+    if (connection) await closeAntigravity(connection, caps, sessionId, { quick: true });
     if (probe) {
       try { fs.rmSync(probe, { recursive: true, force: true, maxRetries: 2 }); } catch { /* The probe directory is private. */ }
     }
