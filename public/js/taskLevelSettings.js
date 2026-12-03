@@ -1,5 +1,5 @@
 import { $, $$, api, esc } from './util.js';
-import { AGENTS, EFFORTS } from './agents.js';
+import { AGENTS, EFFORTS, EFFORT_LABELS } from './agents.js';
 import { agentStatusHtml } from './newProject.js';
 import { openRouterModelHtml, wireOpenRouterModel } from './openrouter.js';
 import { pageRow, settingsSection } from './settingsUi.js';
@@ -12,6 +12,11 @@ const agentOptions = (current, exclude) =>
   AGENTS.filter(({ id }) => id !== exclude).map(({ id, label }) => option(id, label, current)).join('');
 
 const defaultLabel = (value) => value ? `Default (${value})` : 'Default';
+function defaultEffortLabel(agent, status, model) {
+  const label = EFFORT_LABELS[agent][taskDefaultEffort(agent, status, model)];
+  return label ? `Default: ${label.split(' (')[0]}` : 'Default';
+}
+
 const selectField = (id, name, label, options) =>
   `<label for="${id}">${label}</label><select id="${id}" name="${name}">${options}</select>`;
 
@@ -24,8 +29,8 @@ function modelControls(level, { agent, model, effort }, status) {
     (model && !models.some(({ id }) => id === model) ? option(model, model, model) : '') +
     models.map(({ id, name, display_name }) => option(id, name || display_name || id, model)).join('');
   const efforts = EFFORTS[agent];
-  const effortOptions = efforts ? option('', defaultLabel(taskDefaultEffort(agent, status, model)), effort) +
-    efforts.options.map((value) => option(value, value, effort)).join('') : '';
+  const effortOptions = efforts ? option('', defaultEffortLabel(agent, status, model), effort) +
+    efforts.options.map((value) => option(value, EFFORT_LABELS[agent][value], effort)).join('') : '';
   return selectField(`${prefix}-model`, 'model', 'Model', modelOptions) +
     (efforts ? selectField(`${prefix}-effort`, 'effort', 'Thinking effort', effortOptions) : '');
 }
@@ -57,6 +62,7 @@ export function taskLevelsPage({ settings }) {
 }
 
 export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSetting = api, onSave }) {
+  const document = root.ownerDocument;
   let levels = parseTaskLevels(settings.task_levels);
   let info;
   let busy = false;
@@ -79,7 +85,7 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
     for (const level of LEVELS) {
       if (levels[level].agent !== 'openrouter') showModels(level);
     }
-    if (focused && document.activeElement === document.body) root.ownerDocument.getElementById(focused)?.focus({ preventScroll: true });
+    if (focused && document.activeElement === document.body) document.getElementById(focused)?.focus({ preventScroll: true });
     updateModels = false;
   };
   for (const level of LEVELS) wireOpenRouterModel(controls(level));
@@ -99,10 +105,12 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
     const previous = levels[level];
     if (previous[field] === input.value) return;
     const entry = { ...previous, [field]: input.value };
-    if (field === 'agent') {
+    const backupSelect = field === 'agent' ? $(`#task-${level}-backup`, root) : null;
+    if (backupSelect) {
       entry.model = '';
       entry.effort = '';
-      if (entry.backup === entry.agent) entry.backup = '';
+      if (entry.backup === entry.agent) entry.backup = previous.agent;
+      backupSelect.innerHTML = backupOptions(entry);
     }
     const status = $('[data-save-status]', input.closest('.setting-row'));
     const message = (text, style = '') => {
@@ -121,14 +129,14 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
       const saved = await saveSetting('PUT', '/api/settings', { task_levels: { ...levels, [level]: entry } });
       levels = parseTaskLevels(saved.task_levels);
       if (!root.isConnected) return;
-      if (field === 'agent') {
+      if (backupSelect) {
         showModels(level);
         showReadiness(level);
-        $(`#task-${level}-backup`, root).innerHTML = backupOptions(levels[level]);
+        backupSelect.innerHTML = backupOptions(levels[level]);
       }
       if (field === 'model') {
         const effort = $('select[name=effort]', controls(level));
-        if (effort) effort.options[0].text = defaultLabel(taskDefaultEffort(entry.agent, info?.[entry.agent], entry.model));
+        if (effort) effort.options[0].text = defaultEffortLabel(entry.agent, info?.[entry.agent], entry.model);
       }
       message('Saved', 'ok');
       const timer = setTimeout(() => message(''), 2500);
@@ -137,6 +145,7 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
       onSave?.('task_levels', saved.task_levels);
     } catch (error) {
       input.value = previous[field];
+      if (backupSelect) backupSelect.innerHTML = backupOptions(previous);
       message(error.message, 'bad');
     } finally {
       busy = false;

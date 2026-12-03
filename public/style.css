@@ -975,6 +975,7 @@ body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
 .task-level-readiness .field-msg { margin: 0; }
 @media (min-width: 761px) {
   .settings-page[data-settings-page="task-levels"] .setting-row { grid-template-columns: minmax(0, 1fr) min(50%, 300px); }
+  .setting-row:has(.task-level-controls) { align-items: start; }
 }
 .settings-page progress {
   display: block;

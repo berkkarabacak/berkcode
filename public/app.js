@@ -13,7 +13,7 @@ import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
 import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from './js/newProject.js';
 import { parseTaskLevels } from './js/taskLevels.js';
-import { AGENTS } from './js/agents.js';
+import { AGENTS, EFFORT_LABELS } from './js/agents.js';
 import { settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
 import { settingsNavigation, revealSetting } from './js/settingsNav.js';
 import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/settingsPages.js';
@@ -1707,17 +1707,15 @@ function loadAgent(agent, refresh = false) {
 
 const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;
 
-/** ChatGPT's reasoning levels; each model offers some of them. */
-const CODEX_EFFORT_LABELS = { low: 'Low (fastest)', medium: 'Medium', high: 'High (recommended)', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra (slowest)' };
-
 /** The reasoning levels the chosen ChatGPT model offers (all of them while the model list is unknown). */
 function codexEffortOptions(codex, modelId, current, keepCurrent = false) {
+  const labels = EFFORT_LABELS.codex;
   const model = codex?.models?.find((m) => m.id === (modelId || codex?.preferredModel));
-  const offered = (model?.efforts ?? []).filter((e) => CODEX_EFFORT_LABELS[e]);
-  const levels = offered.length ? offered : Object.keys(CODEX_EFFORT_LABELS);
-  if (keepCurrent && CODEX_EFFORT_LABELS[current] && !levels.includes(current)) levels.push(current);
+  const offered = (model?.efforts ?? []).filter((e) => labels[e]);
+  const levels = offered.length ? offered : Object.keys(labels);
+  if (keepCurrent && labels[current] && !levels.includes(current)) levels.push(current);
   const selected = levels.includes(current) ? current : levels.includes('high') ? 'high' : model?.defaultEffort ?? levels[0];
-  return levels.map((e) => `<option value="${e}" ${e === selected ? 'selected' : ''}>${CODEX_EFFORT_LABELS[e]}</option>`).join('');
+  return levels.map((e) => `<option value="${e}" ${e === selected ? 'selected' : ''}>${labels[e]}</option>`).join('');
 }
 
 /** Keeps the reasoning levels in line with the chosen ChatGPT model. */
@@ -1767,7 +1765,7 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
   return `<div class="row" style="gap:28px;align-items:flex-start">
       <div><label>Kimi model</label><select name="model">${options.join('')}</select>
         ${kimi && kimi.loggedIn && !kimi.hasK31 ? '<div class="muted small">K3.1 Pro is missing. <a href="#/settings/kimi">Sign in again from Kimi settings</a> to refresh the model list.</div>' : ''}</div>
-      <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${e === 'max' ? 'Max (best results)' : e === 'high' ? 'High' : 'Low (fastest)'}</option>`).join('')}</select></div>
+      <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${EFFORT_LABELS.kimi[e]}</option>`).join('')}</select></div>
     </div>`;
 }
 

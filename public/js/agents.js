@@ -11,6 +11,22 @@ export const EFFORTS = {
   codex: { options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default: 'high' },
 };
 
+export const EFFORT_LABELS = {
+  codex: {
+    low: 'Low (fastest)',
+    medium: 'Medium',
+    high: 'High (recommended)',
+    xhigh: 'Extra high',
+    max: 'Max',
+    ultra: 'Ultra (slowest)',
+  },
+  kimi: {
+    low: 'Low (fastest)',
+    high: 'High',
+    max: 'Max (best results)',
+  },
+};
+
 export function agentProblem(agent, status) {
   if (!status) return 'unknown';
   if (agent === 'claude' || agent === 'openrouter') {
