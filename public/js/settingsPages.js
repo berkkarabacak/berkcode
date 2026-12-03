@@ -328,7 +328,7 @@ function movePage() {
       detail: '<span class="mono" id="app-folder">Checking…</span>',
     }),
     pageRow('move', 'start', {
-      detail: '<p class="settings-note">A desktop icon is created there. If you use ChatGPT, Kimi, Gemini or Antigravity, open Settings on the other computer to check each agent’s sign-in.</p>',
+      detail: '<p class="settings-note">A desktop icon is created there. If you use ChatGPT, Kimi or Antigravity, open Settings on the other computer to check each agent’s sign-in.</p>',
     }),
   ].join(''), 'The app folder holds your settings, API key, history, memory and its own project folders. To move to the web version, use <a href="#/settings/backup">Backup and restore</a>.') +
     settingsSection('Project folders', pageRow('move', 'outside-folders', { detail: '<div id="outside-projects"></div>' }));
@@ -414,7 +414,6 @@ const pages = {
   'task-levels': taskLevelsPage,
   chatgpt: () => subscriptionSettingsHtml('chatgpt'),
   kimi: () => subscriptionSettingsHtml('kimi'),
-  gemini: () => subscriptionSettingsHtml('gemini'),
   antigravity: () => subscriptionSettingsHtml('antigravity'),
   claude: (context) => paidAgentPage('claude', context),
   openrouter: (context) => paidAgentPage('openrouter', context),
@@ -449,7 +448,7 @@ export function wireSettingsPage(root, page, context) {
     $('#appearance', root).addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
   }
   if (page === 'task-levels') wireTaskLevelSettings(root, context);
-  if (['chatgpt', 'kimi', 'gemini', 'antigravity'].includes(page)) wireSubscriptionSettings(root, page, context);
+  if (['chatgpt', 'kimi', 'antigravity'].includes(page)) wireSubscriptionSettings(root, page, context);
   if (page === 'claude' || page === 'openrouter') {
     updateSpending(root, page, context);
     if (page === 'claude') {

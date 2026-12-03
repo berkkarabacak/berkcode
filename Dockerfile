@@ -1,7 +1,7 @@
 # Claude Agent Runner, web version (server mode). See deploy/HANDOVER.md.
 # Everything that must survive an update lives in the /data volume: the app's database and backups, the projects,
 # and the agents' home (Kimi's login and sessions, npm and git settings), with ChatGPT's login and sessions (Codex) in
-# /data/app/codex, Gemini in /data/app/gemini and Antigravity in /data/app/antigravity.
+# /data/app/codex and Antigravity in /data/app/antigravity.
 FROM node:24-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -55,10 +55,9 @@ RUN set -eu; \
 # OpenAI's Codex CLI for the ChatGPT agent, the version the app was tested with; its login lives in the volume
 # (CODEX_HOME below).
 ARG CODEX_VERSION=0.172.0
-ARG GEMINI_VERSION=0.71.1
 RUN npm install -g --fetch-retries=5 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=60000 \
-       "@openai/codex@${CODEX_VERSION}" "@google/gemini-cli@${GEMINI_VERSION}" \
- && npm cache clean --force && codex --version && gemini --version
+       "@openai/codex@${CODEX_VERSION}" \
+ && npm cache clean --force && codex --version
 
 # The app runs as an unprivileged user with its home in the volume (uid 10001: no user of that number on the host).
 RUN groupadd --gid 10001 runner && useradd --uid 10001 --gid runner --home-dir /data/home --no-create-home --shell /bin/bash runner
@@ -78,7 +77,6 @@ ENV NODE_ENV=production \
     KIMI_CODE_NO_AUTO_UPDATE=1 \
     RUNNER_CODEX_HOME=/data/app/codex \
     CODEX_HOME=/data/app/codex \
-    GEMINI_CLI_HOME=/data/app/gemini \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
     RUNNER_ANTIGRAVITY_HOME=/data/app/antigravity
 

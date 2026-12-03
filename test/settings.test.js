@@ -21,7 +21,7 @@ function ids(html) {
 test('every settings menu item renders a titled page in the shared order', () => {
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
-    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'gemini', 'antigravity', 'claude', 'openrouter', 'github', 'claude-code',
+    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'claude', 'openrouter', 'github', 'claude-code',
     'password', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
@@ -43,7 +43,6 @@ test('existing controls and check targets are on the page that uses them', () =>
     general: ['settings-form', 'account-switch-warning'],
     chatgpt: ['codex-check', 'codex-info', 'codex-actions', 'codex-accounts'],
     kimi: ['kimi-check', 'kimi-info', 'kimi-actions', 'kimi-accounts'],
-    gemini: ['gemini-settings'],
     antigravity: ['antigravity-check', 'antigravity-info', 'antigravity-actions', 'antigravity-accounts'],
     claude: ['test-key', 'key-msg'],
     openrouter: ['openrouter-settings', 'openrouter-key', 'openrouter-run-budget', 'openrouter-monthly-cap'],
@@ -61,8 +60,6 @@ test('existing controls and check targets are on the page that uses them', () =>
     const rendered = ids(html);
     for (const id of expected) assert.ok(rendered.includes(id), `${page} renders #${id}`);
   }
-  for (const target of ['check', 'info', 'sign-in', 'accounts']) assert.match(settingsPageHtml('gemini', desktop), new RegExp(`data-gemini-${target}`));
-  assert.match(settingsPageHtml('gemini', desktop), /Personal Google accounts .*Use Antigravity instead./);
   const antigravity = settingsPageHtml('antigravity', web);
   assert.match(antigravity, /Use it for your own work only: Google does not allow sharing one plan with other people\./);
   assert.equal(antigravity.match(/Uses your Google AI plan through/g)?.length, 1);
@@ -189,7 +186,7 @@ test('account and ZIP controls keep their IDs when the server returns data', asy
   assert.ok(ids(zip['#share-result'].innerHTML).includes('share-show'));
   assert.deepEqual(requests, [
     ['GET', '/api/agents/codex/accounts'], ['GET', '/api/agents/kimi/accounts'],
-    ['GET', '/api/agents/gemini/accounts'], ['GET', '/api/agents/antigravity/accounts'], ['POST', '/api/share-copy'],
+    ['GET', '/api/agents/antigravity/accounts'], ['POST', '/api/share-copy'],
   ]);
 });
 
@@ -206,6 +203,7 @@ test('search finds row names, descriptions and keywords and skips unavailable co
   assert.deepEqual(searchSettings('port', web), []);
   assert.deepEqual(searchSettings('sign-in password', desktop), []);
   assert.deepEqual(searchSettings('unknown_setting_xyz', web), []);
+  assert.deepEqual(searchSettings('Gemini', web), []);
 });
 
 test('Task levels has searchable rows and only offers other agents as backups', () => {
@@ -281,9 +279,9 @@ test('choosing the backup as the primary swaps both agents in one save and rever
 });
 
 test('agent dots use cached CLI results and saved-key flags', () => {
-  const cached = { gemini: { installed: true, loggedIn: true }, codex: { installed: true, loggedIn: false }, kimi: { installed: false } };
+  const cached = { antigravity: { installed: true, loggedIn: true }, codex: { installed: true, loggedIn: false }, kimi: { installed: false } };
   const settings = { has_api_key: true, openrouter_key_masked: '' };
-  assert.equal(agentReadiness('gemini', settings, cached)[0], 'ready');
+  assert.equal(agentReadiness('antigravity', settings, cached)[0], 'ready');
   assert.equal(agentReadiness('codex', settings, cached)[0], 'needed');
   assert.equal(agentReadiness('kimi', settings, cached)[0], 'missing');
   assert.equal(agentReadiness('claude', settings, cached)[0], 'ready');
@@ -300,7 +298,7 @@ test("ChatGPT's installed version does not include the program path", () => {
 });
 
 test('uninstalled CLIs show installation without sign-in controls in status or account rows', async (t) => {
-  for (const page of ['chatgpt', 'kimi', 'gemini']) {
+  for (const page of ['chatgpt', 'kimi', 'antigravity']) {
     const info = { installed: false, loggedIn: false, path: '/missing/cli', install_command: 'install the CLI' };
     const status = statusRows(page, info);
     assert.match(status, /Not installed/);

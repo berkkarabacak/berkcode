@@ -5,21 +5,19 @@ import { DATA_DIR } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
 import { codexHome, codexStatus, invalidateCodexStatus } from './agents/codexInfo.js';
 import { kimiStatus, invalidateKimiStatus } from './agents/kimiInfo.js';
-import { geminiHome, geminiLoginCommand, geminiStatus, invalidateGeminiStatus } from './agents/geminiInfo.js';
 import { antigravityHome, antigravityLoginCommand, antigravityStatus, invalidateAntigravityStatus } from './agents/antigravityInfo.js';
 
 const checks = new Map([
   ['codex', { status: codexStatus, invalidate: invalidateCodexStatus }],
   ['kimi', { status: kimiStatus, invalidate: invalidateKimiStatus }],
-  ['gemini', { status: geminiStatus, invalidate: invalidateGeminiStatus }],
   ['antigravity', { status: antigravityStatus, invalidate: invalidateAntigravityStatus }],
 ]);
 export const isAccountAgent = (agent) => checks.has(agent);
 
 const list = db.prepare('SELECT * FROM agent_accounts WHERE agent = ? ORDER BY position, id');
 const find = db.prepare('SELECT * FROM agent_accounts WHERE agent = ? AND id = ?');
-export const accountsFor = (agent) => list.all(agent);
-export const getAccount = (agent, id) => find.get(agent, id);
+export const accountsFor = (agent) => isAccountAgent(agent) ? list.all(agent) : [];
+export const getAccount = (agent, id) => isAccountAgent(agent) ? find.get(agent, id) : undefined;
 export const extraAccountHome = (account) => account.is_main ? undefined : path.join(DATA_DIR, 'accounts', account.agent, String(account.id));
 export const isResting = (account, at = Date.now()) => account.rest_until > at;
 
@@ -27,6 +25,7 @@ const accountError = (status, message) => Object.assign(new Error(message), { st
 const labelLimit = 60;
 
 export function addAccount(agent, rawLabel) {
+  if (!isAccountAgent(agent)) throw accountError(404, 'This agent has no subscription accounts.');
   const label = typeof rawLabel === 'string' ? rawLabel.trim() : '';
   if (!label || label.length > labelLimit || /[\p{Cc}]/u.test(label)) {
     throw accountError(400, `Enter an account name of 1 to ${labelLimit} characters.`);
@@ -115,7 +114,6 @@ export async function selectAccount(agent, { attempted, stopped, preferredId }) 
 }
 
 function loginCommand(account) {
-  if (account.agent === 'gemini') return geminiLoginCommand(extraAccountHome(account) ?? geminiHome(), SERVER_MODE);
   if (account.agent === 'antigravity') return antigravityLoginCommand(extraAccountHome(account) ?? antigravityHome(), SERVER_MODE);
   const codex = account.agent === 'codex';
   const key = codex ? 'CODEX_HOME' : 'KIMI_CODE_HOME';

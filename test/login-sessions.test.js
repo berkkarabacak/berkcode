@@ -7,13 +7,12 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { geminiLoginOutput } from '../src/agents/geminiLoginOutput.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-login-sessions-'));
 // Starting a fresh Node process, especially the first one on Windows, can take several seconds.
 const loginTimeout = process.platform === 'win32' ? 30_000 : 5_000;
-const agents = ['codex', 'kimi', 'gemini', 'antigravity'];
+const agents = ['codex', 'kimi', 'antigravity'];
 const servers = [];
 let web;
 let desktop;
@@ -43,7 +42,6 @@ async function startServer(name, webMode) {
     RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
     RUNNER_LOGIN_TIMEOUT_MS: String(loginTimeout),
     RUNNER_CODEX_HOME: path.join(data, 'codex'),
-    RUNNER_GEMINI_HOME: path.join(data, 'gemini'),
     KIMI_CODE_HOME: path.join(data, 'kimi'),
     FAKE_CODEX_AUTH: '0',
     FAKE_KIMI_AUTH: '1',
@@ -138,51 +136,9 @@ after(async () => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
 });
 
-test('Gemini reads the URL and paste prompt through fragmented ConPTY redraws', () => {
-  const link = 'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=fake';
-  const title = 'C:\\Program Files\\nodejs\\node.exe';
-  for (const end of ['\x07', '\x1b\\']) {
-    const raw = 'Please visit the following URL:\x1b[2;1H' + link + '\x1b]0;' + title + end +
-      '\x1b[?25l\x1b[3;1HEnter the author\x1b[4;1Hization code: ';
-    // The title, its terminator, the cursor moves, and the URL can each span writes.
-    for (let split = 0; split <= raw.length; split++) {
-      const read = geminiLoginOutput();
-      const parts = [read(raw.slice(0, split)), read(raw.slice(split))];
-      assert.deepEqual(parts.map((part) => part.link).filter(Boolean), [link]);
-      assert.equal(parts.filter((part) => part.needsCode).length, 1);
-      assert.equal(parts.map((part) => part.text).join(''),
-        'Please visit the following URL:\n' + link + '\n\nEnter the author\nization code: ');
-    }
-  }
-});
-
-test('Gemini accepts only allowlisted Google links and waits for a new prompt on retry', () => {
-  const read = geminiLoginOutput();
-  const link = 'https://accounts.google.com/o/oauth2/v2/auth?state=fake';
-  const prompt = 'Enter the authorization code: ';
-  for (const invalid of [
-    link.replace('https:', 'http:'),
-    link.replace('.google.com', '.google.com.example.test'),
-    link.replace('/auth?', '/other?'),
-    link + '&access_token=fake-token',
-    link + '#fragment',
-    '\x1b]0;' + link + '\x07',
-  ]) {
-    assert.deepEqual(read(invalid + '\n' + prompt), { text: invalid.startsWith('\x1b]') ? '\n\n' + prompt : invalid + '\n' + prompt,
-      link: undefined, needsCode: false });
-  }
-  assert.equal(read(link + '\n').needsCode, false, 'earlier prompts do not count for a new link');
-  assert.equal(read(prompt).needsCode, true);
-  assert.equal(read(link + '\n' + prompt).needsCode, false, 'an earlier challenge redrawn after submission does not count');
-  const retry = read(link + '-retry\x1b[2;1HEnter the author\r\nization code: ');
-  assert.equal(retry.link, link + '-retry');
-  assert.equal(retry.needsCode, true);
-});
-
 for (const [agent, host, code] of [
   ['codex', 'auth.openai.com', 'ABCD-EFGH'],
   ['kimi', 'www.kimi.ai', 'JKLM-NPQR'],
-  ['gemini', 'accounts.google.com', undefined],
 ]) {
   test(`${agent} signs in through its CLI and refreshes the account's cached status`, async () => {
     const [main] = await rowsFor(web, agent, cookie);
@@ -191,23 +147,15 @@ for (const [agent, host, code] of [
     const started = await call(web, 'POST', url, { cookie });
     assert.equal(started.headers.get('cache-control'), 'no-store');
     assert.equal(started.json.state, 'starting');
-    const challenge = await waitFor(web, url, cookie, agent === 'gemini' ? 'needs_code' : 'waiting_for_user');
+    const challenge = await waitFor(web, url, cookie, 'waiting_for_user');
     assert.equal(new URL(challenge.link).hostname, host);
     assert.equal(challenge.code, code);
     assert.ok(challenge.instructions);
     const { home, pid } = record(web, agent);
     assert.equal(home, path.join(web.data, agent));
 
-    if (agent === 'gemini') {
-      const bad = await call(web, 'POST', url + '/code', { cookie, body: { code: 'fake\nsecond command' } });
-      assert.equal(bad.status, 400);
-      const accepted = await call(web, 'POST', url + '/code', { cookie, body: { code: '4/correct-google-code' } });
-      assert.equal(accepted.json.state, 'waiting_for_user');
-      assert.ok(!accepted.text.includes('4/correct-google-code'));
-    } else {
-      assert.equal((await call(web, 'POST', url + '/code', { cookie, body: { code: 'ignored' } })).status, 409);
-      act(web, agent, 'finish');
-    }
+    assert.equal((await call(web, 'POST', url + '/code', { cookie, body: { code: 'ignored' } })).status, 409);
+    act(web, agent, 'finish');
     const done = await waitFor(web, url, cookie, 'done');
     assert.deepEqual(done, { state: 'done', identity: `${agent}@example.test` });
     assert.equal((await rowsFor(web, agent, cookie))[0].state, 'ready');
@@ -245,41 +193,6 @@ test('an extra account uses its own CLI home and cancellation kills its process'
   assert.ok(fs.existsSync(path.join(home, 'fake-logged-in')));
 });
 
-test('Gemini retries a code and keeps the existing login until a replacement succeeds', async () => {
-  const [main] = await rowsFor(web, 'gemini', cookie);
-  const url = accountUrl('gemini', main.id);
-  const mainHome = path.join(web.data, 'gemini');
-  const credentials = path.join(mainHome, '.gemini', 'oauth_creds.json');
-  fs.writeFileSync(credentials, JSON.stringify({ refresh_token: 'original-fake-token' }));
-  await call(web, 'POST', url, { cookie });
-  const first = await waitFor(web, url, cookie, 'needs_code');
-  const staged = record(web, 'gemini').home;
-  assert.equal(path.dirname(staged), mainHome);
-  const badCode = '4/wrong-google-code';
-  await call(web, 'POST', url + '/code', { cookie, body: { code: badCode } });
-  const second = await waitFor(web, url, cookie, 'needs_code');
-  assert.notEqual(first.link, second.link);
-  const secondCode = '4/second-wrong-code';
-  await call(web, 'POST', url + '/code', { cookie, body: { code: secondCode } });
-  const failed = await waitFor(web, url, cookie, 'failed');
-  assert.ok(failed.output.some((line) => /Failed codes/.test(line)));
-  for (const code of [badCode, secondCode, encodeURIComponent(secondCode)]) {
-    assert.ok(!JSON.stringify(failed).includes(code));
-    assert.ok(!web.output.includes(code));
-  }
-  assert.equal(JSON.parse(fs.readFileSync(credentials)).refresh_token, 'original-fake-token');
-  assert.equal(fs.existsSync(staged), false);
-
-  await call(web, 'POST', url, { cookie });
-  await waitFor(web, url, cookie, 'needs_code');
-  const replacement = record(web, 'gemini');
-  assert.notEqual(replacement.home, mainHome);
-  await call(web, 'POST', url + '/code', { cookie, body: { code: '4/correct-google-code' } });
-  await waitFor(web, url, cookie, 'done');
-  await until(() => gone(replacement.pid) && !fs.existsSync(replacement.home));
-  assert.equal(JSON.parse(fs.readFileSync(credentials)).refresh_token, 'fake-google-token');
-});
-
 test('failed login returns only the latest 20 lines, with credentials and links removed', async () => {
   const [main] = await rowsFor(web, 'codex', cookie);
   const url = accountUrl('codex', main.id);
@@ -309,8 +222,8 @@ test('login expires and kills the CLI without any polling requirement', async ()
 });
 
 test('access tokens and anonymous requests cannot use any of the four routes', async () => {
-  const [main] = await rowsFor(web, 'gemini', cookie);
-  const url = accountUrl('gemini', main.id);
+  const [main] = await rowsFor(web, 'codex', cookie);
+  const url = accountUrl('codex', main.id);
   const token = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Login test' } })).json.token;
   assert.ok(token);
   for (const [method, suffix] of [['GET', ''], ['POST', ''], ['DELETE', ''], ['POST', '/code']]) {
@@ -326,14 +239,14 @@ test('access tokens and anonymous requests cannot use any of the four routes', a
   assert.ok(!web.output.includes('secret-malformed-paste'));
 });
 
-test('the desktop browser can start sign-in and app shutdown ends its PTY', async () => {
-  const [main] = await rowsFor(desktop, 'gemini');
-  const url = accountUrl('gemini', main.id);
+test('the desktop browser can start sign-in and app shutdown ends the CLI', async () => {
+  const [main] = await rowsFor(desktop, 'codex');
+  const url = accountUrl('codex', main.id);
   assert.equal((await call(desktop, 'POST', url)).status, 401);
   const browser = sessionCookie(await call(desktop, 'GET', '/'));
   assert.equal((await call(desktop, 'POST', url, { cookie: browser })).json.state, 'starting');
-  await waitFor(desktop, url, browser, 'needs_code');
-  const { pid } = record(desktop, 'gemini');
+  await waitFor(desktop, url, browser, 'waiting_for_user');
+  const { pid } = record(desktop, 'codex');
   assert.equal((await call(desktop, 'POST', '/api/shutdown')).status, 200);
   await desktop.exited;
   await until(() => gone(pid));

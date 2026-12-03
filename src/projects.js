@@ -34,11 +34,18 @@ export function resolveFolder(stored) {
 export const AGENTS = {
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
   kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
-  gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (Gemini Code Assist)', billing: 'subscription' },
   antigravity: { id: 'antigravity', label: 'Antigravity', long: 'Antigravity CLI (your Google AI plan)', billing: 'subscription' },
   claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
   openrouter: { id: 'openrouter', label: 'OpenRouter', long: 'OpenRouter (your OpenRouter credits)', billing: 'api' },
 };
+
+// Old projects and backups retain the original agent ID and billing history.
+const retiredAgent = { label: 'Retired agent', long: 'Retired agent', billing: 'subscription' };
+export const projectAgent = (agent) => agent === 'gemini' ? retiredAgent : Object.hasOwn(AGENTS, agent) ? AGENTS[agent] : undefined;
+export const projectRunBlock = (agent) => agent === 'gemini'
+  ? 'Gemini was removed from the app. Make a new project with Antigravity, which uses your Google AI plan.'
+  : null;
+
 export const KIMI_EFFORTS = EFFORTS.kimi.options;
 /** Codex's reasoning levels; which of them a model offers is checked when a session starts. */
 export const CODEX_EFFORTS = EFFORTS.codex.options;
@@ -46,7 +53,7 @@ export const OPENROUTER_PROVIDER_SORTS = ['automatic', 'throughput', 'price', 'l
 export { EFFORTS };
 const ALL_EFFORTS = new Set(Object.values(EFFORTS).flatMap(({ options }) => options));
 /** Agents covered by a subscription: no dollar budget, and their model is resolved when a session starts. */
-export const isSubscription = (agent) => AGENTS[agent]?.billing === 'subscription';
+export const isSubscription = (agent) => projectAgent(agent)?.billing === 'subscription';
 
 // Columns the owner may change after creation. "agent" is deliberately not here.
 const COLUMNS = [
@@ -62,7 +69,7 @@ function hydrate(row) {
   } catch {
     schedule = { type: 'daily', time: '09:00' };
   }
-  const agent = AGENTS[row.agent] ? row.agent : 'claude';
+  const agent = projectAgent(row.agent) ? row.agent : 'claude';
   const folder = resolveFolder(row.folder);
   return {
     ...row,
@@ -141,10 +148,10 @@ export const MAX_PROJECT_NUMBER = 1_000_000_000;
 /** The longest project name, counted as the browser counts it (a restore cuts a longer one to this). */
 export const MAX_NAME_LENGTH = 200;
 
-/** `id`: the number to give the project (restoring a backup); it must be above lastProjectNumber() and at most MAX_PROJECT_NUMBER. */
-export function createProject(data, { id = null } = {}) {
-  const agent = AGENTS[data.agent] ? data.agent : null;
-  if (!agent) throw new Error('Choose which agent should work on the project.');
+/** A backup restore may keep its original agent and an unused project number above lastProjectNumber(). */
+export function createProject(data, { id = null, restoring = false } = {}) {
+  const { agent } = data;
+  if (!(restoring ? projectAgent(agent) : Object.hasOwn(AGENTS, agent))) throw new Error('Choose which agent should work on the project.');
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(

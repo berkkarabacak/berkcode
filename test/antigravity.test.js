@@ -124,8 +124,10 @@ test('finds agy on PATH or in the home bin and ignores the Antigravity editor la
   assert.equal(antigravityCommand().command, cli);
 });
 
-test('adds the Antigravity account without changing Gemini rows or reusing retired IDs', () => {
-  assert.deepEqual(accountsFor('gemini').map((a) => [a.id, a.label, a.position, a.rest_until, a.reset_known]), [
+test('preserves old Gemini rows while ignoring them and gives Antigravity its own account ID', () => {
+  assert.deepEqual(accountsFor('gemini'), []);
+  const rows = db.prepare("SELECT * FROM agent_accounts WHERE agent = 'gemini' ORDER BY id").all();
+  assert.deepEqual(rows.map((a) => [a.id, a.label, a.position, a.rest_until, a.reset_known]), [
     [3, 'Main', 0, null, 0], [5, 'Work', 1, 1900000000000, 1],
   ]);
   assert.deepEqual(accountsFor('antigravity').map((a) => [a.id, a.label, a.is_main]), [[51, 'Main', 1]]);

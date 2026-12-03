@@ -40,8 +40,8 @@ const readiness = (s) =>
 export async function statusFacts({ includeTaskLevels = false } = {}) {
   const levels = includeTaskLevels ? getTaskLevels() : null;
   const needsOpenRouterModels = getSetting('openrouter_key') || (levels && Object.values(levels).some(({ agent }) => agent === 'openrouter'));
-  const [codex, kimi, gemini, antigravity, claudeModels, openrouter, openRouterModels] = await Promise.all([
-    ...['codex', 'kimi', 'gemini', 'antigravity'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
+  const [codex, kimi, antigravity, claudeModels, openrouter, openRouterModels] = await Promise.all([
+    ...['codex', 'kimi', 'antigravity'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
     checkOpenRouterKey(), needsOpenRouterModels ? listOpenRouterModels().catch(() => null) : null,
   ]);
   const projects = listProjects();
@@ -49,7 +49,6 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
     app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
     codex: readiness(codex),
     kimi: readiness(kimi),
-    gemini: readiness(gemini),
     antigravity: { ...readiness(antigravity), ...drop({ thinking_levels: antigravity?.thinkingLevels?.map(({ id }) => id), default_effort: antigravity?.defaultEffort }) },
     claude: drop({
       ready: Boolean(getSetting('api_key')),
@@ -70,7 +69,7 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       key_limit_remaining_usd: openrouter.remaining,
     }),
     ...(levels && { task_levels: taskLevelFacts(levels, {
-      codex, kimi, gemini, antigravity, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
+      codex, kimi, antigravity, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
     }) }),
     stuck_check: {
       minutes_without_work: getSetting('stuck_minutes') || 'off',
@@ -100,6 +99,7 @@ export function projectListFacts(helpers) {
       working: Boolean(s.active_run_id),
       queued_messages: s.queued.length || undefined,
       schedule: scheduleText(s),
+      run_blocked_reason: s.run_blocked_reason,
       next_scheduled_session: p.enabled ? s.next_run : undefined,
       last_session: s.last_run ? { id: s.last_run.id, status: outcome(s.last_run.status), started_at: s.last_run.started_at } : undefined,
     });
@@ -123,6 +123,7 @@ export function projectFacts(p, helpers, { includeQueueText = true, initializeMe
     working: Boolean(s.active_run_id),
     active_session: s.active_run_id ?? undefined,
     schedule: scheduleText(s),
+    run_blocked_reason: s.run_blocked_reason,
     paused_reason: p.paused_reason || undefined,
     limits_per_session: limitsOf(p.agent, s.limits),
     spent_this_month_usd: isSubscription(p.agent) ? undefined : round2(s.month_cost),

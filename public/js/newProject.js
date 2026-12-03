@@ -9,7 +9,7 @@ export function agentStatusHtml(agent, info) {
   if (!info) return '<span class="muted">Checking…</span>';
   const problem = agentProblem(agent, info[agent]);
   if (!problem) return '<span class="field-msg ok">✓ Ready</span>';
-  const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI' }[agent];
+  const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', antigravity: 'Antigravity CLI' }[agent];
   const [message, link] = {
     unknown: ['Could not check this agent.'],
     key: ['No API key yet.', agent === 'claude' ? 'Add a Claude key' : 'Add an OpenRouter key'],

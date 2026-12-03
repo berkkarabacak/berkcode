@@ -26,6 +26,7 @@
   --red-softer: light-dark(#fbeceb, #422b29);
   --amber-soft: light-dark(#fcedcb, #433725);
   --blue-soft: light-dark(#dde8f6, #293a50);
+  --purple: light-dark(#674b8f, #c5adf3);
   --purple-soft: light-dark(#eee9fd, #392f4c);
   --hint-bg: light-dark(#fbf6ec, #332e25);
   --hint-border: light-dark(#eee0c4, #514633);
@@ -33,7 +34,6 @@
   --agent-codex: light-dark(#076c53, #83d9bb);
   --agent-kimi: light-dark(#34529c, #9fb9ff);
   --agent-antigravity: light-dark(#805300, #f0c46b);
-  --agent-gemini: light-dark(#674b8f, #c5adf3);
   --agent-openrouter: light-dark(#345b8c, #a3c8f5);
   --agent-ink: light-dark(#ffffff, #201b16);
   --switch-knob: light-dark(#ffffff, #f5f0e5);
@@ -178,7 +178,6 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 .side-agent.kimi { color: var(--agent-kimi); }
 .side-agent.codex { color: var(--agent-codex); }
 .side-agent.antigravity { color: var(--agent-antigravity); }
-.side-agent.gemini { color: var(--agent-gemini); }
 .side-agent.openrouter { color: var(--agent-openrouter); }
 .side-toggle, .side-menu-btn { display: inline-flex; flex-shrink: 0; padding: 4px; }
 .side-toggle:hover, .side-menu-btn:hover, .side-menu-btn[aria-expanded="true"] { background: var(--side-active); color: var(--text); }
@@ -462,7 +461,6 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-icon.codex { --agent-accent: var(--agent-codex); }
 .agent-icon.kimi { --agent-accent: var(--agent-kimi); }
 .agent-icon.antigravity { --agent-accent: var(--agent-antigravity); }
-.agent-icon.gemini { --agent-accent: var(--agent-gemini); }
 .agent-icon.openrouter { --agent-accent: var(--agent-openrouter); }
 .agent-icon.standalone { color: var(--agent-accent); }
 .agent-heading { display: flex; align-items: center; gap: 8px; }
@@ -471,7 +469,6 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .agent-badge.kimi { background: var(--blue-soft); color: var(--agent-kimi); }
 .agent-badge.codex { background: var(--green-soft); color: var(--agent-codex); }
 .agent-badge.antigravity { background: color-mix(in srgb, var(--agent-antigravity) 14%, transparent); color: var(--agent-antigravity); }
-.agent-badge.gemini { background: var(--purple-soft); color: var(--agent-gemini); }
 .agent-badge.openrouter { background: var(--blue-soft); color: var(--agent-openrouter); }
 .status { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--side); color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
 .status.success { background: var(--green-soft); color: var(--green); }
@@ -584,7 +581,6 @@ tr.clickable:hover td { background: var(--side-hover); }
 .avatar.kimi { background: var(--agent-kimi); color: var(--agent-ink); }
 .avatar.codex { background: var(--agent-codex); color: var(--agent-ink); }
 .avatar.antigravity { background: var(--agent-antigravity); color: var(--agent-ink); }
-.avatar.gemini { background: var(--agent-gemini); color: var(--agent-ink); }
 .avatar.openrouter { background: var(--agent-openrouter); color: var(--agent-ink); }
 .avatar .agent-icon { color: inherit; }
 .prose { font-family: var(--serif); font-size: 16.5px; line-height: 1.65; color: var(--text); overflow-wrap: anywhere; }
@@ -615,7 +611,7 @@ details.steps > summary:hover { color: var(--text); }
 .steps-list { border-left: 1px solid var(--border); margin: 4px 0 4px 6px; padding: 4px 0 6px 12px; max-height: 420px; overflow-y: auto; }
 .step { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 6px; padding: 3px 12px; font-family: var(--mono); font-size: 12.5px; color: var(--text); }
 .step-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); margin-top: 7px; }
-.step.memory .step-dot { background: var(--agent-gemini); }
+.step.memory .step-dot { background: var(--purple); }
 .step-text { overflow-wrap: anywhere; }
 .step-more { grid-column: 2; margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .step-out { margin: 0 12px 4px 32px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
@@ -666,7 +662,7 @@ details.steps > summary:hover { color: var(--text); }
 .github-pr-number { color: var(--text); text-decoration: none; font-weight: 600; }
 .github-pr-state { padding: 1px 7px; border: 1px solid var(--border); border-radius: 99px; background: var(--side); color: var(--muted); font-size: 11px; font-weight: 600; }
 .github-pr-state.open { color: var(--green); }
-.github-pr-state.merged { color: var(--agent-gemini); }
+.github-pr-state.merged { color: var(--purple); }
 .github-pr-state.closed { color: var(--red); }
 .github-no-pr { color: var(--faint); }
 .github-commit { color: var(--muted); text-decoration: none; }

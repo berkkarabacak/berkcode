@@ -119,13 +119,13 @@ export const timeAgo = (iso) => {
   return `${Math.round(diff / 86400)} days ago`;
 };
 const AGENT_LABELS = Object.fromEntries(AGENTS.map(({ id, label }) => [id, label]));
-const agentClass = (agent) => (Object.hasOwn(AGENT_LABELS, agent) ? agent : 'claude');
-export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)];
+const agentClass = (agent) => agent === 'gemini' ? 'retired' : Object.hasOwn(AGENT_LABELS, agent) ? agent : 'claude';
+export const agentLabel = (agent) => AGENT_LABELS[agentClass(agent)] ?? 'Retired agent';
 export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agent)}">${agentIcon(agent, { size: 14 })}</span>`;
 /** These agents use account quotas. */
 export const isSubscription = (agent) => AGENTS.some(({ id, subscription }) => id === agent && subscription);
 /** Subscription runs show no dollar cost. */
-export const runCost = (agent, value) => (agent === 'antigravity' ? 'Google AI plan quota' : agent === 'gemini' ? 'Google account quota' : isSubscription(agent) ? 'Subscription' : fmtCost(value));
+export const runCost = (agent, value) => (agent === 'antigravity' ? 'Google AI plan quota' : isSubscription(agent) ? 'Subscription' : fmtCost(value));
 export const statusChip = (s) => `<span class="status ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
 // ---------- Dialogs ----------

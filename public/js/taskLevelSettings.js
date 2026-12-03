@@ -24,7 +24,7 @@ function modelControls(level, { agent, model, effort }, status) {
   const prefix = `task-${level}`;
   if (agent === 'openrouter') return openRouterModelHtml(model, `${prefix}-model`);
   const models = status?.models ?? [];
-  const defaultModel = taskDefaultModel(agent, status);
+  const defaultModel = taskDefaultModel(status);
   const modelOptions = option('', defaultLabel(defaultModel), model) +
     (model && !models.some(({ id }) => id === model) ? option(model, model, model) : '') +
     models.map(({ id, name, display_name }) => option(id, name || display_name || id, model)).join('');

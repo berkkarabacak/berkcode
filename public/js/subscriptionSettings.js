@@ -2,7 +2,6 @@ import { $, api, attempt, esc, modal } from './util.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { pageRow, settingRow, settingsSection } from './settingsUi.js';
 import { showAccountSettings } from './accounts.js';
-import { geminiSetupRows } from './geminiSettings.js';
 import { createLoginPanels, loginButton, loginDetails } from './agentLogin.js';
 
 const cli = {
@@ -14,34 +13,26 @@ const cli = {
     name: 'Kimi Code CLI', install: 'Install Kimi Code CLI',
     reasoning: ' with Max thinking',
   },
-  gemini: { name: 'Gemini CLI' },
   antigravity: { name: 'Antigravity CLI' },
 };
 
 const notes = {
-  gemini: 'Personal Google accounts (free, Google AI Pro and Ultra) can no longer use Gemini CLI. Use Antigravity instead. Gemini CLI still works with Gemini Code Assist Standard and Enterprise.',
   antigravity: 'Use it for your own work only: Google does not allow sharing one plan with other people.',
 };
 
 export function subscriptionSettingsHtml(page) {
   const { agent } = SETTINGS_PAGES[page];
-  const gemini = agent === 'gemini';
-  const check = gemini ? 'data-gemini-check' : `id="${agent}-check"`;
-  const info = gemini ? 'data-gemini-info' : `id="${agent}-info"`;
-  const actions = gemini ? 'data-gemini-sign-in' : `id="${agent}-actions"`;
-  const accounts = gemini ? 'data-gemini-accounts' : `id="${agent}-accounts"`;
   return {
-    actions: `<button type="button" ${check}>Check again</button>`,
-    content: `<div${gemini ? ' id="gemini-settings"' : ''}>
+    actions: `<button type="button" id="${agent}-check">Check again</button>`,
+    content: `<div>
       ${notes[page] ? `<p class="settings-note">${esc(notes[page])}</p>` : ''}
-      ${settingsSection('Status', `<div ${info} aria-live="polite"><p class="settings-note">Checking…</p></div><div ${actions}></div><div id="setting-agent-setup" tabindex="-1" data-main-sign-in></div>`)}
-      ${settingsSection('Accounts', `<div id="setting-accounts" tabindex="-1"><div ${accounts}></div></div>`)}
+      ${settingsSection('Status', `<div id="${agent}-info" aria-live="polite"><p class="settings-note">Checking…</p></div><div id="${agent}-actions"></div><div id="setting-agent-setup" tabindex="-1" data-main-sign-in></div>`)}
+      ${settingsSection('Accounts', `<div id="setting-accounts" tabindex="-1"><div id="${agent}-accounts"></div></div>`)}
     </div>`,
   };
 }
 
 export function setupRows(page, info, serverMode) {
-  if (page === 'gemini') return geminiSetupRows(info, serverMode);
   if (serverMode || info.installed) return '';
   if (page === 'antigravity') return pageRow(page, 'agent-setup', {
     name: 'Installation', control: '<a href="https://antigravity.google/docs/cli/tutorial/" target="_blank" rel="noopener noreferrer">Install Antigravity CLI</a>',
@@ -58,7 +49,7 @@ export function statusRows(page, info) {
   const { name, reasoning = '' } = cli[page];
   if (!info) return `<p class="settings-note field-msg bad">Could not check ${name}.</p>`;
   const version = pageRow(page, 'installed-version', {
-    description: ['gemini', 'antigravity'].includes(page) ? info.path || '' : '',
+    description: page === 'antigravity' ? info.path || '' : '',
     control: info.installed ? esc(info.version || 'Unknown') : 'Not installed',
   });
   if (!info.installed) return version;
@@ -84,9 +75,9 @@ export function mainAccountHtml(main, installed) {
 
 export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, onStatus, onRows }) {
   const { agent } = SETTINGS_PAGES[page];
-  const selector = (part, geminiPart) => agent === 'gemini' ? `[data-gemini-${geminiPart ?? part}]` : `#${agent}-${part}`;
+  const selector = (part) => `#${agent}-${part}`;
   const info = $(selector('info'), root);
-  const actions = $(selector('actions', 'sign-in'), root);
+  const actions = $(selector('actions'), root);
   const mainSignIn = $('[data-main-sign-in]', root);
   const accounts = $(selector('accounts'), root);
   const button = $(selector('check'), root);

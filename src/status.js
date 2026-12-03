@@ -8,7 +8,6 @@ import { nextRunFor } from './scheduler.js';
 import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
 import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
 import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravityInfo.js';
-import { peekGeminiStatus, geminiStatusAge } from './agents/geminiInfo.js';
 import { accountsFor, extraAccountHome, subscriptionStatus } from './accounts.js';
 
 export const APP_NAME = 'Claude Agent Runner';
@@ -47,7 +46,6 @@ function readinessOf(agent, peek, age) {
 }
 const kimiReadiness = readinessOf('kimi', peekKimiStatus, kimiStatusAge);
 const codexReadiness = readinessOf('codex', peekCodexStatus, codexStatusAge);
-const geminiReadiness = readinessOf('gemini', peekGeminiStatus, geminiStatusAge);
 const antigravityReadiness = readinessOf('antigravity', peekAntigravityStatus, antigravityStatusAge);
 
 /**
@@ -55,7 +53,7 @@ const antigravityReadiness = readinessOf('antigravity', peekAntigravityStatus, a
  * with a tooltip and menu lines ({ kind: attention | working | info, text }).
  * Tests can supply the readiness of each subscription agent.
  */
-export function trayStatus({ kimi, codex, gemini, antigravity, now = new Date() } = {}) {
+export function trayStatus({ kimi, codex, antigravity, now = new Date() } = {}) {
   const projects = listProjects();
   const attention = [];
   const working = [];
@@ -78,12 +76,6 @@ export function trayStatus({ kimi, codex, gemini, antigravity, now = new Date() 
     if (c && !c.installed) attention.push('Codex CLI (ChatGPT) is not installed');
     else if (c && !c.loggedIn) attention.push(/did not respond/.test(c.message ?? '') ? 'Codex CLI (ChatGPT) is not responding' : 'ChatGPT is not signed in');
   }
-  if (projects.some((p) => p.agent === 'gemini')) {
-    const g = gemini === undefined ? geminiReadiness() : gemini;
-    if (g && !g.installed) attention.push('Gemini CLI is not installed');
-    else if (g && !g.loggedIn) attention.push(/could not check/.test(g.message ?? '') ? 'Gemini sign-in could not be checked' : 'Gemini is not signed in');
-  }
-
   if (projects.some((p) => p.agent === 'antigravity')) {
     const status = antigravity === undefined ? antigravityReadiness() : antigravity;
     if (status && !status.installed) attention.push('Antigravity CLI is not installed');

@@ -313,7 +313,7 @@ transaction(() => {
     INSERT INTO agent_accounts (agent, label, is_main, position)
     SELECT ?, 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = ? AND is_main = 1)
   `);
-  for (const agent of ['codex', 'kimi', 'gemini', 'antigravity']) seed.run(agent, agent);
+  for (const agent of ['codex', 'kimi', 'antigravity']) seed.run(agent, agent);
 }, 'IMMEDIATE');
 // Who started work stays with it, even if a token is renamed or removed. Null means the row predates this record.
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('runs', column, 'TEXT');

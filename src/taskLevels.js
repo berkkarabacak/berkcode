@@ -103,7 +103,7 @@ export function taskLevelFacts(levels, info) {
     const status = info[agent];
     const problem = agentProblem(agent, status);
     return [level, {
-      agent, model: model || taskDefaultModel(agent, status), effort: effort || taskDefaultEffort(agent, status, model),
+      agent, model: model || taskDefaultModel(status), effort: effort || taskDefaultEffort(agent, status, model),
       backup, ready: !problem, ...(problem && { problem: `${problemWithSettings(agent, problem)}.` }), meaning: MEANINGS[level],
     }];
   }));

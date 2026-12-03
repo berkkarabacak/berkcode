@@ -19,7 +19,8 @@ const elapsed = `COALESCE(r.duration_ms, CASE
   WHEN r.ended_at IS NOT NULL THEN MAX(0, ROUND((julianday(r.ended_at) - julianday(r.started_at)) * 86400000))
   WHEN r.status = 'running' THEN MAX(0, ROUND((julianday(?) - julianday(r.started_at)) * 86400000))
   ELSE 0 END)`;
-const inPeriod = "r.status != 'skipped' AND r.started_at >= ? AND r.started_at <= ?";
+const inPeriod = `r.status != 'skipped' AND COALESCE(r.agent, p.agent) != 'gemini'
+  AND r.started_at >= ? AND r.started_at <= ?`;
 
 const withAttribution = (row) => ({
   started_by_kind: row.started_by_kind || null,
@@ -41,7 +42,7 @@ export function workingNow() {
     FROM projects p
     LEFT JOIN runs r ON r.id = (SELECT r2.id FROM runs r2 WHERE r2.project_id = p.id AND r2.status = 'running' ORDER BY r2.id DESC LIMIT 1)
     LEFT JOIN chat_queue q ON q.id = (SELECT q3.id FROM chat_queue q3 WHERE q3.project_id = p.id ORDER BY q3.id LIMIT 1)
-    WHERE r.id IS NOT NULL OR q.id IS NOT NULL
+    WHERE (r.id IS NOT NULL OR q.id IS NOT NULL) AND p.agent != 'gemini'
     ORDER BY r.id IS NULL, COALESCE(r.started_at, q.created_at)
   `).all();
   const defaultClaudeModel = getSetting('default_model');
@@ -75,7 +76,7 @@ function byPerson(range) {
   const rows = db.prepare(`
     SELECT COALESCE(r.started_by_kind, '') AS started_by_kind, r.started_by_id, r.started_by,
            COUNT(*) AS sessions, SUM(${elapsed}) AS total_ms, SUM(r.cost_usd) AS cost_usd, MAX(r.started_at) AS last_used
-    FROM runs r
+    FROM runs r JOIN projects p ON p.id = r.project_id
     WHERE ${inPeriod}
     GROUP BY COALESCE(r.started_by_kind, ''), COALESCE(r.started_by_id, '')
     ORDER BY total_ms DESC, r.started_by

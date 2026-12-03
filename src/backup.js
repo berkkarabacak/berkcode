@@ -20,6 +20,7 @@ import { getSetting, setSetting } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
   budgetPaused, setSidebarFolder, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
+  projectAgent, projectRunBlock,
 } from './projects.js';
 import { listFolders, folderNamed, cleanFolderName, deleteFolder } from './sidebarFolders.js';
 import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
@@ -65,13 +66,12 @@ const OTHER_SECRETS = {
   access_tokens: 'The access tokens for Claude Code',
   kimi_login: 'The Kimi Code CLI login',
   codex_login: 'The ChatGPT login (Codex CLI)',
-  gemini_login: 'The Google login (Gemini CLI)',
   antigravity_login: 'The Google login (Antigravity CLI)',
 };
 const NOT_INCLUDED = [
   'Run history and conversations.',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  'The logins of ChatGPT (Codex CLI), Kimi, Gemini and Antigravity, the Claude and OpenRouter API keys and the sign-in password.',
+  'The logins of ChatGPT (Codex CLI), Kimi and Antigravity, the Claude and OpenRouter API keys and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
@@ -524,7 +524,7 @@ function cleanRecord(raw) {
   if (/[\uD800-\uDBFF]$/.test(name)) name = name.slice(0, -1);
   const base = { old_id: backupNumber(raw?.id), name: name || '(no name)', full_name: fullName };
   if (!name) return { ...base, reason: 'It has no name.' };
-  if (!AGENTS[raw.agent]) return { ...base, reason: `Its agent (${String(raw.agent)}) is not known to this version of the app.` };
+  if (!projectAgent(raw.agent)) return { ...base, reason: `Its agent (${String(raw.agent)}) is not known to this version of the app.` };
   const agent = raw.agent;
   const timezone = cleanTimezone(raw.timezone);
   const efforts = EFFORTS[agent];
@@ -908,7 +908,7 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
           moveInto(files.folder, folder);
         }
         // Every schedule comes in switched off: the owner turns them on himself.
-        project = createProject({ ...data, folder, folder_by_app: folderByApp, enabled: false }, { id: record.keep ? record.old_id : null });
+        project = createProject({ ...data, folder, folder_by_app: folderByApp, enabled: false }, { id: record.keep ? record.old_id : null, restoring: true });
         restoredIds.add(project.id);
         updateProject(project.id, { turn_limit: data.turn_limit, budget_usd: data.budget_usd, max_minutes: data.max_minutes });
         setProjectFields(project.id, { created_at: data.created_at });
@@ -982,6 +982,9 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
 
+  if (report.imported.some((project) => project.agent === 'gemini')) {
+    report.problems.push('Gemini was removed from the app, so the restored Gemini projects cannot run. Make a new project with Antigravity for that work.');
+  }
   report.set_again = setAgain(report, backup.manifest);
   return report;
 }
@@ -998,13 +1001,10 @@ function setAgain(report, manifest) {
   if (report.imported.some((p) => p.agent === 'codex')) {
     lines.push('If ChatGPT is signed out after the restore, open Settings → ChatGPT and press Sign in.');
   }
-  if (report.imported.some((p) => p.agent === 'gemini')) {
-    lines.push('If Gemini is signed out after the restore, open Settings → Gemini and press Sign in.');
-  }
   if (report.imported.some((p) => p.agent === 'antigravity')) {
     lines.push('If Antigravity is signed out after the restore, open Settings → Antigravity and press Sign in.');
   }
-  const wasOn = report.imported.filter((p) => p.schedule_was_on).map((p) => `"${p.name}"`);
+  const wasOn = report.imported.filter((p) => p.schedule_was_on && !projectRunBlock(p.agent)).map((p) => `"${p.name}"`);
   if (wasOn.length) lines.push(`Schedules: every restored schedule is switched off. Turn them on again under Scheduled tasks when you are ready: ${wasOn.join(', ')}.`);
   if (report.imported.length && (SERVER_MODE || manifest.made_by === 'web')) {
     lines.push('Claude Code: if it used the app this backup came from, connect it to this one (Settings → Claude Code).');

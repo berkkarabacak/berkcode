@@ -31,26 +31,28 @@ test('Task levels defaults are public and a broken setting falls back to them', 
 
 test('Task levels repairs invalid fields and preserves valid choices from storage', () => {
   setSetting('task_levels', JSON.stringify({
-    hard: { agent: 'unknown', model: 'some-model', effort: 'max', backup: 'unknown' },
+    hard: { agent: 'codex', effort: 'high', backup: 'gemini' },
     medium: { agent: 'kimi', model: '  kimi-code/k3.1-pro  ', effort: 'medium', backup: 'kimi' },
-    easy: { agent: 'gemini', effort: '', backup: '' },
+    easy: { agent: 'gemini', model: 'auto', effort: '', backup: '' },
   }));
-  assert.deepEqual(getTaskLevels(), {
+  const repaired = {
     hard: defaults.hard,
     medium: { agent: 'kimi', model: 'kimi-code/k3.1-pro', effort: '', backup: '' },
-    easy: { agent: 'gemini', model: '', effort: '', backup: '' },
-  });
+    easy: { ...defaults.easy, backup: '' },
+  };
+  assert.deepEqual(getTaskLevels(), repaired);
+  assert.deepEqual(JSON.parse(publicSettings().task_levels), repaired);
 });
 
 test('Task levels validates agent, effort, model length and backup', async () => {
   assert.deepEqual(await validateTaskLevels(JSON.stringify(defaults)), defaults);
   for (const [changes, message] of [
     [{ agent: 'unknown' }, /Choose an agent for hard work/],
-    [{ agent: 'gemini', effort: 'high' }, /Gemini does not offer that thinking effort/],
+    [{ agent: 'gemini' }, /Choose an agent for hard work/],
     [{ agent: 'kimi', effort: 'medium', backup: 'codex' }, /Kimi does not offer that thinking effort/],
     [{ model: 'x'.repeat(201) }, /at most 200 characters/],
     [{ backup: 'codex' }, /Choose a different agent or None/],
-    [{ backup: 'unknown' }, /Choose a different agent or None/],
+    [{ backup: 'gemini' }, /Choose a different agent or None/],
   ]) {
     await assert.rejects(validateTaskLevels({ ...defaults, hard: { ...defaults.hard, ...changes } }), { status: 400, message });
   }

@@ -6,7 +6,7 @@ import { db } from './db.js';
 import { getSetting } from './settings.js';
 import { redact } from './redact.js';
 import { conversationTitle, saveConversationFields } from './conversations.js';
-import { AGENTS } from './projects.js';
+import { projectAgent } from './projects.js';
 import { SERVER_MODE } from './serverMode.js';
 import { webAddress } from './webAddress.js';
 
@@ -251,7 +251,7 @@ async function openPR(project, cid, branch, run, token) {
   // Pick up a pull request GitHub created before a lost reply or app restart.
   let data = await findOpen();
   if (!data) {
-    const agent = AGENTS[run?.agent ?? project.agent].label;
+    const agent = projectAgent(run?.agent ?? project.agent).label;
     const model = run?.model || 'default model';
     const footer = `Made by ${agent} (${model}) in Agent Runner project ${project.name}`;
     const address = SERVER_MODE && webAddress();
@@ -339,7 +339,7 @@ export async function saveToGitHub(project, cid, branch, run, { undo = false, lo
       const account = await accountFor(token);
       await git(folder, ['add', '-A']);
       if (await guardStagedFiles(folder)) {
-        const agent = AGENTS[run?.agent ?? project.agent].label;
+        const agent = projectAgent(run?.agent ?? project.agent).label;
         const subject = undo ? `Undo run #${run.id}` : [...(firstLine(run?.user_message ?? project.task_prompt) || 'Update project')].slice(0, 72).join('');
         const message = redact(undo ? subject : `${subject}\n\nAgent Runner: ${project.name}, run #${run?.id}, ${agent} ${run?.model || 'default model'}`, token);
         await git(folder, ['-c', `user.name=${account.name}`, '-c', `user.email=${account.id}+${account.login}@users.noreply.github.com`,

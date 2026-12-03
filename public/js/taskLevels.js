@@ -40,15 +40,15 @@ export function parseTaskLevels(stored) {
   }));
 }
 
-export function taskDefaultModel(agent, status) {
-  return status?.default_model || status?.preferredModel || (agent === 'gemini' ? 'auto' : null);
+export function taskDefaultModel(status) {
+  return status?.default_model || status?.preferredModel || null;
 }
 
 export function taskDefaultEffort(agent, status, model) {
   if (agent === 'antigravity') return status?.defaultEffort ?? null;
   const effort = EFFORTS[agent]?.default ?? null;
   if (agent !== 'codex') return effort;
-  const choice = status?.models?.find((item) => item.id === (model || taskDefaultModel(agent, status)));
+  const choice = status?.models?.find((item) => item.id === (model || taskDefaultModel(status)));
   return choice?.efforts?.length && !choice.efforts.includes(effort) ? choice.defaultEffort ?? null : effort;
 }
 
