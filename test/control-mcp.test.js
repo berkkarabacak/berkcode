@@ -26,9 +26,6 @@ const children = [];
 function startServer(name, extraEnv = {}) {
   const port = 41000 + Math.floor(Math.random() * 8000);
   const dir = path.join(tmp, name);
-  const geminiHome = path.join(dir, 'data', 'gemini');
-  fs.mkdirSync(path.join(geminiHome, '.gemini'), { recursive: true });
-  fs.writeFileSync(path.join(geminiHome, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'fixture-only' }));
   const agyHome = path.join(dir, 'data', 'antigravity');
   fs.mkdirSync(path.join(agyHome, 'antigravity-cli'), { recursive: true });
   fs.writeFileSync(path.join(agyHome, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
@@ -41,9 +38,6 @@ function startServer(name, extraEnv = {}) {
     FAKE_KIMI_STATE: dir,
     RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
     FAKE_CODEX_STATE: dir,
-    RUNNER_GEMINI_HOME: geminiHome,
-    RUNNER_GEMINI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-gemini.mjs')]),
-    FAKE_GEMINI_STATE: dir,
     RUNNER_ANTIGRAVITY_HOME: agyHome,
     RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs')]),
     RUNNER_PUBLIC_URL: ORIGIN,
@@ -184,7 +178,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
   assert.match(client.getInstructions() ?? '', /Their work uses the app's accounts/);
-  assert.match(client.getInstructions() ?? '', /Gemini.*agent "gemini"/);
+  assert.doesNotMatch(client.getInstructions() ?? '', /Gemini CLI|agent "gemini"/);
   assert.match(client.getInstructions() ?? '', /give create_project a level \(easy, medium or hard\)/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
@@ -195,7 +189,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.equal(status.codex.ready, true);
   assert.equal(status.codex.default_model, 'gpt-5.6-sol');
   assert.ok(status.codex.models.includes('gpt-5.5'));
-  assert.deepEqual(status.gemini, { ready: true, default_model: 'auto', models: ['auto', 'gemini-2.5-pro'] });
+  assert.equal(Object.hasOwn(status, 'gemini'), false);
   assert.deepEqual(status.task_levels, {
     hard: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'high', backup: 'kimi', ready: true, meaning: MEANINGS.hard },
     medium: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'medium', backup: 'kimi', ready: true, meaning: MEANINGS.medium },
@@ -1311,28 +1305,61 @@ test('wrong OAuth and script tokens share a limit, and changing the password rev
   assert.deepEqual((await listApps(cookie)).json, []);
 });
 
-test('Gemini is available in the server API and can be created, listed and messaged through MCP', async () => {
-  const { json: agents } = await call(desktop, 'GET', '/api/agents', { host: '127.0.0.1' });
-  assert.equal(agents.gemini.loggedIn, true);
-  assert.equal(agents.gemini.version, '0.71.1');
-  assert.match(agents.gemini.login_command, /NO_BROWSER.*true/);
-  const { json: accounts } = await call(desktop, 'GET', '/api/agents/gemini/accounts', { host: '127.0.0.1' });
-  assert.equal(accounts[0].label, 'Main');
-  assert.equal(accounts[0].state, 'ready');
+test('old Gemini projects can be opened, renamed and deleted, but their agent cannot run', async () => {
+  const reason = 'Gemini was removed from the app. Make a new project with Antigravity, which uses your Google AI plan.';
+  const fields = { name: 'Retired project', brief: 'Keep this project available to read.' };
+  assert.ok((await callTool('create_project', { ...fields, agent: 'gemini' })).isError);
+  assert.equal((await call(desktop, 'POST', '/api/projects', { ...LOCAL, body: { ...fields, agent: 'gemini' } })).status, 400);
 
-  const made = await tool('create_project', { name: 'Temporary Gemini project', agent: 'gemini', model: 'gemini-2.5-pro', brief: 'Check the Gemini project through MCP.' });
-  assert.equal(made.agent, 'gemini');
-  const details = await tool('get_project', { project: made.id });
-  assert.equal(details.agent, 'gemini');
-  assert.equal(details.model, 'gemini-2.5-pro');
-  assert.equal(details.effort, undefined);
-  assert.ok((await tool('list_projects')).some((p) => p.id === made.id && p.agent === 'gemini'));
-  const reply = await tool('send_message', { project: made.id, message: '[fake:answer] Say hello.' });
-  assert.equal(reply.status, 'done');
-  assert.match(reply.reply, /Gemini reply 1/);
-  const usage = await call(desktop, 'GET', '/api/usage?period=today', { host: '127.0.0.1' });
-  assert.ok(usage.json.by_agent.some((row) => row.agent === 'gemini' && row.account_label === 'Main'));
-  await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
+  const made = await tool('create_project', { ...fields, agent: 'kimi' });
+  const base = `/api/projects/${made.id}`;
+  const legacy = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
+  try {
+    legacy.prepare("UPDATE projects SET agent = 'gemini', model = 'gemini-2.5-pro', enabled = 1 WHERE id = ?").run(made.id);
+    legacy.prepare("INSERT INTO agent_accounts (agent, label, position) VALUES ('gemini', 'Old Google account', 0)").run();
+    legacy.prepare("INSERT INTO runs (project_id, trigger, started_at, status, agent, account_label) VALUES (?, 'manual', ?, 'success', 'gemini', 'Old Google account')")
+      .run(made.id, new Date().toISOString());
+
+    const { json: agents } = await call(desktop, 'GET', '/api/agents', LOCAL);
+    assert.equal(Object.hasOwn(agents, 'gemini'), false);
+    for (const suffix of ['?agent=gemini', '/gemini/accounts']) {
+      assert.equal((await call(desktop, 'GET', `/api/agents${suffix}`, LOCAL)).status, 404);
+    }
+    const { json: projects } = await call(desktop, 'GET', '/api/projects', LOCAL);
+    assert.ok(projects.some((project) => project.id === made.id && project.run_blocked_reason === reason));
+    const { json: project } = await call(desktop, 'GET', base, LOCAL);
+    assert.equal(project.enabled, false);
+    assert.equal(project.next_run, null);
+    assert.equal(project.model, 'gemini-2.5-pro');
+    const details = await tool('get_project', { project: made.id });
+    assert.equal(details.run_blocked_reason, reason);
+    assert.match(details.schedule, /\(off\)/);
+
+    for (const [action, body] of [['chat', { message: 'Hello' }], ['run', {}], ['enabled', { enabled: true }]]) {
+      const { status, json } = await call(desktop, 'POST', `${base}/${action}`, { ...LOCAL, body });
+      assert.equal(status, 400);
+      assert.equal(json.error, reason);
+    }
+    for (const [name, params] of [['send_message', { message: 'Hello' }], ['run_now', {}], ['set_schedule', { on: true }]]) {
+      const result = await callTool(name, { project: made.id, ...params });
+      assert.ok(result.isError);
+      assert.equal(result.text, reason);
+    }
+    const renamed = await call(desktop, 'PUT', base, { ...LOCAL, body: { name: 'Renamed project' } });
+    assert.equal(renamed.json.name, 'Renamed project');
+    assert.equal(renamed.json.next_run, null);
+    assert.ok(desktop.output().includes(reason));
+    assert.equal((await call(desktop, 'GET', `${base}/runs`, LOCAL)).json.length, 1);
+    const usage = await call(desktop, 'GET', '/api/usage?period=today', LOCAL);
+    assert.ok(usage.json.by_project.every((row) => row.project_id !== made.id));
+    assert.doesNotMatch(usage.text, /Old Google account/);
+    assert.equal((await call(desktop, 'DELETE', base, LOCAL)).status, 200);
+    assert.equal((await call(desktop, 'GET', base, LOCAL)).status, 404);
+    assert.equal(legacy.prepare("SELECT COUNT(*) AS count FROM agent_accounts WHERE agent = 'gemini'").get().count, 1);
+    assert.ok(fs.existsSync(made.folder));
+  } finally {
+    legacy.close();
+  }
 });
 
 test('Antigravity can be selected directly or through any task level and used as a backup', async () => {
@@ -1389,7 +1416,7 @@ test('Antigravity can be selected directly or through any task level and used as
 });
 
 async function batchProjects(make, label) {
-  return Promise.all(['kimi', 'gemini', 'codex'].map(async (agent) => {
+  return Promise.all(['kimi', 'antigravity', 'codex'].map(async (agent) => {
     const made = await make('create_project', { name: `${label} ${agent}`, agent, brief: 'A project for testing a batch of replies.' });
     assert.ok(made?.id);
     return made.id;
@@ -1447,7 +1474,7 @@ test('all returns all three full replies in input order', async () => {
   assert.deepEqual(batch.results.map((r) => r.status), ['done', 'done', 'done']);
   assert.deepEqual(batch.results.map((r) => r.session.status), ['done', 'done', 'done']);
   assert.match(batch.results[0].reply, /^Echo 1: Kimi finished$/);
-  assert.match(batch.results[1].reply, /Gemini reply 1/);
+  assert.match(batch.results[1].reply, /Antigravity reply 1/);
   assert.match(batch.results[2].reply, /^Echo 1: Codex finished$/);
 });
 

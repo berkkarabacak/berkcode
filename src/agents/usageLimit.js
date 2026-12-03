@@ -54,14 +54,14 @@ export function kimiUsageLimit(value, now) {
   return quota(value, /\b(?:exceeded_current_quota_error|quota_exhausted)\b|\b(?:you['’]ve|you have) reached your (?:(?:5-hour|weekly(?: \(7-day\))?|monthly) )?usage limit\b/i, undefined, now);
 }
 
-function geminiDelay(value) {
+function quotaDelay(value) {
   if (typeof value !== 'string') return NaN;
   const units = { h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
   const parts = [...value.matchAll(/([\d.]+)\s*(ms|[hms])/gi)];
   return parts.length ? parts.reduce((ms, [, amount, unit]) => ms + Number(amount) * units[unit.toLowerCase()], 0) : NaN;
 }
 
-function googleUsageLimit(value, now, accepts429) {
+export function antigravityUsageLimit(value, now = Date.now()) {
   const details = (v, depth = 0) => {
     if (!v || typeof v !== 'object' || depth > 5) return [];
     if (Array.isArray(v)) return v.flatMap((item) => details(item, depth + 1));
@@ -70,25 +70,17 @@ function googleUsageLimit(value, now, accepts429) {
   const objects = details(value);
   const diagnostic = diagnosticFields(value);
   const text = [...diagnostic.text, ...objects.flatMap((item) => [item.message, item.status, item.reason, item['@type'],
-    ...(accepts429 ? [item.code, item.statusCode] : [])])]
+    item.code, item.statusCode])]
     .filter((field) => typeof field === 'string' || typeof field === 'number').join('\n');
   const explicitQuota = /\b(?:QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED|INSUFFICIENT_G1_CREDITS_BALANCE|googleapis\.com\/google\.rpc\.QuotaFailure)\b|\b(?:quota (?:has been )?(?:exceeded|exhausted)|(?:exceeded|exhausted) (?:your |the |current )?(?:daily )?quota|daily (?:usage |request )?(?:limit|quota)|quota (?:will )?resets? (?:at|after|in))\b/i.test(text);
   const unavailable = /MODEL_CAPACITY_(?:EXHAUSTED|EXCEEDED)|\b(?:overloaded|high demand|capacity (?:exceeded|exhausted)|no capacity|server is busy)\b/i.test(text);
-  const exhausted = /\bRESOURCE_EXHAUSTED\b/i.test(text) || (accepts429 && /\b429\b/.test(text));
-  if (accepts429 && (unavailable || /\b503\b/.test(text))) return null;
-  if (!explicitQuota && (unavailable || !exhausted)) return null;
+  const exhausted = /\bRESOURCE_EXHAUSTED\b/i.test(text) || /\b429\b/.test(text);
+  if (unavailable || /\b503\b/.test(text)) return null;
+  if (!explicitQuota && !exhausted) return null;
 
   const reset = /\b(?:reset(?:s)? at|try again at)\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d\d:\d\d))/i.exec(text)?.[1];
   const delay = /\b(?:resets? (?:after|in)|retry (?:after|in))[ \t]+((?:\d+(?:\.\d+)?[ \t]*(?:ms|[hms])[ \t]*)+)/i.exec(text)?.[1];
   const absolute = [...diagnostic.times, ...objects.flatMap((item) => [item.resetAt, item.reset_at, item.quotaResetTime]), reset].map(resetTime);
-  const relative = [delay, ...objects.map((item) => item.retryDelay)].map((item) => now + geminiDelay(item));
+  const relative = [delay, ...objects.map((item) => item.retryDelay)].map((item) => now + quotaDelay(item));
   return { kind: 'usage_limit', resetAt: [...absolute, ...relative].find((time) => Number.isFinite(time) && time > now) ?? null };
-}
-
-export function geminiUsageLimit(value, now = Date.now()) {
-  return googleUsageLimit(value, now, false);
-}
-
-export function antigravityUsageLimit(value, now = Date.now()) {
-  return googleUsageLimit(value, now, true);
 }

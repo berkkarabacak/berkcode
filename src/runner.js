@@ -10,7 +10,7 @@ import { getSetting, setSetting } from './settings.js';
 import { redact, redactOpenRouter } from './redact.js';
 import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
-import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, monthlyCapReached, currentMonthKey, AGENTS, isSubscription } from './projects.js';
+import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, monthlyCapReached, currentMonthKey, AGENTS, isSubscription, projectRunBlock } from './projects.js';
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
 import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
 import { createRestorePoint, fingerprintFolder, diffFingerprints } from './restorePoints.js';
@@ -18,7 +18,6 @@ import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
-import { runGeminiConversation } from './agents/gemini.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
@@ -30,7 +29,7 @@ const ABANDON_MS = 60_000;
 const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
 const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
-const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, gemini: runGeminiConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation };
+const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */
@@ -165,6 +164,8 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
   requireRunningApp();
   projectId = Number(projectId);
   if (projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
+    const reason = projectRunBlock(getProject(projectId)?.agent);
+    if (reason) throw new Error(reason);
     const item = queueMessage(projectId, text, { newConversation, attribution });
     sendNextQueued(projectId);
     return { queued: true, item };
@@ -350,6 +351,8 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   projectId = Number(projectId);
   let project = getProject(projectId);
   if (!project) throw new Error('Project not found');
+  const reason = projectRunBlock(project.agent);
+  if (reason) throw new Error(reason);
   const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
 
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);

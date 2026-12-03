@@ -21,7 +21,7 @@ import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from '.
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH } from './projects.js';
+import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
@@ -29,7 +29,6 @@ import { startLogin, loginState, sendLoginCode, cancelLogin, dropAccountLogin, s
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from './agents/codexInfo.js';
 import { antigravityHome } from './agents/antigravityInfo.js';
-import { geminiHome, GEMINI_INSTALL } from './agents/geminiInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
@@ -202,6 +201,8 @@ function currentPullRequest(project) {
 }
 
 function projectSummary(p) {
+  const { label, long, billing } = projectAgent(p.agent);
+  const runBlockedReason = projectRunBlock(p.agent);
   const last = db.prepare("SELECT * FROM runs WHERE project_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1").get(p.id);
   let folderExists = false;
   let hasIndex = false;
@@ -214,9 +215,11 @@ function projectSummary(p) {
   return {
     ...p,
     created_by_label: attributionText(p, 'created_by'),
-    agent_label: AGENTS[p.agent].label,
-    agent_long: AGENTS[p.agent].long,
-    billing: AGENTS[p.agent].billing,
+    agent_label: label,
+    agent_long: long,
+    billing,
+    enabled: p.enabled && !runBlockedReason,
+    run_blocked_reason: runBlockedReason ?? undefined,
     schedule_text: describeSchedule(p.schedule),
     next_run: nextRunFor(p),
     last_run: last ? { id: last.id, status: last.status, started_at: last.started_at, ended_at: last.ended_at, cost_usd: last.cost_usd, model: last.model } : null,
@@ -328,7 +331,6 @@ app.get('/api/state', wrap(() => {
     claude_projects: projects.filter((p) => p.agent === 'claude').length,
     kimi_projects: projects.filter((p) => p.agent === 'kimi').length,
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
-    gemini_projects: projects.filter((p) => p.agent === 'gemini').length,
     antigravity_projects: projects.filter((p) => p.agent === 'antigravity').length,
     openrouter_projects: projects.filter((p) => p.agent === 'openrouter').length,
   };
@@ -458,23 +460,21 @@ app.post('/api/agents/codex/setup', wrap((req) => {
 /** Readiness of the agents for the "Add project" page and Settings. */
 app.get('/api/agents', wrap(async (req) => {
   const refresh = req.query.refresh === '1';
-  const status = async (agent, withLoginCommand = ['gemini', 'antigravity'].includes(agent)) => ({
+  const status = async (agent, withLoginCommand = agent === 'antigravity') => ({
     ...await subscriptionStatus(agent, { refresh }),
     ...(withLoginCommand ? { login_command: mainLoginCommand(agent) } : {}),
-    ...(agent === 'gemini' ? { install_command: GEMINI_INSTALL } : {}),
   });
   if (req.query.agent !== undefined) {
     const agent = req.query.agent;
     if (!isAccountAgent(agent)) throw httpError(404, 'This agent has no subscription status.');
-    return { [agent]: await status(agent, SERVER_MODE || ['gemini', 'antigravity'].includes(agent)) };
+    return { [agent]: await status(agent, SERVER_MODE || agent === 'antigravity') };
   }
-  const [claudeModels, codex, kimi, gemini, antigravity] = await Promise.all([
-    listModels(), status('codex'), status('kimi'), status('gemini'), status('antigravity'),
+  const [claudeModels, codex, kimi, antigravity] = await Promise.all([
+    listModels(), status('codex'), status('kimi'), status('antigravity'),
   ]);
   return {
     codex,
     kimi,
-    gemini,
     antigravity,
     claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
     openrouter: paidAgentStatus('openrouter'),
@@ -655,7 +655,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
-  if (!AGENTS[body.agent]) throw httpError(400, 'Choose ChatGPT, Kimi, Gemini, Antigravity, Claude or OpenRouter for this project.');
+  if (!Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose ChatGPT, Kimi, Antigravity, Claude or OpenRouter for this project.');
   await checkAgentOptions(body.agent, body);
   if (body.agent === 'openrouter') await checkOpenRouterModel(body);
   checkSchedule(body);
@@ -702,6 +702,7 @@ async function updateProjectFromBody(current, input) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
   delete body.agent;
+  if (body.enabled) checkProjectCanRun(current);
   await checkAgentOptions(current.agent, body, current.effort);
   if (current.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, current.model);
   checkSchedule({ timezone: current.timezone, ...body });
@@ -773,8 +774,14 @@ async function deleteProjectFromApp(p, { deleteFiles = false } = {}) {
 
 app.delete('/api/projects/:id', wrap((req) => deleteProjectFromApp(requireProject(req.params.id))));
 
+function checkProjectCanRun(p) {
+  const reason = projectRunBlock(p.agent);
+  if (reason) throw httpError(400, reason);
+}
+
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
+  checkProjectCanRun(p);
   if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
   if (p.agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
   if (p.agent === 'kimi') {
@@ -785,7 +792,7 @@ async function ensureAgentReady(p) {
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
-  if (['codex', 'gemini', 'antigravity'].includes(p.agent)) {
+  if (['codex', 'antigravity'].includes(p.agent)) {
     const status = await subscriptionStatus(p.agent);
     if (!status.installed || !status.loggedIn) {
       const fresh = await subscriptionStatus(p.agent, { refresh: true });
@@ -986,7 +993,9 @@ app.post('/api/projects/:id/stop', wrap((req) => {
 
 app.post('/api/projects/:id/enabled', wrap((req) => {
   const p = requireProject(req.params.id);
-  const updated = updateProject(p.id, { enabled: Boolean(req.body?.enabled) });
+  const enabled = Boolean(req.body?.enabled);
+  if (enabled) checkProjectCanRun(p);
+  const updated = updateProject(p.id, { enabled });
   refreshSchedule(p.id);
   emit('projects-changed', {});
   return projectSummary(updated);
@@ -1437,7 +1446,6 @@ async function checkDefaultModel() {
 const portArg = args.find((a) => a.startsWith('--port='));
 const firstPort = Number(portArg?.split('=')[1]) || Number(process.env.PORT) || getSetting('port') || 4280;
 
-fs.mkdirSync(geminiHome(), { recursive: true, mode: 0o700 });
 fs.mkdirSync(antigravityHome(), { recursive: true, mode: 0o700 });
 if (SERVER_MODE) {
   if (!PUBLIC_HOST) {

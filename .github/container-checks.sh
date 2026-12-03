@@ -30,13 +30,6 @@ codex_version="$(sed -n 's/^ARG CODEX_VERSION=//p' Dockerfile)"
 codex_seen="$(docker exec -e RUNNER_DATA_DIR=/tmp/codex-check -e RUNNER_CODEX_HOME=/tmp/codex-check/codex -w /app agent-runner \
   node --input-type=module -e "const m = await import('./src/agents/codexInfo.js'); const s = await m.codexStatus(); console.log([s.installed, s.version, s.loggedIn].join(' ')); process.exit(0)" 2>/dev/null)"
 check "the app finds Codex CLI $codex_version and can ask it whether it is signed in" "true $codex_version false" "$codex_seen"
-check "Gemini CLI is installed" yes "$(yes_if docker exec agent-runner gemini --version)"
-check "Gemini's login is kept in the volume" /data/app/gemini "$(docker exec agent-runner printenv GEMINI_CLI_HOME)"
-check "Gemini's login folder exists at startup" yes "$(yes_if docker exec agent-runner test -d /data/app/gemini)"
-gemini_version="$(sed -n 's/^ARG GEMINI_VERSION=//p' Dockerfile)"
-gemini_seen="$(docker exec -e RUNNER_DATA_DIR=/tmp/gemini-check -e GEMINI_CLI_HOME=/tmp/gemini-check/gemini -w /app agent-runner \
-  node --input-type=module -e "const {geminiStatus} = await import('./src/agents/geminiInfo.js'); const s = await geminiStatus(); console.log([s.installed, s.version, s.loggedIn].join(' '))" 2>/dev/null)"
-check "the app finds Gemini CLI $gemini_version and checks its sign-in" "true $gemini_version false" "$gemini_seen"
 agy_version="$(sed -n 's/^ARG AGY_VERSION=//p' Dockerfile)"
 check "Antigravity CLI is installed at the pinned version" "$agy_version" "$(docker exec agent-runner agy --version)"
 check "Antigravity's login is kept in the volume" /data/app/antigravity "$(docker exec agent-runner printenv RUNNER_ANTIGRAVITY_HOME)"

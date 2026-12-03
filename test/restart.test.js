@@ -41,9 +41,6 @@ async function request(base, route, body) {
 function harness(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-restart-'));
   const data = path.join(dir, 'data');
-  const geminiHome = path.join(data, 'gemini');
-  fs.mkdirSync(path.join(geminiHome, '.gemini'), { recursive: true });
-  fs.writeFileSync(path.join(geminiHome, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'fixture-only' }));
   const agyHome = path.join(data, 'antigravity');
   fs.mkdirSync(path.join(agyHome, 'antigravity-cli'), { recursive: true });
   fs.writeFileSync(path.join(agyHome, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
@@ -83,14 +80,13 @@ function harness(t) {
       RUNNER_NO_TRAY: '1',
       RUNNER_SHUTDOWN_GRACE_MS: '2000',
       RUNNER_KIMI_QUIET_MS: '800',
-      RUNNER_GEMINI_HOME: geminiHome,
       RUNNER_ANTIGRAVITY_HOME: agyHome,
       RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, cli('agy')]),
       RUNNER_CLAUDE_CLI: cli('claude'),
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:1',
       ...extraEnv,
     };
-    for (const agent of ['kimi', 'codex', 'gemini']) {
+    for (const agent of ['kimi', 'codex']) {
       env[`RUNNER_${agent.toUpperCase()}_COMMAND`] = JSON.stringify([process.execPath, cli(agent)]);
       env[`FAKE_${agent.toUpperCase()}_STATE`] = dir;
     }
@@ -160,11 +156,30 @@ async function project(server, app, agent) {
   return (await server.request('/api/projects', { name: agent, agent, folder: app.folder(agent) })).id;
 }
 
+test('startup leaves an old Gemini schedule off and does not resume its interrupted run', async (t) => {
+  const reason = 'Gemini was removed from the app. Make a new project with Antigravity, which uses your Google AI plan.';
+  const app = harness(t);
+  const before = await app.start();
+  const id = await project(before, app, 'kimi');
+  await before.stop();
+  app.query("UPDATE projects SET agent = 'gemini', enabled = 1, schedule = ? WHERE id = ?", JSON.stringify({ type: 'cron', expr: '* * * * *' }), id);
+  app.query("UPDATE settings SET value = ? WHERE key = 'heartbeat'", new Date(Date.now() - 10 * 60_000).toISOString());
+  app.query("INSERT INTO runs (project_id, trigger, started_at, status, agent) VALUES (?, 'schedule', ?, 'interrupted', 'gemini')", id, new Date().toISOString());
+
+  const after = await app.start();
+  const saved = await after.request(`/api/projects/${id}`);
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.next_run, null);
+  assert.equal(saved.run_blocked_reason, reason);
+  assert.ok(app.output().includes(reason));
+  assert.deepEqual(app.runs(id).map((run) => [run.status, run.error]), [['failed', reason]]);
+});
+
 test('shutdown records interrupted CLI sessions, then restores the same chats, queued turns and MCP tickets', { timeout: 85_000 }, async (t) => {
   const app = harness(t);
   const before = await app.start();
   app.query("INSERT INTO settings (key, value) VALUES ('api_key', 'fixture-only') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-  const agents = ['kimi', 'codex', 'claude', 'gemini', 'antigravity'];
+  const agents = ['kimi', 'codex', 'claude', 'antigravity'];
   const ids = await Promise.all(agents.map((agent) => project(before, app, agent)));
   const [kimi, codex] = ids;
   const send = (id, message) => before.tool('send_message', { project: id, message, wait_seconds: 0 });

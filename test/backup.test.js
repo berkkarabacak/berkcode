@@ -25,7 +25,7 @@ process.env.RUNNER_PROJECTS_DIR = path.join(tmp, 'unit', 'projects');
 const children = [];
 const taskLevels = {
   hard: { agent: 'kimi', model: '', effort: 'max', backup: 'openrouter' },
-  medium: { agent: 'openrouter', model: '', effort: '', backup: 'gemini' },
+  medium: { agent: 'openrouter', model: '', effort: '', backup: 'antigravity' },
   easy: { agent: 'codex', model: '', effort: 'low', backup: 'openrouter' },
 };
 
@@ -339,9 +339,10 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(manifest.includes_files, false);
   assert.ok(manifest.app_version && manifest.created_at);
   const secretNames = manifest.left_out.secrets.map((s) => s.name);
-  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'gemini_login', 'antigravity_login']) assert.ok(secretNames.includes(name), name);
+  for (const name of ['api_key', 'access_password_hash', 'access_tokens', 'kimi_login', 'codex_login', 'antigravity_login']) assert.ok(secretNames.includes(name), name);
+  assert.ok(!secretNames.includes('gemini_login'));
   assert.ok(manifest.left_out.not_included.some((t) => /Run history and conversations/.test(t)));
-  assert.ok(manifest.left_out.not_included.some((t) => /logins of ChatGPT .*, Kimi, Gemini and Antigravity/.test(t)));
+  assert.ok(manifest.left_out.not_included.some((t) => /logins of ChatGPT .*, Kimi and Antigravity/.test(t)));
 
   const settings = JSON.parse(entries.get('settings.json'));
   assert.equal(settings.default_turn_limit, 0);
@@ -1008,20 +1009,34 @@ test('a backup keeps which sidebar folder each project is in; a restore puts it 
 
 test('a Gemini project restores with its model, files and memory; its Google login stays behind', async () => {
   const project = await ok(source, 'POST', '/api/projects', { json: {
-    name: 'Gemini backup', agent: 'gemini', model: 'gemini-2.5-pro', brief: 'A project to check Gemini backups.',
+    name: 'Gemini backup', agent: 'kimi', brief: 'A project to check Gemini backups.',
     folder: path.join(source.dir, 'projects', 'Gemini backup'),
   } });
+  const legacy = new DatabaseSync(path.join(source.dir, 'data', 'app.db'));
+  legacy.prepare("UPDATE projects SET agent = 'gemini', model = 'gemini-2.5-pro' WHERE id = ?").run(project.id);
+  legacy.close();
   write(project.folder, 'gemini.txt', 'Project file');
   write(path.join(source.dir, 'data', 'gemini'), '.gemini/oauth_creds.json', '{"refresh_token":"fixture-only"}');
   const download = await call(source, 'GET', '/api/backup?files=1');
   const entries = await unzip(download.buffer);
   assert.ok([...entries.keys()].every((name) => !name.includes('oauth_creds')));
   assert.equal(entries.get(`files/${project.id}/gemini.txt`).toString(), 'Project file');
-  const report = await ok(target, 'POST', '/api/backup/import', { raw: download.buffer });
+  const settings = JSON.parse(entries.get('settings.json'));
+  const levels = JSON.parse(settings.task_levels);
+  levels.hard = { agent: 'gemini', model: 'auto', backup: 'gemini' };
+  settings.task_levels = JSON.stringify(levels);
+  entries.set('settings.json', Buffer.from(JSON.stringify(settings)));
+  const beforeRemoval = await zipBuffer((zip) => {
+    for (const [name, data] of entries) zip.addBuffer(data, name);
+    zip.addBuffer(Buffer.from('{"refresh_token":"fixture-only"}'), 'gemini/.gemini/oauth_creds.json');
+  });
+  const report = await ok(target, 'POST', '/api/backup/import', { raw: beforeRemoval });
   const restored = report.imported.find((p) => p.name === project.name);
   assert.equal(restored.agent, 'gemini');
-  assert.ok(report.set_again.some((t) => /Settings → Gemini/.test(t)));
+  assert.ok(report.problems.includes('The old Gemini sign-in was skipped.'));
+  assert.doesNotMatch(JSON.stringify(report.settings_changed), /gemini/i);
   const saved = await ok(target, 'GET', `/api/projects/${restored.id}`);
+  assert.match(saved.run_blocked_reason, /^Gemini was removed/);
   assert.equal(saved.model, 'gemini-2.5-pro');
   assert.equal(fs.readFileSync(path.join(saved.folder, 'gemini.txt'), 'utf8'), 'Project file');
   const memory = await ok(target, 'GET', `/api/projects/${restored.id}/memory`);

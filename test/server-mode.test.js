@@ -205,7 +205,7 @@ test('only a signed-in web browser can save a valid web address', async () => {
 
 test('Settings can refresh just one subscription agent and get its server sign-in command', async () => {
   const cookie = await signIn();
-  for (const [agent, command] of [['codex', /codex .*login --device-auth/], ['kimi', /kimi login/], ['gemini', /gemini/]]) {
+  for (const [agent, command] of [['codex', /codex .*login --device-auth/], ['kimi', /kimi login/], ['antigravity', /agy acp --login --gemini-dir/]]) {
     const res = await call(web, 'GET', `/api/agents?agent=${agent}&refresh=1`, { cookie });
     assert.equal(res.status, 200);
     assert.deepEqual(Object.keys(res.json), [agent]);

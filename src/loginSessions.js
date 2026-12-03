@@ -1,20 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { extraAccountHome, refreshAccountStatus } from './accounts.js';
 import { codexCommand, codexEnv, codexBaseArgs } from './agents/codexInfo.js';
 import { kimiCommand, kimiEnv } from './agents/kimiInfo.js';
-import { ensureGeminiSettings, geminiCommand, geminiHome, geminiLoginEnv, hasGoogleLogin } from './agents/geminiInfo.js';
-import { geminiLoginOutput } from './agents/geminiLoginOutput.js';
 import { antigravityCommand, antigravityEnv, antigravityHome, antigravityLoginArgs, installAntigravityLogin } from './agents/antigravityInfo.js';
 import { killTree } from './agents/processes.js';
 import { TMP_DIR } from './paths.js';
 import { redact } from './redact.js';
 
-const require = createRequire(import.meta.url);
 const sessions = new Map();
 const tenMinutes = 10 * 60_000;
 const timeoutMs = Math.min(tenMinutes, Number(process.env.RUNNER_LOGIN_TIMEOUT_MS) || tenMinutes);
@@ -25,7 +21,6 @@ const maxLine = 8192;
 const providers = {
   codex: { command: codexCommand, instructions: 'Sign in with ChatGPT and enter the one-time code.' },
   kimi: { command: kimiCommand, instructions: 'Sign in with Kimi and confirm the one-time code.' },
-  gemini: { command: geminiCommand, instructions: 'Sign in with Google and paste the authorization code here.' },
   antigravity: { command: antigravityCommand, instructions: 'Sign in with Google and paste the authorization code or the full callback URL here.' },
 };
 let stopping = false;
@@ -98,34 +93,22 @@ function readLine(session, line) {
     session.link = link;
     if (agent === 'kimi') session.code = new URL(link).searchParams.get('user_code') ?? session.code;
   }
-  if (agent !== 'gemini') {
-    const code = line.match(/\b(?:enter (?:the )?|user |device |one-time )?code\s*:\s*([A-Z0-9-]+)\s*$/i)?.[1] ??
-      (session.expectCode ? line : '');
-    if (deviceCode.test(code ?? '')) session.code = code;
-    session.expectCode = /enter this one-time code/i.test(line);
-  }
+  const code = line.match(/\b(?:enter (?:the )?|user |device |one-time )?code\s*:\s*([A-Z0-9-]+)\s*$/i)?.[1] ??
+    (session.expectCode ? line : '');
+  if (deviceCode.test(code ?? '')) session.code = code;
+  session.expectCode = /enter this one-time code/i.test(line);
   const who = identityOf(line.match(/\b(?:signed|logged) in as\s+(.+)$/i)?.[1]);
   if (who && !session.pastedCodes.some((code) => who.includes(code))) session.identity = who;
   if (session.link && session.code && session.state === 'starting') session.state = 'waiting_for_user';
 }
 
 function outputReader(session) {
-  const readGemini = session.account.agent === 'gemini' ? geminiLoginOutput() : null;
   let partial = '';
   let tooLong = false;
   const cleaned = (line) => stripVTControlCharacters(line).replace(/[\p{Cc}]/gu, '').trim();
   return {
     write(chunk) {
       if (terminalStates.has(session.state)) return;
-      if (readGemini) {
-        const { text, link, needsCode } = readGemini(chunk);
-        if (link) {
-          session.link = link;
-          if (session.state === 'starting') session.state = 'waiting_for_user';
-        }
-        if (needsCode && session.link) session.state = 'needs_code';
-        chunk = text;
-      }
       const parts = chunk.split(/[\r\n]/);
       for (let index = 0; index < parts.length; index++) {
         const part = parts[index];
@@ -172,7 +155,6 @@ function finish(session, state, error) {
   if (state === 'failed') session.readers?.forEach((reader) => reader.end());
   session.state = state;
   clearTimeout(session.timer);
-  clearInterval(session.check);
   if (state === 'failed') {
     session.error = error;
     session.output = diagnostics(session);
@@ -198,23 +180,8 @@ function cleanUp(session) {
   expiry.unref();
 }
 
-function startChild(command, args, env, terminal, readers, onClose, pipedInput = false) {
+function startChild(command, args, env, readers, onClose, pipedInput = false) {
   const options = { cwd: TMP_DIR, env };
-  if (terminal) {
-    // Keep Google's long OAuth URL on one screen line, including on ConPTY.
-    const tty = require('@lydell/node-pty').spawn(command, args, { ...options, name: 'xterm-256color', cols: 1024, rows: 24 });
-    tty.onData(readers[0].write);
-    tty.onExit(({ exitCode }) => onClose(exitCode));
-    return {
-      write: (code) => tty.write(code + '\r'),
-      kill: () => {
-        try {
-          if (process.platform === 'win32') tty.kill();
-          else process.kill(-tty.pid, 'SIGKILL');
-        } catch { /* The terminal's process group has already ended. */ }
-      },
-    };
-  }
   const child = spawn(command, args, { ...options, detached: process.platform !== 'win32', windowsHide: true,
     stdio: [pipedInput ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   for (const [index, stream] of [child.stdout, child.stderr].entries()) {
@@ -227,53 +194,6 @@ function startChild(command, args, env, terminal, readers, onClose, pipedInput =
     write: (code) => child.stdin.end(code + '\n'),
     kill: () => killTree(child, { group: true }),
   };
-}
-
-const googleFile = (home, file) => path.join(home, '.gemini', file);
-
-function prepareGemini(session, home) {
-  session.home = home ?? geminiHome();
-  fs.mkdirSync(session.home, { recursive: true, mode: 0o700 });
-  // Gemini reuses cached credentials automatically. Stage a replacement alongside the account's existing files so
-  // a cancelled or failed sign-in leaves the previous credentials usable and the final rename stays on one volume.
-  if (fs.existsSync(googleFile(session.home, 'oauth_creds.json'))) {
-    session.stagedHome = fs.mkdtempSync(path.join(session.home, '.runner-login-'));
-  }
-  const loginHome = session.stagedHome ?? session.home;
-  ensureGeminiSettings(loginHome);
-  return geminiLoginEnv(loginHome);
-}
-
-function checkGeminiLogin(session, closing = false) {
-  if (!session.codeSentAt) return false;
-  try {
-    const loginHome = session.stagedHome ?? session.home;
-    if (!hasGoogleLogin(loginHome)) return false;
-    session.credentialsSeenAt ??= Date.now();
-    const accounts = googleFile(loginHome, 'google_accounts.json');
-    let identity;
-    try {
-      if (fs.statSync(accounts).mtimeMs >= session.codeSentAt - 1) {
-        identity = identityOf(JSON.parse(fs.readFileSync(accounts, 'utf8')).active);
-      }
-    } catch { /* Google may not have returned an email. */ }
-    if (!identity && !closing && Date.now() - session.credentialsSeenAt < 5000) return false;
-    if (session.stagedHome) {
-      ensureGeminiSettings(session.home);
-      fs.renameSync(googleFile(loginHome, 'oauth_creds.json'), googleFile(session.home, 'oauth_creds.json'));
-      // The email cache is optional. Clear the previous identity if Google did not identify this sign-in.
-      const currentAccounts = googleFile(session.home, 'google_accounts.json');
-      try {
-        if (identity) fs.renameSync(accounts, currentAccounts);
-        else fs.rmSync(currentAccounts, { force: true });
-      } catch { /* A later readiness check can refresh the email cache. */ }
-    }
-    session.identity = identity ?? session.identity;
-    finish(session, 'done');
-  } catch {
-    finish(session, 'failed', 'Could not save the Gemini sign-in for this account.');
-  }
-  return true;
 }
 
 function finishAntigravityLogin(session, exitCode) {
@@ -304,14 +224,10 @@ export function startLogin(account, owner) {
     }
 
     const home = extraAccountHome(account);
-    const terminal = agent === 'gemini';
     const antigravity = agent === 'antigravity';
     let args;
     let env;
-    if (terminal) {
-      args = ['--screen-reader'];
-      env = prepareGemini(session, home);
-    } else if (antigravity) {
+    if (antigravity) {
       if (home && ['win32', 'darwin'].includes(process.platform) && !process.env.RUNNER_ANTIGRAVITY_COMMAND) {
         finish(session, 'failed', 'Use the Main Antigravity account on this computer.');
         return snapshot(session);
@@ -336,19 +252,17 @@ export function startLogin(account, owner) {
     }
 
     const readers = session.readers = [outputReader(session), outputReader(session)];
-    session.process = startChild(cmd.command, [...cmd.args, ...args], env, terminal, readers, (exitCode) => {
+    session.process = startChild(cmd.command, [...cmd.args, ...args], env, readers, (exitCode) => {
       if (!session.process) return;
       session.process = null;
       if (terminalStates.has(session.state)) return cleanUp(session);
       readers.forEach((reader) => reader.end());
       session.readers = null;
-      if (terminal && checkGeminiLogin(session, true)) return;
       if (antigravity) return finishAntigravityLogin(session, exitCode);
-      if (!terminal && exitCode === 0) finish(session, 'done');
+      if (exitCode === 0) finish(session, 'done');
       else finish(session, 'failed', 'The CLI could not finish signing in.');
     }, antigravity);
     session.timer = setTimeout(() => finish(session, 'failed', 'Sign-in timed out. Try again.'), timeoutMs);
-    if (terminal) session.check = setInterval(() => checkGeminiLogin(session), 300);
   } catch {
     finish(session, 'failed', 'Could not start the sign-in program. Check the CLI installation.');
   }
@@ -368,9 +282,8 @@ export function loginState(account, owner) {
 export function sendLoginCode(account, owner, value) {
   const session = ownedSession(account, owner);
   if (session.state !== 'needs_code') throw loginError(409, 'This sign-in is not waiting for a code.');
-  const antigravity = account.agent === 'antigravity';
-  const code = antigravity ? antigravityCode(value) : typeof value === 'string' ? value.trim() : '';
-  if (!/^[A-Za-z0-9._~+/=-]{1,2048}$/.test(code)) throw loginError(400, 'Paste the authorization code Google shows you.');
+  const code = antigravityCode(value);
+  if (!code) throw loginError(400, 'Paste the authorization code Google shows you.');
   session.pastedCodes.push(code);
   session.codeSentAt = Date.now();
   session.link = undefined;
@@ -378,7 +291,7 @@ export function sendLoginCode(account, owner, value) {
   try {
     session.process.write(code);
   } catch {
-    finish(session, 'failed', `Could not send the authorization code to ${antigravity ? 'Antigravity' : 'Gemini'}.`);
+    finish(session, 'failed', 'Could not send the authorization code to Antigravity.');
   }
   return snapshot(session);
 }

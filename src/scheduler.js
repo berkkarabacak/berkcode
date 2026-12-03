@@ -1,5 +1,5 @@
 import { Cron } from 'croner';
-import { listProjects, getProject, budgetPaused, AGENTS } from './projects.js';
+import { listProjects, getProject, budgetPaused, AGENTS, projectRunBlock } from './projects.js';
 import { getSetting, setSetting } from './settings.js';
 import { startRun, activeRunCount } from './runner.js';
 import { emit } from './events.js';
@@ -88,7 +88,7 @@ export function previewSchedule(schedule, timezone, count = 3) {
 }
 
 export function nextRunFor(project) {
-  if (!project.enabled || blockedByBudget(project)) return null;
+  if (!project.enabled || projectRunBlock(project.agent) || blockedByBudget(project)) return null;
   try {
     return previewSchedule(project.schedule, project.timezone, 1)[0] ?? null;
   } catch {
@@ -113,6 +113,11 @@ export function refreshSchedule(projectId) {
   jobs.delete(projectId);
   const project = getProject(projectId);
   if (!project?.enabled) return;
+  const reason = projectRunBlock(project.agent);
+  if (reason) {
+    console.error(`Scheduled run for project ${projectId} failed to start:`, reason);
+    return;
+  }
   try {
     const job = new Cron(scheduleToCron(project.schedule), { timezone: project.timezone }, () => fire(projectId));
     jobs.set(projectId, job);
@@ -149,7 +154,7 @@ export function startScheduler() {
   const lastAlive = getSetting('heartbeat');
   for (const project of listProjects()) {
     refreshSchedule(project.id);
-    if (!project.enabled || !getSetting('catch_up_missed') || blockedByBudget(project)) continue;
+    if (!project.enabled || projectRunBlock(project.agent) || !getSetting('catch_up_missed') || blockedByBudget(project)) continue;
     const missed = missedRunAt(project.schedule, project.timezone, lastAlive);
     if (!missed) continue;
     const ranSince = db.prepare('SELECT 1 FROM runs WHERE project_id = ? AND started_at >= ? LIMIT 1').get(project.id, missed.toISOString());

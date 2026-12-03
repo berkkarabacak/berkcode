@@ -1,6 +1,6 @@
 // Claude Code (or any other MCP client) can use this app as its team of sub-agents: an MCP server at /api/mcp with
 // tools to manage projects and to chat with their agents, back and forth. The agents' work is paid by this app (its
-// Claude API key or the owner's ChatGPT, Kimi, Gemini and Antigravity accounts).
+// Claude API key or the owner's ChatGPT, Kimi and Antigravity accounts).
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
 // while its answer streams, so the client does not give up on it: a keep-alive comment every 15 seconds (an SSE line
@@ -53,7 +53,7 @@ const PROGRESS_MS = 5000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Gemini (Gemini Code Assist, agent "gemini"), Antigravity (personal Google AI plan, agent "antigravity"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see which OpenRouter models support tools and pass the model ID to create_project.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Antigravity (personal Google AI plan, agent "antigravity"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see which OpenRouter models support tools and pass the model ID to create_project.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
@@ -579,7 +579,7 @@ function buildServer(helpers, viewOnly) {
       const agentStatus = agent === 'openrouter' && !created.model ? await listOpenRouterModels().catch(() => null) : choice.status;
       return {
         ...result, level,
-        model: created.model || taskDefaultModel(agent, agentStatus),
+        model: created.model || taskDefaultModel(agentStatus),
         effort: created.effort || taskDefaultEffort(agent, agentStatus, created.model),
       };
     }

@@ -1,4 +1,4 @@
-// Serves project memory over Streamable HTTP for ChatGPT, Kimi, Gemini and Antigravity.
+// Serves project memory over Streamable HTTP for ChatGPT, Kimi and Antigravity.
 // Each run gets a random one-time address that only works for that run's project and only while the run lasts.
 import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

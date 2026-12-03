@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { db } from './db.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
-import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
+import { DEFAULT_TASK_LEVELS, parseTaskLevels } from '../public/js/taskLevels.js';
 
 export const DEFAULTS = {
   api_key: '',
@@ -112,7 +112,7 @@ export function publicSettings() {
   const all = getAllSettings();
   const out = {};
   for (const [key, value] of Object.entries(all)) if (!PRIVATE.has(key)) out[key] = value;
-  return { ...out, has_api_key: Boolean(all.api_key), api_key_masked: maskKey(all.api_key),
+  return { ...out, task_levels: JSON.stringify(parseTaskLevels(all.task_levels)), has_api_key: Boolean(all.api_key), api_key_masked: maskKey(all.api_key),
     github_token_masked: all.github_token ? '••••••••' : '',
     openrouter_key_masked: all.openrouter_key ? '••••••••' : '',
   };

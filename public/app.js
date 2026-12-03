@@ -112,13 +112,13 @@ async function refreshState() {
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
-  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
+  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
   renderBanner();
   settingsNav?.draw();
   const settingsPage = $('.settings-page', view);
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
   // Subscription projects need their CLI set up on the computer that runs the app.
-  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0 || s.antigravity_projects > 0) &&
+  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.antigravity_projects > 0) &&
       Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
     state.agentsCheckedAt = Date.now();
     allAgentsLoaded = false;
@@ -129,7 +129,7 @@ async function refreshState() {
 function renderBanner() {
   const b = $('#banner');
   const parts = [];
-  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, gemini: 0, antigravity: 0 };
+  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, antigravity: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
       ? `<div class="banner"><span>No Claude API key is set yet, so your Claude projects cannot run. Add the key in Settings.</span><a class="btn small" href="#/settings/claude">Open Settings</a></div>`
@@ -155,10 +155,6 @@ function renderBanner() {
   const codex = agentsCache?.codex;
   if (counts.codex > 0 && codex && !(codex.installed && codex.loggedIn)) {
     parts.push(`<div class="banner"><span>${codex.installed ? 'ChatGPT is not signed in.' : 'Codex CLI is not installed.'}</span><a class="btn small" href="#/settings/chatgpt">${codex.installed ? 'Sign in to ChatGPT' : 'Set up ChatGPT'}</a></div>`);
-  }
-  const gemini = agentsCache?.gemini;
-  if (counts.gemini > 0 && gemini && !(gemini.installed && gemini.loggedIn)) {
-    parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings/gemini">Open Gemini settings</a></div>`);
   }
   const antigravity = agentsCache?.antigravity;
   if (counts.antigravity > 0 && antigravity && !(antigravity.installed && antigravity.loggedIn)) {
@@ -1158,7 +1154,7 @@ function projectGroupHtml(p, r) {
       <div class="side-project-head ${selected ? 'selected' : ''}">
         <a href="${latestChatHref(p)}" class="side-project-name" title="${esc(p.name)}" draggable="false" ${projectHere ? 'aria-current="page"' : ''} ${dot ? `aria-describedby="${statusId}"` : ''} ${selectionAttrs(selected)}>
           ${selecting ? `<span class="side-check" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>` : ''}
-          <span class="side-agent ${p.agent}" aria-hidden="true">${agentIcon(p.agent, { size: 16, label: false })}</span>
+          <span class="side-agent ${p.run_blocked_reason ? 'retired' : p.agent}" aria-hidden="true">${agentIcon(p.agent, { size: 16, label: false })}</span>
           <span class="side-project-label">${esc(p.name)}</span>
         </a>${dot}
         ${pr ? `<a class="side-pr" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open pull request #${pr.number}" title="Open pull request #${pr.number}">${icon('pull-request', 12)}<span>#${pr.number}</span></a>` : ''}
@@ -1481,6 +1477,7 @@ function renderProjectHeader() {
     if (focus) $(focus, header)?.focus({ preventScroll: true });
   }
   const notes = `
+    ${p.run_blocked_reason ? `<div class="top-note bad">${esc(p.run_blocked_reason)}</div>` : ''}
     ${p.folder_exists ? '' : `<div class="top-note bad">The project folder was not found on this computer. Choose where it is in <a href="#/project/${p.id}/setup">Setup</a>.</div>`}
     ${p.paused_reason && !p.enabled ? `<div class="top-note">${esc(p.paused_reason)}</div>` : ''}`;
   if (renderedNotices !== notes) notices.innerHTML = renderedNotices = notes;
@@ -1749,15 +1746,6 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
         <div><label>Reasoning</label><select name="effort" data-codex-effort>${codexEffortOptions(codex, current, project.effort || 'high', fromLevel)}</select></div>
       </div>`;
   }
-  if (agent === 'gemini') {
-    // "Auto" is the first option already.
-    const models = (info?.gemini?.models ?? []).filter((m) => m.id !== 'auto');
-    const current = project.model || '';
-    const options = ['<option value="">Best available (Auto)</option>']
-      .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
-      .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
-    return `<label>Gemini model</label><select name="model">${options.join('')}</select>`;
-  }
   if (agent === 'antigravity') {
     const status = info?.antigravity;
     const models = status?.models ?? [];
@@ -1921,7 +1909,7 @@ async function renderSetupTab(el) {
   if (stale()) return;
   const s = state.settings;
   // Subscription agents choose their model when a session starts and have no dollar budget.
-  const subscription = isSubscription(p.agent);
+  const subscription = p.billing === 'subscription';
   el.innerHTML = `
     <form id="setup-form" class="panel">
       <label>Project name</label>
@@ -1930,7 +1918,7 @@ async function renderSetupTab(el) {
       <label>Agent</label>
       <div class="hint-box">${agentBadge(p.agent)} <b>${esc(p.agent_long)}</b><br/>
         <span class="muted small">The agent is chosen when a project is created and cannot be changed. To use another agent, create a new project.</span></div>
-      ${agentOptionsHtml(p.agent, agentsInfo, p)}
+      ${p.run_blocked_reason ? '' : agentOptionsHtml(p.agent, agentsInfo, p)}
       ${p.agent === 'claude' && state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
 
       ${state.serverMode ? `<label>Project folder on the server</label>
@@ -1968,10 +1956,10 @@ async function renderSetupTab(el) {
         <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="0" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(limitText(s.default_max_minutes))}"/></div>
         <div><label>Fresh session every N runs</label><input type="number" name="fresh_every" min="1" value="${esc(p.fresh_every)}"/></div>
       </div>
-      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription ? ` ${agentLabel(p.agent)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(p.agent)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
+      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription && !p.run_blocked_reason ? ` ${agentLabel(p.agent)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(p.agent)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
 
       <h2>Schedule</h2>
-      <label class="inline-choice"><input type="checkbox" name="enabled"${p.enabled ? ' checked' : ''}/> Run on a schedule</label>
+      <label class="inline-choice"><input type="checkbox" name="enabled"${p.run_blocked_reason ? ' disabled' : p.enabled ? ' checked' : ''}/> Run on a schedule</label>
       ${scheduleEditorHtml(p.schedule, p.timezone)}
 
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
@@ -1983,7 +1971,7 @@ async function renderSetupTab(el) {
     </div>`;
   const form = $('#setup-form');
   let savedSchedule = JSON.stringify(readSchedule(form));
-  let savedEnabled = p.enabled;
+  let savedEnabled = form.enabled.checked;
   wireCodexEffort(form, agentsInfo);
   wireOpenRouterModel(form);
   wireScheduleEditor($('.schedule-editor', form));
@@ -2020,7 +2008,7 @@ async function renderSetupTab(el) {
       name: form.name.value.trim(),
       folder: form.folder?.value.trim(),
       task_prompt: form.task_prompt.value,
-      model: form.model?.value ?? '',
+      model: form.model?.value ?? p.model,
       provider_sort: form.provider_sort?.value,
       restore_mode: $('[name=restore_mode]:checked', form)?.value || 'zip',
       turn_limit: form.turn_limit.value,
@@ -2117,14 +2105,15 @@ function taskHtml(p) {
         <div class="task-title"><a href="#/project/${p.id}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? statusChip('running') : ''}</div>
         <div class="task-when">${icon('clock', 14)} ${esc(p.schedule_text)}${when}</div>
         <div class="task-last">${[last, month].filter(Boolean).join(' · ')}</div>
+        ${p.run_blocked_reason ? `<div class="task-note bad">${esc(p.run_blocked_reason)}</div>` : ''}
         ${p.paused_reason && !p.enabled ? `<div class="task-note">${esc(p.paused_reason)}</div>` : ''}
         ${p.folder_exists ? '' : '<div class="task-note bad">The project folder was not found on this computer.</div>'}
       </div>
-      <div class="task-actions">
+      ${p.run_blocked_reason ? '' : `<div class="task-actions">
         <label class="switch" title="${p.enabled ? 'The schedule is on' : 'The schedule is off'}"><input type="checkbox" data-enabled="${p.id}" ${p.enabled ? 'checked' : ''}/><span class="slider"></span><span class="switch-label">${p.enabled ? 'On' : 'Off'}</span></label>
         <button data-edit="${p.id}">Change schedule</button>
         <button data-run="${p.id}" ${p.active_run_id ? 'disabled title="A session is running"' : ''}>${icon('play', 12)} Run now</button>
-      </div>
+      </div>`}
     </div>`;
 }
 

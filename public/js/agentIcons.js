@@ -2,7 +2,6 @@
 // Claude: https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/claude.svg
 // ChatGPT (OpenAI): https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openai.svg
 // Kimi: https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/kimi.svg
-// Gemini: https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/googlegemini.svg
 // OpenRouter: https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/openrouter.svg
 
 const AGENTS = {
@@ -14,9 +13,9 @@ const AGENTS = {
     name: 'Antigravity',
     path: 'M12 2 2 21h4l2.4-4.8h7.2L18 21h4L12 2Zm0 7.4 2.2 4.4H9.8L12 9.4Z',
   },
-  gemini: {
-    name: 'Gemini',
-    path: 'M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81',
+  retired: {
+    name: 'Retired agent',
+    path: 'M3 3h18v6h-1v12H4V9H3V3Zm2 2v2h14V5H5Zm1 4v10h12V9H6Zm3 3h6v2H9v-2Z',
   },
   claude: {
     name: 'Claude',
@@ -33,7 +32,7 @@ const AGENTS = {
 };
 
 export function agentIcon(agent, { size = 16, label = true } = {}) {
-  const key = Object.hasOwn(AGENTS, agent) ? agent : 'claude';
+  const key = agent === 'gemini' ? 'retired' : Object.hasOwn(AGENTS, agent) ? agent : 'claude';
   const { name, path } = AGENTS[key];
   const pixels = Number(size) > 0 ? Number(size) : 16;
   const accessibility = label ? 'aria-hidden="true"' : `role="img" aria-label="${name}"`;

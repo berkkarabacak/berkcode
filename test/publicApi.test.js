@@ -53,9 +53,6 @@ let accessToken;
 const responses = [];
 
 function launch(port) {
-  const geminiHome = path.join(tmp, 'data', 'gemini');
-  fs.mkdirSync(path.join(geminiHome, '.gemini'), { recursive: true });
-  fs.writeFileSync(path.join(geminiHome, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'fixture-only' }));
   child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
     env: {
       ...process.env,
@@ -63,9 +60,6 @@ function launch(port) {
       FAKE_KIMI_STATE: tmp,
       RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
       FAKE_CODEX_STATE: tmp,
-      RUNNER_GEMINI_HOME: geminiHome,
-      RUNNER_GEMINI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-gemini.mjs')]),
-      FAKE_GEMINI_STATE: tmp,
       RUNNER_HOST: '127.0.0.1',
       RUNNER_LAUNCHER: '',
     },
@@ -256,7 +250,7 @@ test('overview shows a working project, its starter and queue count without queu
   const overview = (await v1('/api/v1/overview')).json;
   assert.equal(overview.mode, 'web');
   assert.ok(overview.version);
-  assert.deepEqual(Object.keys(overview.agents).sort(), ['antigravity', 'claude', 'codex', 'gemini', 'kimi', 'openrouter']);
+  assert.deepEqual(Object.keys(overview.agents).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openrouter']);
   assert.equal(overview.agents.kimi.ready, true);
   assert.ok(overview.agents.claude.spent_this_month_usd > 0);
   assert.equal(overview.agents.claude.monthly_cap_usd, 100);
