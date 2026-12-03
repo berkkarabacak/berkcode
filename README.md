@@ -22,7 +22,7 @@ Nothing else. The app downloads everything else it needs by itself the first tim
 
 You choose the agent **once, when you create a project**. To use another agent, create a new project.
 
-Older Gemini projects can still be opened, renamed and deleted. For new work on your Google AI plan, create an Antigravity project. Restoring an old backup keeps its projects and skips any Gemini sign-in.
+Older Gemini projects can still be opened, renamed and deleted, including after a backup restore. Their sessions and schedules are disabled. To continue that work, create a new Antigravity project that uses your Google AI plan.
 
 | | ChatGPT | Kimi | Antigravity | Claude | OpenRouter |
 | --- | --- | --- | --- | --- | --- |

@@ -431,11 +431,9 @@ async function checkBackup(zip) {
   const files = new Map(); // project id in the backup -> number of files
   let fileBytes = 0;
   let entries = 0;
-  let hasGeminiLogin = false;
   for await (const entry of zip.eachEntry()) {
     if (++entries > maxFiles()) throw new BackupError(`This backup holds more than ${maxFiles()} files, more than can be restored.`, 413);
     const name = entry.fileName;
-    if (/^(?:gemini_login(?:\.json)?$|(?:\.gemini|gemini|accounts\/gemini)\/)/.test(name)) hasGeminiLogin = true;
     if (LIST_NAME.test(name)) {
       if (entry.uncompressedSize > JSON_LIMIT_BYTES) throw new BackupError(`This backup is damaged: ${name} is too large.`);
       lists.set(name, entry);
@@ -478,8 +476,6 @@ async function checkBackup(zip) {
       created_at: manifest.created_at,
       includes_files: manifest.includes_files,
       files_left_out: leftOutWhenMade(manifest),
-      gemini_login_skipped: hasGeminiLogin || Object.hasOwn(settings ?? {}, 'gemini_login') ||
-        (Array.isArray(manifest.left_out?.secrets) && manifest.left_out.secrets.some((secret) => secret?.name === 'gemini_login')),
     },
     projects,
     settings: portableSettings(settings),
@@ -986,7 +982,9 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
 
-  if (backup.manifest.gemini_login_skipped) report.problems.push('The old Gemini sign-in was skipped.');
+  if (report.imported.some((project) => project.agent === 'gemini')) {
+    report.problems.push('Gemini was removed from the app, so the restored Gemini projects cannot run. Make a new project with Antigravity for that work.');
+  }
   report.set_again = setAgain(report, backup.manifest);
   return report;
 }
