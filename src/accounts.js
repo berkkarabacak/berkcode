@@ -75,19 +75,24 @@ export function refreshAccountStatus(account) {
   return checkAccount(account, true);
 }
 
-/** Reuse the main account's original readiness check when there are no extra accounts. */
+/** Report the first signed-in account that has usage left, or why none is available. */
 export async function subscriptionStatus(agent, { refresh = false } = {}) {
   const accounts = accountsFor(agent);
   const main = accounts.find((account) => account.is_main);
-  if (accounts.length === 1) return checkAccount(main, refresh);
+  if (accounts.length === 1) {
+    const status = await checkAccount(main, refresh);
+    return { ...status, outOfUsage: Boolean(status.loggedIn && isResting(getAccount(agent, main.id) ?? main)) };
+  }
   let firstSignedIn = null;
   for (const account of accounts) {
     const status = await checkAccount(account, refresh).catch(() => null);
     if (!status?.loggedIn) continue;
-    if (!isResting(account)) return status;
+    const current = getAccount(agent, account.id);
+    if (!current) continue;
+    if (!isResting(current)) return { ...status, outOfUsage: false };
     firstSignedIn ??= status;
   }
-  return firstSignedIn ?? checkAccount(main);
+  return firstSignedIn ? { ...firstSignedIn, outOfUsage: true } : checkAccount(main);
 }
 
 export async function selectAccount(agent, { attempted, stopped, preferredId }) {

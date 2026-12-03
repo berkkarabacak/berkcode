@@ -10,7 +10,7 @@ import { getSetting, setSetting } from './settings.js';
 import { redact, redactOpenRouter } from './redact.js';
 import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
-import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, currentMonthKey, AGENTS, isSubscription } from './projects.js';
+import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused, monthlyCapReached, currentMonthKey, AGENTS, isSubscription } from './projects.js';
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
 import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
 import { createRestorePoint, fingerprintFolder, diffFingerprints } from './restorePoints.js';
@@ -274,13 +274,6 @@ function recordSkipped(project, trigger, reason, by) {
   return { runId, status: 'skipped', reason };
 }
 
-function capReached(project) {
-  if (project.agent === 'openrouter') return budgetPaused('openrouter');
-  if (AGENTS[project.agent].billing !== 'api') return false;
-  const cap = getSetting('monthly_cap_usd');
-  return budgetPaused() || (cap > 0 && monthCost() >= cap);
-}
-
 function failureFields(project, error, sessionId) {
   const fields = { consecutive_failures: project.consecutive_failures + 1 };
   // After a failure, start the next session fresh in case the agent's session caused the problem.
@@ -360,7 +353,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
 
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
   if (folderOperations.has(projectId)) return recordSkipped(project, trigger, 'skipped: project folder is busy', by);
-  if (capReached(project)) {
+  if (monthlyCapReached(project.agent)) {
     const reason = project.agent === 'openrouter'
       ? 'OpenRouter reached its monthly budget cap'
       : 'skipped: monthly budget cap reached';
@@ -907,7 +900,7 @@ export function recoverInterruptedRuns() {
     const count = (last ? 0 : run.restart_count) + 1;
     const project = getProject(run.project_id);
     let error = count > MAX_RESTARTS ? 'The app restarted again after two automatic resumes of this request.' : null;
-    if (!error && capReached(project)) error = 'The interrupted run could not resume because the monthly budget cap was reached.';
+    if (!error && monthlyCapReached(project.agent)) error = 'The interrupted run could not resume because the monthly budget cap was reached.';
     if (!error) {
       const message = last?.content ?? run.user_message ?? restartRequest(run);
       try {

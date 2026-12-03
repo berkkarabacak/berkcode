@@ -8,6 +8,8 @@ import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
 import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
 import { wireCredential } from '../public/js/credentialSettings.js';
+import { wireTaskLevelSettings } from '../public/js/taskLevelSettings.js';
+import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
 
 const desktop = { settings: {}, trayAvailable: true, canRestart: true, port: 4280, modelOptions: '<option>Default</option>' };
 const web = { ...desktop, serverMode: true, publicUrl: 'https://runner.example' };
@@ -19,7 +21,7 @@ function ids(html) {
 test('every settings menu item renders a titled page in the shared order', () => {
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
-    'general', 'limits', 'chatgpt', 'kimi', 'gemini', 'claude', 'openrouter', 'github', 'claude-code',
+    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'gemini', 'claude', 'openrouter', 'github', 'claude-code',
     'password', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
@@ -199,6 +201,78 @@ test('search finds row names, descriptions and keywords and skips unavailable co
   assert.deepEqual(searchSettings('port', web), []);
   assert.deepEqual(searchSettings('sign-in password', desktop), []);
   assert.deepEqual(searchSettings('unknown_setting_xyz', web), []);
+});
+
+test('Task levels has searchable rows and only offers other agents as backups', () => {
+  for (const word of ['hard', 'medium', 'easy', 'level', 'backup', 'routing', 'which agent']) {
+    assert.ok(searchSettings(word, web).some(({ page, row }) => page === 'task-levels' && row), word);
+  }
+  const html = settingsPageHtml('task-levels', desktop);
+  assert.match(html, /setting-hard-description">New features, changes across many files, tricky bugs and design work/);
+  const effortLabels = (level) => {
+    const options = html.match(new RegExp(`id="task-${level}-effort"[^>]*>(.*?)</select>`))[1];
+    return [...options.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(([, label]) => label);
+  };
+  assert.deepEqual(effortLabels('hard'), ['Default: High', 'Low (fastest)', 'Medium', 'High (recommended)', 'Extra high', 'Max', 'Ultra (slowest)']);
+  assert.deepEqual(effortLabels('easy'), ['Default: Max', 'Low (fastest)', 'High', 'Max (best results)']);
+  const hardBackup = html.match(/id="task-hard-backup"[^>]*>(.*?)<\/select>/)[1];
+  assert.match(hardBackup, /^<option value="">None<\/option>/);
+  assert.doesNotMatch(hardBackup, /value="codex"/);
+  const settings = { task_levels: JSON.stringify({ hard: { agent: 'openrouter' }, medium: { agent: 'openrouter' } }) };
+  const routers = settingsPageHtml('task-levels', { ...desktop, settings });
+  assert.match(routers, /id="task-hard-model-search"/);
+  assert.match(routers, /id="task-medium-model-search"/);
+  assert.equal(new Set(ids(routers)).size, ids(routers).length);
+});
+
+test('choosing the backup as the primary swaps both agents in one save and reverts both if saving fails', async () => {
+  const levels = { ...DEFAULT_TASK_LEVELS, medium: { ...DEFAULT_TASK_LEVELS.medium, model: 'gpt-fixture' } };
+  const calls = [];
+  let respond;
+  const backup = {};
+  const status = {};
+  const options = { querySelector: () => null };
+  const readiness = {};
+  const controls = { querySelector: (selector) => ({ '[data-task-options]': options, '[data-task-readiness]': readiness }[selector]) };
+  const row = { querySelector: () => status };
+  const input = {
+    name: 'agent', value: 'kimi',
+    closest: (selector) => selector === '[data-task-level]' ? { dataset: { taskLevel: 'medium' } } : row,
+    matches: (selector) => selector === 'select',
+  };
+  const root = Object.assign(control(), {
+    isConnected: true,
+    querySelector: (selector) => selector === '#task-medium-backup' ? backup : controls,
+    querySelectorAll: () => [input, backup],
+  });
+  wireTaskLevelSettings(root, {
+    settings: { task_levels: JSON.stringify(levels) },
+    loadTaskAgents: async () => ({}),
+    saveSetting(...args) {
+      calls.push(args);
+      return new Promise((resolve, reject) => { respond = { resolve, reject }; });
+    },
+  });
+  await Promise.resolve();
+
+  const saving = root.fire('change', { target: input });
+  const swapped = { ...levels, medium: { agent: 'kimi', model: '', effort: '', backup: 'codex' } };
+  assert.deepEqual(calls, [['PUT', '/api/settings', { task_levels: swapped }]]);
+  assert.match(backup.innerHTML, /<option value="codex" selected>ChatGPT<\/option>/);
+  assert.doesNotMatch(backup.innerHTML, /value="kimi"/);
+  respond.resolve({ task_levels: JSON.stringify(swapped) });
+  await saving;
+  assert.equal(status.textContent, 'Saved');
+  assert.match(backup.innerHTML, /<option value="codex" selected>ChatGPT<\/option>/);
+
+  input.value = 'codex';
+  const retry = root.fire('change', { target: input });
+  assert.match(backup.innerHTML, /<option value="kimi" selected>Kimi<\/option>/);
+  respond.reject(new Error('Try again.'));
+  await retry;
+  assert.equal(input.value, 'kimi');
+  assert.match(backup.innerHTML, /<option value="codex" selected>ChatGPT<\/option>/);
+  assert.equal(status.textContent, 'Try again.');
 });
 
 test('agent dots use cached CLI results and saved-key flags', () => {

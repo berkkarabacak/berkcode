@@ -1,4 +1,5 @@
 import { AGENTS } from './agents.js';
+import { LEVELS, LEVEL_LABELS, MEANINGS } from './taskLevels.js';
 
 const row = (id, name, description = '', options = {}) => ({ id, name, description, ...options });
 const desktop = { mode: 'desktop' };
@@ -33,6 +34,16 @@ export const SETTINGS_PAGES = {
       row('stuck-minutes', 'Minutes without any sign of work', 'Stop a run that goes quiet for this long. 0 turns the check off.', { keywords: 'stuck idle hang' }),
       row('loop-repeats', 'Same step this many times in a row', 'Stop a run repeating the same step with the same result. 0 turns the check off.', { keywords: 'stuck loop repeats' }),
       row('restore-size', 'Restore point size limit', 'Folders above this size are skipped when the app makes ZIP restore points.', { keywords: 'backup size limit MB' }),
+    ],
+  },
+  'task-levels': {
+    title: 'Task levels', icon: 'levels',
+    subtitle: 'Choose which agent does hard, medium and easy work. Claude Code and New project use these choices.',
+    rows: [
+      ...LEVELS.map((level) => row(level, LEVEL_LABELS[level], MEANINGS[level], { keywords: 'level routing which agent model thinking effort' })),
+      ...LEVELS.map((level) => row(`backup-${level}`, `Backup for ${level} work`,
+        'Used when the chosen agent is not ready: signed out, out of usage, or over its monthly cap.',
+        { keywords: 'level routing which agent fallback' })),
     ],
   },
   ...Object.fromEntries(AGENTS.filter((agent) => agent.subscription).map((agent) =>
@@ -126,7 +137,7 @@ export const SETTINGS_PAGES = {
 const agentPages = (subscription) => AGENTS.filter((agent) => agent.subscription === subscription).map((agent) => agent.page);
 
 export const SETTINGS_GROUPS = [
-  { title: 'App', pages: ['general', 'limits'] },
+  { title: 'App', pages: ['general', 'limits', 'task-levels'] },
   { title: 'Subscription agents', pages: agentPages(true) },
   { title: 'Pay-per-use agents', pages: agentPages(false) },
   { title: 'Integrations', pages: ['github', 'claude-code'] },

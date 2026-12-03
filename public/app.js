@@ -11,8 +11,9 @@ import { renderFiles } from './js/projectFiles.js';
 import { renderChat, closeChat, focusChatRun, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
-import { agentStatusHtml, newProjectFormHtml } from './js/newProject.js';
-import { AGENTS } from './js/agents.js';
+import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from './js/newProject.js';
+import { parseTaskLevels } from './js/taskLevels.js';
+import { AGENTS, EFFORT_LABELS } from './js/agents.js';
 import { settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
 import { settingsNavigation, revealSetting } from './js/settingsNav.js';
 import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/settingsPages.js';
@@ -1674,8 +1675,8 @@ function mergeAgentStatus(info, id) {
   renderSidebar();
 }
 
-async function loadAgents(refresh = false) {
-  if (!refresh && allAgentsLoaded) return agentsCache;
+async function loadAgents(refresh = false, { recheck = false } = {}) {
+  if (!refresh && !recheck && allAgentsLoaded) return agentsCache;
   if (!refresh && allAgentsLoading) return allAgentsLoading;
   const id = ++agentRequestId;
   const pending = api('GET', `/api/agents${refresh ? '?refresh=1' : ''}`).then((info) => {
@@ -1706,16 +1707,15 @@ function loadAgent(agent, refresh = false) {
 
 const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;
 
-/** ChatGPT's reasoning levels; each model offers some of them. */
-const CODEX_EFFORT_LABELS = { low: 'Low (fastest)', medium: 'Medium', high: 'High (recommended)', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra (slowest)' };
-
 /** The reasoning levels the chosen ChatGPT model offers (all of them while the model list is unknown). */
-function codexEffortOptions(codex, modelId, current) {
+function codexEffortOptions(codex, modelId, current, keepCurrent = false) {
+  const labels = EFFORT_LABELS.codex;
   const model = codex?.models?.find((m) => m.id === (modelId || codex?.preferredModel));
-  const offered = (model?.efforts ?? []).filter((e) => CODEX_EFFORT_LABELS[e]);
-  const levels = offered.length ? offered : Object.keys(CODEX_EFFORT_LABELS);
+  const offered = (model?.efforts ?? []).filter((e) => labels[e]);
+  const levels = offered.length ? offered : Object.keys(labels);
+  if (keepCurrent && labels[current] && !levels.includes(current)) levels.push(current);
   const selected = levels.includes(current) ? current : levels.includes('high') ? 'high' : model?.defaultEffort ?? levels[0];
-  return levels.map((e) => `<option value="${e}" ${e === selected ? 'selected' : ''}>${CODEX_EFFORT_LABELS[e]}</option>`).join('');
+  return levels.map((e) => `<option value="${e}" ${e === selected ? 'selected' : ''}>${labels[e]}</option>`).join('');
 }
 
 /** Keeps the reasoning levels in line with the chosen ChatGPT model. */
@@ -1726,7 +1726,7 @@ function wireCodexEffort(root, info) {
 }
 
 /** Model (and, for Kimi and ChatGPT, thinking effort) fields for the chosen agent. */
-function agentOptionsHtml(agent, info, project = {}) {
+function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
   if (agent === 'openrouter') return openRouterModelHtml(project.model || '') + openRouterProviderHtml(project.provider_sort);
   if (agent === 'claude') {
     const models = info?.claude?.models ?? state.models?.models ?? [];
@@ -1742,7 +1742,7 @@ function agentOptionsHtml(agent, info, project = {}) {
       .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
     return `<div class="row" style="gap:28px;align-items:flex-start">
         <div><label>ChatGPT model</label><select name="model" data-codex-model>${options.join('')}</select></div>
-        <div><label>Reasoning</label><select name="effort" data-codex-effort>${codexEffortOptions(codex, current, project.effort || 'high')}</select></div>
+        <div><label>Reasoning</label><select name="effort" data-codex-effort>${codexEffortOptions(codex, current, project.effort || 'high', fromLevel)}</select></div>
       </div>`;
   }
   if (agent === 'gemini') {
@@ -1765,13 +1765,13 @@ function agentOptionsHtml(agent, info, project = {}) {
   return `<div class="row" style="gap:28px;align-items:flex-start">
       <div><label>Kimi model</label><select name="model">${options.join('')}</select>
         ${kimi && kimi.loggedIn && !kimi.hasK31 ? '<div class="muted small">K3.1 Pro is missing. <a href="#/settings/kimi">Sign in again from Kimi settings</a> to refresh the model list.</div>' : ''}</div>
-      <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${e === 'max' ? 'Max (best results)' : e === 'high' ? 'High' : 'Low (fastest)'}</option>`).join('')}</select></div>
+      <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${EFFORT_LABELS.kimi[e]}</option>`).join('')}</select></div>
     </div>`;
 }
 
 async function renderNewProject() {
   const stale = routeGuard();
-  const [templates] = await Promise.all([api('GET', '/api/templates'), loadModels()]);
+  const [templates] = await Promise.all([api('GET', '/api/templates'), loadModels(), settingsWrites?.catch(() => {})]);
   if (stale()) return;
   view.innerHTML = newProjectFormHtml({
     serverMode: state.serverMode,
@@ -1792,7 +1792,7 @@ async function renderNewProject() {
     for (const input of $$('input', $('#github-fields'))) input.disabled = !githubEnabled.checked;
   });
 
-  const showAgentOptions = () => {
+  const showAgentOptions = (choice) => {
     const agent = $('[name=agent]:checked', form)?.value;
     $$('.new-project-agent', form).forEach((card) => card.classList.toggle('selected', $('input', card).checked));
     const budget = $('[data-new-project-budget]', form);
@@ -1803,17 +1803,22 @@ async function renderNewProject() {
       optionsAgent = agent;
     }
     const options = $('#agent-options');
-    if (agent === 'openrouter' && $('[data-openrouter-model]', options)) return;
-    options.innerHTML = agent ? agentOptionsHtml(agent, agentsInfo) : '';
+    if (!choice && agent === 'openrouter' && $('[data-openrouter-model]', options)) return;
+    options.innerHTML = agent ? agentOptionsHtml(agent, agentsInfo, choice, Boolean(choice?.effort)) : '';
     wireCodexEffort(options, agentsInfo);
     wireOpenRouterModel(options);
   };
-  $$('[name=agent]', form).forEach((r) => r.addEventListener('change', showAgentOptions));
-  loadAgents(true).then((info) => {
+  const picker = wireLevelPicker(form, parseTaskLevels(state.settings?.task_levels), {
+    getInfo: () => agentsInfo,
+    onPick: showAgentOptions,
+  });
+  $$('[name=agent]', form).forEach((r) => r.addEventListener('change', () => showAgentOptions()));
+  const checkingAgents = loadAgents(true).then((info) => {
     if (stale()) return;
-    agentsInfo = info;
-    for (const { id: agent } of AGENTS) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, info);
-    showAgentOptions();
+    agentsInfo = info ?? {};
+    for (const { id: agent } of AGENTS) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, agentsInfo);
+    if (picker.selected()) picker.apply();
+    else showAgentOptions();
   });
 
   const suggest = async () => {
@@ -1847,6 +1852,8 @@ async function renderNewProject() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!form.name.value.trim()) return toast('Give the project a name', 'error');
+    if (picker.selected()) await checkingAgents;
+    if (stale()) return;
     const agent = $('[name=agent]:checked', form)?.value;
     if (!agent) return toast('Choose an agent.', 'error');
     if (form.brief.value.trim().length < 15) return toast('Describe what should be built (a few sentences are enough)', 'error');
@@ -2562,7 +2569,7 @@ async function renderSettings(route, focus) {
     ...state,
     port: location.port || 4280,
     modelOptions: modelOptions(state.models?.models ?? [], state.settings.default_model, false),
-    loadAgent, browseFolder, refreshSidebar, refresh, saveSetting,
+    loadAgent, loadTaskAgents: () => loadAgents(false, { recheck: true }), browseFolder, refreshSidebar, refresh, saveSetting,
     onSave() {
       renderBanner();
       if (root.isConnected) updateSpending(root, page, state);

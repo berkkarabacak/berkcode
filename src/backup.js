@@ -26,6 +26,7 @@ import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from '
 import { previewSchedule } from './scheduler.js';
 import { STORED_EXTENSIONS } from './restorePoints.js';
 import { DEFAULT_TASK_PROMPT } from './templates.js';
+import { LEVELS, LEVEL_LABELS, parseTaskLevels } from '../public/js/taskLevels.js';
 
 export const BACKUP_APP = 'claude-agent-runner';
 export const BACKUP_FORMAT = 1;
@@ -33,6 +34,7 @@ export const BACKUP_FORMAT = 1;
 /** Settings that move along: the owner's choices for runs and spending. */
 export const PORTABLE_SETTINGS = {
   default_model: 'Default Claude model',
+  task_levels: 'Task levels',
   default_turn_limit: 'Step limit per run',
   default_budget_usd: 'Budget per run (Claude)',
   default_max_minutes: 'Time limit per run (minutes)',
@@ -394,7 +396,11 @@ function leftOutWhenMade(manifest) {
 function portableSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return {};
   const plain = (value) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 200;
-  return Object.fromEntries(Object.keys(PORTABLE_SETTINGS).filter((key) => plain(settings[key])).map((key) => [key, settings[key]]));
+  const out = Object.fromEntries(Object.keys(PORTABLE_SETTINGS).filter((key) => key !== 'task_levels' && plain(settings[key])).map((key) => [key, settings[key]]));
+  if (typeof settings.task_levels === 'string' && settings.task_levels.length <= 4096) {
+    out.task_levels = JSON.stringify(parseTaskLevels(settings.task_levels));
+  }
+  return out;
 }
 
 /**
@@ -746,6 +752,14 @@ const removeIfEmpty = (folder) => {
 
 /** A setting's value in plain words, for the report. */
 function settingText(key, value) {
+  if (key === 'task_levels') {
+    const levels = parseTaskLevels(value);
+    return LEVELS.map((level) => {
+      const { agent, model, effort, backup } = levels[level];
+      const options = [model || 'default model', effort && `${effort} effort`, backup ? `${AGENTS[backup].label} backup` : 'no backup'];
+      return `${LEVEL_LABELS[level]} → ${AGENTS[agent].label} (${options.filter(Boolean).join(', ')})`;
+    }).join(' · ');
+  }
   if (typeof value === 'boolean') return value ? 'on' : 'off';
   if (['default_turn_limit', 'default_budget_usd', 'openrouter_default_budget_usd', 'default_max_minutes'].includes(key) && Number(value) === 0) return 'no limit';
   if (['stuck_minutes', 'loop_repeats'].includes(key) && Number(value) === 0) return 'off';

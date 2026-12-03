@@ -15,6 +15,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
+import { DEFAULT_TASK_LEVELS, MEANINGS } from '../public/js/taskLevels.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
@@ -179,6 +180,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
   assert.match(client.getInstructions() ?? '', /Their work uses the app's accounts/);
   assert.match(client.getInstructions() ?? '', /Gemini.*agent "gemini"/);
+  assert.match(client.getInstructions() ?? '', /give create_project a level \(easy, medium or hard\)/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
   const status = await tool('status');
@@ -189,6 +191,11 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.equal(status.codex.default_model, 'gpt-5.6-sol');
   assert.ok(status.codex.models.includes('gpt-5.5'));
   assert.deepEqual(status.gemini, { ready: true, default_model: 'auto', models: ['auto', 'gemini-2.5-pro'] });
+  assert.deepEqual(status.task_levels, {
+    hard: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'high', backup: 'kimi', ready: true, meaning: MEANINGS.hard },
+    medium: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'medium', backup: 'kimi', ready: true, meaning: MEANINGS.medium },
+    easy: { agent: 'kimi', model: 'kimi-code/k3.1-pro', effort: 'max', backup: 'codex', ready: true, meaning: MEANINGS.easy },
+  });
   assert.equal(status.projects, 0);
   assert.deepEqual(await tool('list_projects'), []);
 });
@@ -534,6 +541,70 @@ test("a reply is only the agent's final message, and get_conversation keeps ever
 
 // The app's own pages on this computer, for the REST calls of its Setup tab.
 const LOCAL = { host: '127.0.0.1', headers: { Origin: 'http://127.0.0.1' } };
+
+test('create_project uses a saved level and accepts model and effort overrides', async () => {
+  const settings = { ...DEFAULT_TASK_LEVELS, hard: { agent: 'codex', model: 'gpt-5.5', effort: 'xhigh', backup: 'kimi' } };
+  const save = (task_levels) => call(desktop, 'PUT', '/api/settings', { ...LOCAL, body: { task_levels } });
+  assert.equal((await save({ ...settings, hard: { ...settings.hard, model: 'not-offered' } })).status, 400);
+  assert.equal((await save({ ...settings, hard: { ...settings.hard, effort: 'unknown' } })).status, 400);
+  assert.equal((await call(desktop, 'GET', '/api/settings', LOCAL)).json.task_levels, JSON.stringify(DEFAULT_TASK_LEVELS));
+  const saved = await save(settings);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(JSON.parse(saved.json.task_levels), settings);
+
+  try {
+    const common = { name: 'Temporary level project', brief: 'Check the settings assigned to this new project.' };
+    for (const input of [{}, { level: 'hard', agent: 'kimi' }]) {
+      const error = await callTool('create_project', { ...common, ...input });
+      assert.equal(error.isError, true);
+      assert.match(error.text, /Give either agent or level\./);
+    }
+    for (const overrides of [{}, { model: 'gpt-5.6-sol', effort: 'low' }]) {
+      const made = await tool('create_project', { ...common, level: 'hard', ...overrides });
+      assert.equal(made.level, 'hard');
+      assert.equal(made.agent, 'codex');
+      assert.equal(made.model, overrides.model ?? 'gpt-5.5');
+      assert.equal(made.effort, overrides.effort ?? 'xhigh');
+      const project = (await call(desktop, 'GET', `/api/projects/${made.id}`, LOCAL)).json;
+      assert.equal(project.model, made.model);
+      assert.equal(project.effort, made.effort);
+      await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
+    }
+  } finally {
+    await save(DEFAULT_TASK_LEVELS);
+  }
+});
+
+test('create_project uses the ready backup and explains when neither agent is ready', async () => {
+  const accounts = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
+  const rest = accounts.prepare("UPDATE agent_accounts SET rest_until = ? WHERE agent = 'codex' AND is_main = 1");
+  const save = (task_levels) => call(desktop, 'PUT', '/api/settings', { ...LOCAL, body: { task_levels } });
+  rest.run(Date.now() + 60 * 60_000);
+  try {
+    const args = { name: 'Temporary backup project', brief: 'Check which agent is assigned to this new project.' };
+    const made = await tool('create_project', { ...args, level: 'hard' });
+    assert.equal(made.level, 'hard');
+    assert.equal(made.agent, 'kimi');
+    assert.equal(made.model, 'kimi-code/k3.1-pro');
+    assert.equal(made.effort, 'max');
+    assert.match(made.note, /ChatGPT has no accounts with usage left.*backup Kimi/);
+    await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
+
+    const easy = { agent: 'claude', model: '', effort: '', backup: 'codex' };
+    assert.equal((await save({ ...DEFAULT_TASK_LEVELS, easy })).status, 200);
+    const error = await callTool('create_project', { ...args, level: 'easy' });
+    assert.equal(error.isError, true);
+    assert.match(error.text, /Easy work goes to Claude, which has no API key \(Settings → Claude\).*backup ChatGPT has no accounts with usage left \(Settings → ChatGPT\)/);
+    const { task_levels } = await tool('status');
+    assert.equal(task_levels.easy.ready, false);
+    assert.match(task_levels.easy.problem, /Claude has no API key/);
+    assert.equal(task_levels.hard.ready, false);
+  } finally {
+    rest.run(null);
+    accounts.close();
+    await save(DEFAULT_TASK_LEVELS);
+  }
+});
 
 // The projects of these tests are named so that they sort after "Shop", and all of them are deleted again.
 test('delete_project: only with the exact name, never while the agent works or messages wait; it deletes the folder the app made', async () => {

@@ -189,7 +189,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
     if (resumeId && !out.resumed) log('warning', 'The previous OpenRouter session could not be continued. Starting a fresh session with the project memory.');
     let sessionId = out.resumed ? resumeId : randomUUID();
     const tools = openRouterTools({ projectId, runId, folder, signal, log, memoryWritten, safe });
-    const system = { role: 'system', content: `You are a coding agent. Use the supplied tools to inspect and change the project.\n\n${systemAppend}` };
+    const system = { role: 'system', content: `You are ${out.model} running through OpenRouter as a coding agent. Use the supplied tools to inspect and change the project.\n\n${systemAppend}` };
     const contextLimit = Math.floor((model?.context_length ?? DEFAULT_CONTEXT) * 0.75);
     const fixedTokens = estimateTokens(system) + estimateTokens(tools.definitions);
     const persist = () => {
