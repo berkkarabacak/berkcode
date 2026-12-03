@@ -5,3 +5,28 @@ export const AGENTS = [
   { id: 'claude', page: 'claude', label: 'Claude', subscription: false, description: 'Uses your Anthropic API key. You pay per use.' },
   { id: 'openrouter', page: 'openrouter', label: 'OpenRouter', subscription: false, description: 'Pays per use from your OpenRouter credits.' },
 ];
+
+export const EFFORTS = {
+  kimi: { options: ['low', 'high', 'max'], default: 'max' },
+  codex: { options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default: 'high' },
+};
+
+export function agentProblem(agent, status) {
+  if (!status) return 'unknown';
+  if (agent === 'claude' || agent === 'openrouter') {
+    if (!status.ready) return 'key';
+    return status.paused_by_cap ? 'cap' : null;
+  }
+  if (!status.installed) return 'install';
+  if (!status.loggedIn) return 'signin';
+  return status.outOfUsage ? 'usage' : null;
+}
+
+export const AGENT_PROBLEMS = {
+  unknown: 'could not be checked',
+  key: 'has no API key',
+  cap: 'has reached its monthly cap',
+  install: 'is not installed',
+  signin: 'is not signed in',
+  usage: 'has no accounts with usage left',
+};

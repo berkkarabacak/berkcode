@@ -19,7 +19,7 @@ function ids(html) {
 test('every settings menu item renders a titled page in the shared order', () => {
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
-    'general', 'limits', 'chatgpt', 'kimi', 'gemini', 'claude', 'openrouter', 'github', 'claude-code',
+    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'gemini', 'claude', 'openrouter', 'github', 'claude-code',
     'password', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
@@ -199,6 +199,23 @@ test('search finds row names, descriptions and keywords and skips unavailable co
   assert.deepEqual(searchSettings('port', web), []);
   assert.deepEqual(searchSettings('sign-in password', desktop), []);
   assert.deepEqual(searchSettings('unknown_setting_xyz', web), []);
+});
+
+test('Task levels has searchable rows and only offers other agents as backups', () => {
+  for (const word of ['hard', 'medium', 'easy', 'level', 'backup', 'routing', 'which agent']) {
+    assert.ok(searchSettings(word, web).some(({ page, row }) => page === 'task-levels' && row), word);
+  }
+  const html = settingsPageHtml('task-levels', desktop);
+  assert.match(html, /setting-hard-description">New features, changes across many files, tricky bugs and design work/);
+  assert.match(html, /id="task-hard-effort"[^>]*><option value="">Default \(high\)<\/option>/);
+  const hardBackup = html.match(/id="task-hard-backup"[^>]*>(.*?)<\/select>/)[1];
+  assert.match(hardBackup, /^<option value="">None<\/option>/);
+  assert.doesNotMatch(hardBackup, /value="codex"/);
+  const settings = { task_levels: JSON.stringify({ hard: { agent: 'openrouter' }, medium: { agent: 'openrouter' } }) };
+  const routers = settingsPageHtml('task-levels', { ...desktop, settings });
+  assert.match(routers, /id="task-hard-model-search"/);
+  assert.match(routers, /id="task-medium-model-search"/);
+  assert.equal(new Set(ids(routers)).size, ids(routers).length);
 });
 
 test('agent dots use cached CLI results and saved-key flags', () => {

@@ -78,6 +78,7 @@ function fakeOpenRouter() {
     assert.ok(tools.every(({ function: tool }) => tool.parameters.type === 'object'));
     assert.equal(JSON.stringify(messages).includes(key), false);
     assert.equal(messages[0].role, 'system');
+    assert.ok(messages[0].content.startsWith(`You are ${req.body.model} running through OpenRouter as a coding agent.`));
     const task = messages.findLast(({ role }) => role === 'user').content;
     const preference = task.match(/Provider preference (automatic|throughput|price|latency)/g)?.at(-1)?.split(' ').at(-1);
     assert.deepEqual(provider, { require_parameters: true, ...(preference && preference !== 'automatic' ? { sort: preference } : {}) });
@@ -305,6 +306,12 @@ test('OpenRouter checks masked keys and lists tool-capable models even before a 
   db.close();
   const rejected = await call('POST', '/api/projects', { name: 'No tools', agent: 'openrouter', model: 'fixture/no-tools' }, 400);
   assert.match(rejected.error, /supports tool calls/);
+  const task_levels = JSON.parse((await call('GET', '/api/settings')).task_levels);
+  task_levels.hard = { agent: 'openrouter', model: 'fixture/no-tools', effort: '', backup: 'kimi' };
+  const levelRejected = await call('PUT', '/api/settings', { task_levels }, 400);
+  assert.match(levelRejected.error, /OpenRouter does not offer the model/);
+  task_levels.hard.model = model;
+  assert.deepEqual(JSON.parse((await call('PUT', '/api/settings', { task_levels })).task_levels), task_levels);
 });
 
 test('OpenRouter edits a file, uses the shell and memory, resumes, and records the exact run cost', async () => {

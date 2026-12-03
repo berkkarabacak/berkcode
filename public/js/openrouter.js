@@ -14,12 +14,12 @@ export function openRouterProviderHtml(current = 'automatic') {
     <div class="muted small">How OpenRouter chooses between providers that support the selected model.</div></div>`;
 }
 
-export function openRouterModelHtml(current = '') {
+export function openRouterModelHtml(current = '', prefix = 'openrouter-model') {
   return `<div data-openrouter-model>
-    <label for="openrouter-model-search">Find an OpenRouter model</label>
-    <input id="openrouter-model-search" type="search" placeholder="Search by name or model ID"/>
-    <label for="openrouter-model-list">OpenRouter model <span class="hint">Input and output prices in USD per million tokens</span></label>
-    <select name="model" id="openrouter-model-list"><option value="">Default OpenRouter model</option>${current ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : ''}</select>
+    <label for="${prefix}-search">Find an OpenRouter model</label>
+    <input id="${prefix}-search" type="search" placeholder="Search by name or model ID"/>
+    <label for="${prefix}-list">OpenRouter model <span class="hint">Input and output prices in USD per million tokens</span></label>
+    <select name="model" id="${prefix}-list"><option value="">Default OpenRouter model</option>${current ? `<option value="${esc(current)}" selected>${esc(current)}</option>` : ''}</select>
     <div class="field-msg" role="status">Loading OpenRouter models…</div>
   </div>`;
 }
@@ -29,8 +29,8 @@ const price = (amount) => amount == null ? '—' : `$${Number(amount).toLocaleSt
 export async function wireOpenRouterModel(root) {
   const box = $('[data-openrouter-model]', root);
   if (!box) return;
-  const search = $('#openrouter-model-search', box);
-  const select = $('#openrouter-model-list', box);
+  const search = $('input[type=search]', box);
+  const select = $('select[name=model]', box);
   const status = $('[role=status]', box);
   try {
     const { models, default_model } = await api('GET', '/api/agents/openrouter/models');

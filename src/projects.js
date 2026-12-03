@@ -4,6 +4,7 @@ import path from 'node:path';
 import { db, now, transaction } from './db.js';
 import { getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
+import { EFFORTS } from '../public/js/agents.js';
 
 /**
  * Folders inside the app folder are stored relative to it, so the app folder can be copied to another
@@ -37,15 +38,11 @@ export const AGENTS = {
   gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (your Google account)', billing: 'subscription' },
   openrouter: { id: 'openrouter', label: 'OpenRouter', long: 'OpenRouter (your OpenRouter credits)', billing: 'api' },
 };
-export const KIMI_EFFORTS = ['low', 'high', 'max'];
+export const KIMI_EFFORTS = EFFORTS.kimi.options;
 /** Codex's reasoning levels; which of them a model offers is checked when a session starts. */
-export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export const CODEX_EFFORTS = EFFORTS.codex.options;
 export const OPENROUTER_PROVIDER_SORTS = ['automatic', 'throughput', 'price', 'latency'];
-/** The thinking levels of the agents that have them, and the one a new project gets. */
-export const EFFORTS = {
-  kimi: { options: KIMI_EFFORTS, default: 'max' },
-  codex: { options: CODEX_EFFORTS, default: 'high' },
-};
+export { EFFORTS };
 const ALL_EFFORTS = new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS]);
 /** Agents covered by a subscription: no dollar budget, and their model is resolved when a session starts. */
 export const isSubscription = (agent) => AGENTS[agent]?.billing === 'subscription';
@@ -280,4 +277,11 @@ export function openRouterMonthCost() {
 export function budgetPaused(agent = 'claude') {
   if (agent === 'openrouter') return openRouterMonthCost() >= getSetting('openrouter_monthly_cap_usd') - 1e-9;
   return getSetting('budget_paused_month') === currentMonthKey();
+}
+
+export function monthlyCapReached(agent) {
+  if (agent === 'openrouter') return budgetPaused(agent);
+  if (agent !== 'claude') return false;
+  const cap = getSetting('monthly_cap_usd');
+  return budgetPaused() || (cap > 0 && monthCost() >= cap);
 }

@@ -68,7 +68,7 @@ Click the icon to open the app; right-click it to turn *Start with Windows* on o
    For Kimi or ChatGPT, use the installation button on that agent's Settings page if the CLI is missing. Once installed, press **Check again**, then **Sign in**.
 2. **New project** (top left):
    1. Give it a name, for example *My website*.
-   2. Choose **who should do the work**. Pick Claude, Kimi, ChatGPT, Gemini or OpenRouter.
+   2. Pick **Hard**, **Medium** or **Easy** under **How hard is the work?**, or select an agent yourself. Choose the agent, model, thinking effort and backup for each level in **Settings → Task levels**.
    3. A folder is suggested for you inside the app's **`projects`** folder, so the project moves along if you ever copy the app to another computer. You can press **Browse…** to choose another one.
    4. Describe in your own words what should be built.
    5. Choose when it should work on it: **Repeat every** 15 or 30 minutes or 1–12 hours, **every day** at a set time, or **on selected weekdays**. You can change this later under **Scheduled tasks**.
@@ -213,7 +213,7 @@ check what they did. The work uses the app's Claude or OpenRouter key, or the Ki
 In the browser, enter the app password if asked. Review **Make changes** before choosing **Allow**. Clear it for
 view-only access to projects, sessions, usage, files and memory. With it checked, Claude can send messages, stop
 agents, undo work and manage projects.
-For example, you can then ask Claude to have Kimi build a small to-do site and review the result.
+For example, you can ask Claude to make a small to-do site as an easy project and review the result. Claude Code uses the choices in **Settings → Task levels**, just like New project.
 
 There is also a guide written for Claude Code itself: [CLAUDE_CODE.md](CLAUDE_CODE.md). It covers the setup, every
 tool, good practice and the rules. Give Claude Code this repository's address and ask it to read that file and set

@@ -119,16 +119,22 @@ counts. Run lists default to 20 sessions and allow at most 100. Usage periods ar
 
 ## 3. Choosing the agent for a new project
 
+Give `create_project` a `level` to use the owner's choices in **Settings → Task levels**. Use these levels:
+
+- **Hard.** New features, changes across many files, tricky bugs and design work.
+- **Medium.** Ordinary features and fixes in a few files.
+- **Easy.** Small fixes, text changes, tests and simple checks.
+
+`status` shows the choices in `task_levels`, with the model, effort, backup and readiness for each level.
+If the chosen agent is unavailable, the app uses its ready backup with that agent's defaults.
+You can override the model or effort in your call. Give `agent` instead of `level` when the user asks for a specific agent.
+
 | | Kimi | ChatGPT (`codex`) | Gemini (`gemini`) | Claude | OpenRouter (`openrouter`) |
 |---|---|---|---|---|---|
 | Paid by | Berk's Kimi subscription quota | Berk's ChatGPT subscription quota | Berk's Google account quota | Berk's Anthropic account, per use, counted against the monthly cap | Berk’s OpenRouter credits, per use, counted against the OpenRouter cap |
 | Good for | most work, iterations, larger volumes | the same, or when the user asks for ChatGPT | coding work on the Google account, or when the user asks for Gemini | work that needs the strongest model, or when the user asks for Claude | access to tool-capable models such as DeepSeek V4.1 Flash 1017 |
 
-Use what the user asks for. If they did not say, choose Kimi for routine work (ChatGPT when Kimi is not ready) and
-Claude where quality matters most, and tell the user which one you chose. `status` shows whether each agent is ready
-and which models it offers.
-
-Leave `model` out for the agent's default. Gemini uses Auto. For OpenRouter, pass a tool-capable model ID from `status`. Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. `effort` is the thinking level for `kimi` (`low`,
+When giving an agent directly, leave `model` out for its default. Gemini uses Auto. For OpenRouter, you can pass a tool-capable model ID from `status`. Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. `effort` is the thinking level for `kimi` (`low`,
 `high` or `max`, default `max`) and for `codex` (`low`, `medium`, `high`, `xhigh`, `max` or `ultra`), as far as the model
 offers them (default `high`; a level the model does not have falls back to the model's own default). Higher levels
 are slower and use more of the subscription's limits.
@@ -142,10 +148,10 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
-| `status` | Agent readiness and models, Claude and OpenRouter monthly spending and caps, and who is working | none |
+| `status` | Task levels, agent readiness and models, monthly spending and caps, and who is working | none |
 | `list_projects` | Project IDs, names, agents, OpenRouter models, queues, schedules and last sessions | none |
 | `get_project` | Agent, folder, limits, plan steps, queue and recent conversations for one project | `project` |
-| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `agent` (`claude`/`kimi`/`codex`/`gemini`/`openrouter`), `brief`, [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
+| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`claude`/`kimi`/`codex`/`gemini`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
 | `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
@@ -355,13 +361,13 @@ Agent sign-in works from the app in a browser on web and desktop. If the panel f
 
 ## 8. Example session
 
-The user asks: *"Have Kimi make a tiny landing page for my bakery, then change the headline."*
+The user asks: *"Make a tiny landing page for my bakery, then change the headline."*
 
 ```text
 status            {}
-create_project    { "name": "Bakery landing page", "agent": "kimi",
+create_project    { "name": "Bakery landing page", "level": "easy",
                     "brief": "A one-page landing page for a small bakery: name, opening hours, address, three best-selling breads. Plain HTML and CSS in index.html and style.css, no frameworks. Done when the page looks good on phones and desktops." }
-                  → { "created": true, "id": 7, ... }
+                  → { "created": true, "id": 7, "level": "easy", "agent": "kimi", ... }
 send_message      { "project": 7, "message": "Build the page now. Reply with the files you created and anything you assumed." }
                   → { "status": "done", "reply": "Created index.html and style.css ...", "session": { "id": 41, "files_changed": { "added": ["index.html", "style.css"] } } }
 files             { "project": 7, "action": "read", "path": "index.html" }

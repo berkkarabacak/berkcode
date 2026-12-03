@@ -11,6 +11,7 @@ import { getEntry, ensureStandardEntries, parsePlan } from './memory.js';
 import { recentConversations } from './conversations.js';
 import { repeatLimit } from './stuck.js';
 import { SERVER_MODE } from './serverMode.js';
+import { getTaskLevels, paidAgentStatus, taskLevelFacts } from './taskLevels.js';
 
 export const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
 export const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
@@ -36,10 +37,12 @@ const readiness = (s) =>
     : { ready: false };
 
 /** The read model behind the MCP status tool. */
-export async function statusFacts() {
+export async function statusFacts({ includeTaskLevels = false } = {}) {
+  const levels = includeTaskLevels ? getTaskLevels() : null;
+  const needsOpenRouterModels = getSetting('openrouter_key') || (levels && Object.values(levels).some(({ agent }) => agent === 'openrouter'));
   const [kimi, codex, gemini, claudeModels, openrouter, openRouterModels] = await Promise.all([
     ...['kimi', 'codex', 'gemini'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
-    checkOpenRouterKey(), getSetting('openrouter_key') ? listOpenRouterModels().catch(() => null) : null,
+    checkOpenRouterKey(), needsOpenRouterModels ? listOpenRouterModels().catch(() => null) : null,
   ]);
   const projects = listProjects();
   return {
@@ -65,6 +68,9 @@ export async function statusFacts() {
       paused_by_cap: budgetPaused('openrouter') || undefined,
       key_limit_remaining_usd: openrouter.remaining,
     }),
+    ...(levels && { task_levels: taskLevelFacts(levels, {
+      kimi, codex, gemini, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
+    }) }),
     stuck_check: {
       minutes_without_work: getSetting('stuck_minutes') || 'off',
       same_step_times_in_a_row: repeatLimit() || 'off',

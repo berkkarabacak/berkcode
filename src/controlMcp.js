@@ -26,8 +26,9 @@ import { listConversations, conversationRuns, conversationTitle } from './conver
 import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePath } from './memory.js';
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
-import { listModels } from './anthropicApi.js';
-import { subscriptionStatus } from './accounts.js';
+import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
+import { taskDefaultEffort, taskDefaultModel, taskAgent, validTaskEffort } from '../public/js/taskLevels.js';
+import { listOpenRouterModels } from './openrouterApi.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
@@ -57,6 +58,7 @@ const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work o
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
 - Start with list_projects. Use create_project for new work, with the goal described in its brief.
+- To choose an agent, give create_project a level (easy, medium or hard) instead of an agent. The owner sets in Settings → Task levels which agent does each level, with a backup. status shows the current choices.
 - send_message gives a project's agent a task, an answer or a follow-up, and waits for its reply. If the agent is not done within the wait, you get a ticket: call wait_for_reply with it until the status is no longer "working" or "queued".
 - For independent work, use send_to_projects to send up to 10 messages in one call. Set wait_seconds to 0 to get the tickets immediately. Call wait_for_reply with those tickets and wait_for "any", then repeat with still_waiting until it is empty. Use "all" to wait for every ticket or until the time is up. Batch calls return a results entry for each item, with the full reply for finished work and an error for an item that could not be sent or a ticket that was not found.
 - A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
@@ -470,15 +472,6 @@ async function waitForBatch(entries, seconds, mode, extra, helpers) {
 
 // ---------- The tools ----------
 
-async function knownModels(agent) {
-  if (agent === 'claude') {
-    const r = await listModels().catch(() => null);
-    return r?.source === 'api' ? r.models.map((m) => m.id) : null;
-  }
-  const s = await subscriptionStatus(agent).catch(() => null);
-  return s?.loggedIn && s.models?.length ? s.models.map((m) => m.id) : null;
-}
-
 function buildServer(helpers, viewOnly) {
   const instructions = viewOnly ? 'View project status, conversations, files and memory in Claude Agent Runner.' : INSTRUCTIONS;
   const server = new McpServer({ name: 'agent-runner', version: appVersion() }, { instructions });
@@ -494,9 +487,9 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'status',
-    "Agent readiness, models, monthly spending and caps for Claude and OpenRouter, and which projects are working now.",
+    "Task levels, agent readiness and models, monthly spending and caps, and which projects are working now.",
     {},
-    statusFacts,
+    () => statusFacts({ includeTaskLevels: true }),
     readOnly
   );
 
@@ -518,12 +511,14 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'create_project',
-    'Creates a project for an agent to work on. Describe what should be built in the brief: the agent reads it at the start of every session. The agent only works when you send it a message, unless schedule_on is true.',
+    'Creates a project from a task level or an agent you choose. Describe what should be built in the brief. The agent reads it at the start of every session and works when asked, or on its schedule if enabled.',
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
       agent: z
         .enum(Object.keys(AGENTS))
-        .describe("claude uses Anthropic. kimi, codex and gemini use the owner's Kimi, ChatGPT and Google accounts. openrouter uses the owner's OpenRouter credits."),
+        .optional()
+        .describe("Give this when choosing an agent directly. For the owner's task settings, give level instead. codex is ChatGPT."),
+      level: z.enum(LEVELS).optional().describe("Give this when using the owner's Settings → Task levels choices, including the backup."),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
       base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
@@ -533,7 +528,7 @@ function buildServer(helpers, viewOnly) {
         .describe(SERVER_MODE ? 'Not used in the web version: the app chooses the folder' : "A full path for the project's folder (default: a new folder in the app's projects folder)"),
       schedule: scheduleField.optional(),
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
-      model: z.string().optional().describe('A model id from status (default: the best available)'),
+      model: z.string().optional().describe('A model ID from status. Overrides the model chosen by the level.'),
       effort: z
         .enum([...new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS])])
         .optional()
@@ -541,7 +536,15 @@ function buildServer(helpers, viewOnly) {
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
-    async ({ name, agent, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
+    async ({ name, agent, level, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
+      if (Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
+      const choice = level ? await resolveLevel(level) : null;
+      if (choice) {
+        agent = choice.agent;
+        model ??= choice.model;
+        effort ??= choice.effort;
+        if (!validTaskEffort(agent, effort)) throw new Error(`${taskAgent(agent).label} does not offer that thinking effort.`);
+      }
       if (model && agent !== 'openrouter') {
         const known = await knownModels(agent);
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
@@ -557,20 +560,28 @@ function buildServer(helpers, viewOnly) {
       // A folder the app chose is always new or empty; a folder given here may hold files already (say, a deleted
       // project's): say so, rather than let the agent start in them unnoticed.
       const found = created.folder_by_app || created.github_repo ? 0 : itemsIn(created.folder);
-      return drop({
+      const folderNote = found ? `This folder already held ${found} item${found === 1 ? '' : 's'}: the agent works with what is there.` : '';
+      const result = drop({
         created: true,
         id: created.id,
         name: created.name,
         agent: created.agent,
-        model: created.agent === 'openrouter' ? created.model : undefined,
+        model: !level && created.agent === 'openrouter' ? created.model : undefined,
         folder: created.folder,
         github_repo: created.github_repo ?? undefined,
         github_base: created.github_base ?? undefined,
-        note: found ? `This folder already held ${found} item${found === 1 ? '' : 's'}: the agent works with what is there.` : undefined,
+        note: [choice?.note, folderNote].filter(Boolean).join(' '),
         schedule: scheduleText(created),
         limits_per_session: limitsOf(created.agent, created.limits),
         next: `Give the agent its first task with send_message (project ${created.id}).`,
       });
+      if (!choice) return result;
+      const agentStatus = agent === 'openrouter' && !created.model ? await listOpenRouterModels().catch(() => null) : choice.status;
+      return {
+        ...result, level,
+        model: created.model || taskDefaultModel(agent, agentStatus),
+        effort: created.effort || taskDefaultEffort(agent, agentStatus, created.model),
+      };
     }
   );
 

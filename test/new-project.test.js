@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { agentStatusHtml, newProjectFormHtml } from '../public/js/newProject.js';
+import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from '../public/js/newProject.js';
 import { openRouterProviderHtml } from '../public/js/openrouter.js';
+import { parseTaskLevels } from '../public/js/taskLevels.js';
 
 const appSource = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
@@ -69,6 +70,47 @@ test('agent cards show readiness or a short reason linked to the right Settings 
   }
   assert.match(agentStatusHtml('openrouter', { openrouter: { ready: true, paused_by_cap: true } }), /Monthly cap reached.*#\/settings\/openrouter/);
   assert.match(agentStatusHtml('codex', { codex: { installed: true, loggedIn: false } }), /Not signed in.*#\/settings\/chatgpt/);
+  assert.match(agentStatusHtml('codex', { codex: { installed: true, loggedIn: true, outOfUsage: true } }), /accounts are resting.*#\/settings\/chatgpt/);
+  assert.match(agentStatusHtml('claude', { claude: { ready: true, paused_by_cap: true } }), /Monthly cap reached.*#\/settings\/claude/);
+});
+
+test('New project offers unselected levels that select agents, apply settings, and use ready backups', () => {
+  const task_levels = JSON.stringify({ hard: { agent: 'codex', model: 'gpt-test', effort: 'max', backup: 'kimi' } });
+  const html = newProjectFormHtml({ settings: { task_levels } });
+  assert.ok(html.indexOf('How hard is the work?') < html.indexOf('Choose an agent', html.indexOf('<form')));
+  const radioTags = html.match(/<input type="radio" name="task_level"[^>]+>/g);
+  assert.deepEqual(radioTags.map((tag) => tag.match(/value="([^"]+)"/)[1]), ['hard', 'medium', 'easy']);
+  assert.ok(radioTags.every((tag) => !tag.includes('checked')));
+  assert.match(html, /Hard → ChatGPT · Medium → ChatGPT · Easy → Kimi.*href="#\/settings\/task-levels"/);
+
+  const radio = (value) => {
+    const listeners = {};
+    return { value, checked: false, addEventListener: (type, fn) => { listeners[type] = fn; }, fire: (type) => listeners[type]() };
+  };
+  const hard = radio('hard');
+  const codex = radio('codex');
+  const kimi = radio('kimi');
+  const note = { textContent: '' };
+  const form = {
+    querySelectorAll: (selector) => selector === '[name=task_level]' ? [hard] : [codex, kimi],
+    querySelector: () => note,
+  };
+  const info = { codex: { installed: true, loggedIn: true }, kimi: { installed: true, loggedIn: true } };
+  let choice;
+  const picker = wireLevelPicker(form, parseTaskLevels(task_levels), { getInfo: () => info, onPick: (value) => { choice = value; } });
+  assert.equal(picker.selected(), undefined);
+  hard.checked = true;
+  hard.fire('change');
+  assert.equal(codex.checked, true);
+  assert.deepEqual(choice, { agent: 'codex', model: 'gpt-test', effort: 'max' });
+  info.codex.loggedIn = false;
+  picker.apply();
+  assert.equal(kimi.checked, true);
+  assert.deepEqual({ ...choice, note: undefined }, { agent: 'kimi', model: '', effort: '', note: undefined });
+  assert.match(note.textContent, /ChatGPT is not signed in, so its backup Kimi is selected/);
+  kimi.fire('click');
+  assert.equal(picker.selected(), undefined);
+  assert.equal(note.textContent, '');
 });
 
 test('New project CSS uses flexible tracks and a two-card narrow layout without fixed-width fields', () => {

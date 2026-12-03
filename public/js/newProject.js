@@ -1,41 +1,68 @@
-import { AGENTS } from './agents.js';
+import { AGENTS, agentProblem } from './agents.js';
 import { agentIcon } from './agentIcons.js';
-import { esc } from './util.js';
+import { $, $$, esc } from './util.js';
+import { LEVELS, LEVEL_LABELS, parseTaskLevels, pickTaskLevel, taskAgent } from './taskLevels.js';
 
 const ORDER = ['claude', 'codex', 'kimi', 'gemini', 'openrouter'];
-const PAGE = { claude: 'claude', codex: 'chatgpt', kimi: 'kimi', gemini: 'gemini', openrouter: 'openrouter' };
-const settingsLink = (agent, label = 'Open Settings') => `<a href="#/settings/${PAGE[agent]}">${label}</a>`;
+const settingsLink = (agent, label = 'Open Settings') => `<a href="#/settings/${taskAgent(agent).page}">${label}</a>`;
 
 export function agentStatusHtml(agent, info) {
   if (!info) return '<span class="muted">Checking…</span>';
-  if (agent === 'claude') {
-    return info.claude?.ready
-      ? '<span class="field-msg ok">✓ Ready</span>'
-      : `<span class="field-msg bad">No API key yet. ${settingsLink(agent, 'Add a Claude key')}</span>`;
+  const problem = agentProblem(agent, info[agent]);
+  if (!problem) return '<span class="field-msg ok">✓ Ready</span>';
+  const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', gemini: 'Gemini CLI' }[agent];
+  const [message, link] = {
+    unknown: ['Could not check this agent.'],
+    key: ['No API key yet.', agent === 'claude' ? 'Add a Claude key' : 'Add an OpenRouter key'],
+    cap: ['Monthly cap reached.', 'Change the cap'],
+    install: [`${cli} is not installed.`],
+    signin: ['Not signed in.', 'Sign in from Settings'],
+    usage: ['All signed-in accounts are resting.'],
+  }[problem];
+  return `<span class="field-msg bad">${message} ${settingsLink(agent, link)}</span>`;
+}
+
+export function wireLevelPicker(form, levels, { getInfo, onPick }) {
+  const levelInputs = $$('[name=task_level]', form);
+  const agentInputs = $$('[name=agent]', form);
+  const note = $('[data-level-note]', form);
+  const selected = () => levelInputs.find((input) => input.checked)?.value;
+  const apply = () => {
+    const level = selected();
+    if (!level) return;
+    const choice = pickTaskLevel(levels[level], getInfo());
+    agentInputs.find(({ value }) => value === choice.agent).checked = true;
+    note.textContent = choice.note || '';
+    onPick(choice);
+  };
+  const clear = () => {
+    for (const input of levelInputs) input.checked = false;
+    note.textContent = '';
+  };
+  for (const input of levelInputs) input.addEventListener('change', apply);
+  for (const input of agentInputs) {
+    input.addEventListener('click', clear);
+    input.addEventListener('change', clear);
   }
-  if (agent === 'openrouter') {
-    if (info.openrouter?.paused_by_cap) return `<span class="field-msg bad">Monthly cap reached. ${settingsLink(agent, 'Change the cap')}</span>`;
-    return info.openrouter?.ready
-      ? '<span class="field-msg ok">✓ Ready</span>'
-      : `<span class="field-msg bad">No API key yet. ${settingsLink(agent, 'Add an OpenRouter key')}</span>`;
-  }
-  const status = info[agent];
-  if (!status) return '<span class="muted">Checking…</span>';
-  if (!status.installed) {
-    const name = agent === 'codex' ? 'Codex CLI' : agent === 'kimi' ? 'Kimi Code CLI' : 'Gemini CLI';
-    return `<span class="field-msg bad">${name} is not installed. ${settingsLink(agent)}</span>`;
-  }
-  if (!status.loggedIn) return `<span class="field-msg bad">Not signed in. ${settingsLink(agent, 'Sign in from Settings')}</span>`;
-  return '<span class="field-msg ok">✓ Ready</span>';
+  return { selected, apply };
 }
 
 export function newProjectFormHtml({ serverMode = false, settings = {}, taskPrompt = '', scheduleHtml = '' }) {
   const agents = ORDER.map((id) => AGENTS.find((agent) => agent.id === id));
+  const levels = parseTaskLevels(settings.task_levels);
   return `
     <div class="new-project">
       <h1>New project</h1>
       <p class="muted">Choose an agent and describe what you want to make.</p>
       <form id="new-form" class="new-project-form">
+        <section class="new-project-section">
+          <h2 id="new-project-levels">How hard is the work?</h2>
+          <div class="task-level-picker" role="radiogroup" aria-labelledby="new-project-levels" aria-describedby="new-project-level-hint">
+            ${LEVELS.map((level) => `<label><input type="radio" name="task_level" value="${level}"/><span>${LEVEL_LABELS[level]}</span></label>`).join('')}
+          </div>
+          <p id="new-project-level-hint" class="muted small task-level-hint">${LEVELS.map((level) => `${LEVEL_LABELS[level]} → ${taskAgent(levels[level].agent).label}`).join(' · ')}. Change these in <a href="#/settings/task-levels">Settings → Task levels</a>.</p>
+          <p class="muted small task-level-hint" data-level-note role="status"></p>
+        </section>
         <section class="new-project-section">
           <h2>Choose an agent <span class="hint">This cannot be changed later.</span></h2>
           <div class="new-project-agents">

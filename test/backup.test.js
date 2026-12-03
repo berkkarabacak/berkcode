@@ -23,6 +23,11 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-backup-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'unit', 'data');
 process.env.RUNNER_PROJECTS_DIR = path.join(tmp, 'unit', 'projects');
 const children = [];
+const taskLevels = {
+  hard: { agent: 'kimi', model: '', effort: 'max', backup: 'openrouter' },
+  medium: { agent: 'openrouter', model: '', effort: '', backup: 'gemini' },
+  easy: { agent: 'codex', model: '', effort: 'low', backup: 'openrouter' },
+};
 
 /** Which of a server's projects have a folder the app made itself (so deleting the project may delete its files). */
 function foldersByApp(server) {
@@ -259,7 +264,9 @@ before(async () => {
   ]);
 
   // The app to move: settings of the owner's own, and four projects (a fifth one was deleted).
-  await ok(source, 'PUT', '/api/settings', { json: { api_key: SECRET_KEY, default_turn_limit: 0, default_max_minutes: 0, monthly_cap_usd: 200, stuck_minutes: 45 } });
+  await ok(source, 'PUT', '/api/settings', {
+    json: { api_key: SECRET_KEY, default_turn_limit: 0, default_max_minutes: 0, monthly_cap_usd: 200, stuck_minutes: 45, task_levels: taskLevels },
+  });
   const folder = (name) => path.join(source.dir, 'projects', name);
   // A schedule far from now, so that nothing runs during the test.
   const later = new Date(Date.now() + 6 * 3600_000).toISOString().slice(11, 16);
@@ -338,6 +345,7 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(settings.default_turn_limit, 0);
   assert.equal(settings.monthly_cap_usd, 200);
   assert.equal(settings.stuck_minutes, 45);
+  assert.deepEqual(JSON.parse(settings.task_levels), taskLevels);
   for (const key of ['api_key', 'api_key_source', 'key_file_hash', 'access_password_hash', 'port', 'heartbeat']) assert.ok(!(key in settings), key);
 
   const projects = JSON.parse(entries.get('projects.json'));
@@ -384,6 +392,8 @@ test('a restore keeps free numbers, skips names that are here and switches every
   assert.deepEqual(changed.default_turn_limit, ['50', 'no limit']);
   assert.deepEqual(changed.monthly_cap_usd, ['$100', '$200']);
   assert.deepEqual(changed.stuck_minutes, ['30', '45']);
+  assert.match(changed.task_levels[1], /Hard → Kimi \(default model, max effort, OpenRouter backup\)/);
+  assert.deepEqual(JSON.parse((await ok(target, 'GET', '/api/settings')).task_levels), taskLevels);
   assert.ok(report.set_again.some((t) => /Claude API key/.test(t)), 'this app has Claude projects and no key yet');
   assert.ok(report.set_again.some((t) => /Settings → Kimi.*Sign in/.test(t)));
   assert.ok(report.set_again.some((t) => /Settings → ChatGPT.*Sign in/.test(t)));

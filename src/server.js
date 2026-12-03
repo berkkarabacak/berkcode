@@ -17,6 +17,7 @@ import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
 import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
+import { paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
@@ -385,6 +386,7 @@ app.get('/api/agents/openrouter/models', wrap(async (req) => {
 
 app.put('/api/settings', wrap(async (req) => {
   const body = req.body ?? {};
+  if (Object.hasOwn(body, 'task_levels')) body.task_levels = JSON.stringify(await validateTaskLevels(body.task_levels));
   // The web version has no Windows start-up, no icon next to the clock and a fixed port.
   if (SERVER_MODE) for (const key of ['start_with_windows', 'tray_icon', 'port']) delete body[key];
   for (const [key, value] of Object.entries(body)) {
@@ -468,11 +470,11 @@ app.get('/api/agents', wrap(async (req) => {
     listModels(), status('kimi'), status('codex'), status('gemini'),
   ]);
   return {
-    claude: { ready: Boolean(getSetting('api_key')), models: claudeModels.models, default_model: getSetting('default_model') },
+    claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
     kimi,
     codex,
     gemini,
-    openrouter: { ready: Boolean(getSetting('openrouter_key')), paused_by_cap: budgetPaused('openrouter') },
+    openrouter: paidAgentStatus('openrouter'),
   };
 }));
 

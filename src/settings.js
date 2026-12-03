@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { db } from './db.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
+import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
 
 export const DEFAULTS = {
   api_key: '',
@@ -11,6 +12,7 @@ export const DEFAULTS = {
   api_key_source: '',
   key_file_hash: '',
   default_model: 'claude-sonnet-5-5',
+  task_levels: JSON.stringify(DEFAULT_TASK_LEVELS),
   default_turn_limit: 50,
   default_budget_usd: 5,
   default_max_minutes: 60,
