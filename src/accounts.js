@@ -6,11 +6,13 @@ import { SERVER_MODE } from './serverMode.js';
 import { codexHome, codexStatus, invalidateCodexStatus } from './agents/codexInfo.js';
 import { kimiStatus, invalidateKimiStatus } from './agents/kimiInfo.js';
 import { geminiHome, geminiLoginCommand, geminiStatus, invalidateGeminiStatus } from './agents/geminiInfo.js';
+import { antigravityHome, antigravityLoginCommand, antigravityStatus, invalidateAntigravityStatus } from './agents/antigravityInfo.js';
 
 const checks = new Map([
   ['codex', { status: codexStatus, invalidate: invalidateCodexStatus }],
   ['kimi', { status: kimiStatus, invalidate: invalidateKimiStatus }],
   ['gemini', { status: geminiStatus, invalidate: invalidateGeminiStatus }],
+  ['antigravity', { status: antigravityStatus, invalidate: invalidateAntigravityStatus }],
 ]);
 export const isAccountAgent = (agent) => checks.has(agent);
 
@@ -114,6 +116,7 @@ export async function selectAccount(agent, { attempted, stopped, preferredId }) 
 
 function loginCommand(account) {
   if (account.agent === 'gemini') return geminiLoginCommand(extraAccountHome(account) ?? geminiHome(), SERVER_MODE);
+  if (account.agent === 'antigravity') return antigravityLoginCommand(extraAccountHome(account) ?? antigravityHome(), SERVER_MODE);
   const codex = account.agent === 'codex';
   const key = codex ? 'CODEX_HOME' : 'KIMI_CODE_HOME';
   const home = extraAccountHome(account) ??

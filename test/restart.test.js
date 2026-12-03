@@ -44,6 +44,9 @@ function harness(t) {
   const geminiHome = path.join(data, 'gemini');
   fs.mkdirSync(path.join(geminiHome, '.gemini'), { recursive: true });
   fs.writeFileSync(path.join(geminiHome, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'fixture-only' }));
+  const agyHome = path.join(data, 'antigravity');
+  fs.mkdirSync(path.join(agyHome, 'antigravity-cli'), { recursive: true });
+  fs.writeFileSync(path.join(agyHome, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
   const children = [];
   const clients = [];
   let port = 27000 + Math.floor(Math.random() * 4000);
@@ -81,6 +84,8 @@ function harness(t) {
       RUNNER_SHUTDOWN_GRACE_MS: '2000',
       RUNNER_KIMI_QUIET_MS: '800',
       RUNNER_GEMINI_HOME: geminiHome,
+      RUNNER_ANTIGRAVITY_HOME: agyHome,
+      RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, cli('agy')]),
       RUNNER_CLAUDE_CLI: cli('claude'),
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:1',
       ...extraEnv,
@@ -159,7 +164,7 @@ test('shutdown records interrupted CLI sessions, then restores the same chats, q
   const app = harness(t);
   const before = await app.start();
   app.query("INSERT INTO settings (key, value) VALUES ('api_key', 'fixture-only') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-  const agents = ['kimi', 'codex', 'claude', 'gemini'];
+  const agents = ['kimi', 'codex', 'claude', 'gemini', 'antigravity'];
   const ids = await Promise.all(agents.map((agent) => project(before, app, agent)));
   const [kimi, codex] = ids;
   const send = (id, message) => before.tool('send_message', { project: id, message, wait_seconds: 0 });

@@ -3,14 +3,13 @@ import { agentIcon } from './agentIcons.js';
 import { $, $$, esc } from './util.js';
 import { LEVELS, LEVEL_LABELS, parseTaskLevels, pickTaskLevel, taskAgent } from './taskLevels.js';
 
-const ORDER = ['claude', 'codex', 'kimi', 'gemini', 'openrouter'];
 const settingsLink = (agent, label = 'Open Settings') => `<a href="#/settings/${taskAgent(agent).page}">${label}</a>`;
 
 export function agentStatusHtml(agent, info) {
   if (!info) return '<span class="muted">Checking…</span>';
   const problem = agentProblem(agent, info[agent]);
   if (!problem) return '<span class="field-msg ok">✓ Ready</span>';
-  const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', gemini: 'Gemini CLI' }[agent];
+  const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI' }[agent];
   const [message, link] = {
     unknown: ['Could not check this agent.'],
     key: ['No API key yet.', agent === 'claude' ? 'Add a Claude key' : 'Add an OpenRouter key'],
@@ -48,7 +47,6 @@ export function wireLevelPicker(form, levels, { getInfo, onPick }) {
 }
 
 export function newProjectFormHtml({ serverMode = false, settings = {}, taskPrompt = '', scheduleHtml = '' }) {
-  const agents = ORDER.map((id) => AGENTS.find((agent) => agent.id === id));
   const levels = parseTaskLevels(settings.task_levels);
   return `
     <div class="new-project">
@@ -66,7 +64,7 @@ export function newProjectFormHtml({ serverMode = false, settings = {}, taskProm
         <section class="new-project-section">
           <h2>Choose an agent <span class="hint">This cannot be changed later.</span></h2>
           <div class="new-project-agents">
-            ${agents.map(({ id, label }) => `<label class="new-project-agent" data-agent-card="${id}">
+            ${AGENTS.map(({ id, label }) => `<label class="new-project-agent" data-agent-card="${id}">
               <input type="radio" name="agent" value="${id}"/>
               <span class="new-project-agent-title">${agentIcon(id, { size: 28, label: false })}<b>${esc(label)}</b></span>
               <span class="new-project-agent-status" data-agent-status="${id}"><span class="muted">Checking…</span></span>

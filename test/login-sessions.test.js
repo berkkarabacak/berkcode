@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-login-sessions-'));
 // Starting a fresh Node process, especially the first one on Windows, can take several seconds.
 const loginTimeout = process.platform === 'win32' ? 30_000 : 5_000;
-const agents = ['codex', 'kimi', 'gemini'];
+const agents = ['codex', 'kimi', 'gemini', 'antigravity'];
 const servers = [];
 let web;
 let desktop;
@@ -53,7 +53,8 @@ async function startServer(name, webMode) {
     OPENAI_API_KEY: 'fake-api-key',
   };
   for (const agent of agents) {
-    env[`RUNNER_${agent.toUpperCase()}_COMMAND`] = JSON.stringify([process.execPath, path.join(root, 'test', 'fixtures', `fake-${agent}.mjs`)]);
+    const fixture = agent === 'antigravity' ? 'agy' : agent;
+    env[`RUNNER_${agent.toUpperCase()}_COMMAND`] = JSON.stringify([process.execPath, path.join(root, 'test', 'fixtures', `fake-${fixture}.mjs`)]);
   }
   const port = 41000 + Math.floor(Math.random() * 8000);
   const child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
@@ -336,4 +337,76 @@ test('the desktop browser can start sign-in and app shutdown ends its PTY', asyn
   assert.equal((await call(desktop, 'POST', '/api/shutdown')).status, 200);
   await desktop.exited;
   await until(() => gone(pid));
+});
+
+test('Antigravity accepts a code or callback URL and only replaces the old sign-in on success', async () => {
+  const agent = 'antigravity';
+  const [main] = await rowsFor(web, agent, cookie);
+  assert.equal(main.state, 'signed_out');
+  assert.match(main.login_command, /docker exec -it agent-runner agy acp --login --gemini-dir .* --app-data-dir antigravity-cli/);
+  const url = accountUrl(agent, main.id);
+  const home = path.join(web.data, 'antigravity');
+  const token = path.join(home, 'antigravity-cli', 'antigravity-oauth-token');
+
+  async function begin() {
+    await until(async () => (await call(web, 'POST', url, { cookie })).status === 200);
+    const challenge = await waitFor(web, url, cookie, 'needs_code');
+    const link = new URL(challenge.link);
+    assert.equal(link.origin, 'https://accounts.google.com');
+    assert.equal(link.pathname, '/o/oauth2/auth');
+    assert.deepEqual(link.searchParams.getAll('redirect_uri'), ['https://antigravity.google/oauth-callback']);
+    assert.deepEqual(link.searchParams.getAll('response_type'), ['code']);
+    assert.equal(link.searchParams.getAll('state').length, 1);
+  }
+  const submit = (code) => call(web, 'POST', url + '/code', { cookie, body: { code } });
+
+  await begin();
+  for (const bad of ['fixture\ncode', 'two words', 'https://antigravity.google.example.test/oauth-callback?code=fixture',
+    'https://antigravity.google/oauth-callback?code=one&code=two', 'https://antigravity.google/oauth-callback?code=fixture#fragment']) {
+    assert.equal((await submit(bad)).status, 400);
+  }
+  assert.equal((await submit('fixture-code')).status, 200);
+  assert.deepEqual(await waitFor(web, url, cookie, 'done'), { state: 'done', identity: 'fixture@example.test' });
+  assert.equal((await rowsFor(web, agent, cookie))[0].state, 'ready');
+  const first = fs.readFileSync(token, 'utf8');
+  assert.equal(fs.readFileSync(token + '.runner-backup', 'utf8'), first);
+
+  await begin();
+  assert.equal((await call(web, 'DELETE', url, { cookie })).json.state, 'cancelled');
+  await until(() => !fs.readdirSync(home).some((item) => item.startsWith('.runner-login-')));
+  assert.equal(fs.readFileSync(token, 'utf8'), first);
+
+  act(web, agent, 'fail');
+  await begin();
+  assert.equal((await submit('fixture-invalid-code')).status, 200);
+  const failed = await waitFor(web, url, cookie, 'failed');
+  assert.doesNotMatch(JSON.stringify(failed), /fixture-invalid-code/);
+  assert.equal(fs.readFileSync(token, 'utf8'), first);
+
+  act(web, agent, '');
+  await begin();
+  const response = await submit('https://antigravity.google/oauth-callback?state=fixture-state&code=fixture-callback');
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(response.text, /fixture-callback/);
+  assert.equal((await waitFor(web, url, cookie, 'done')).state, 'done');
+  assert.equal(JSON.parse(fs.readFileSync(token, 'utf8')).token.fixture, 'callback');
+  assert.equal(fs.readFileSync(token + '.runner-backup', 'utf8'), fs.readFileSync(token, 'utf8'));
+});
+
+test('Antigravity never forwards an invalid Google authorization link', async () => {
+  const agent = 'antigravity';
+  const added = await call(web, 'POST', '/api/agents/antigravity/accounts', { cookie, body: { label: 'Invalid link' } });
+  const url = accountUrl(agent, added.json.id);
+  const home = path.join(web.data, 'accounts', agent, String(added.json.id));
+  for (const kind of ['bad-origin', 'bad-state', 'bad-redirect']) {
+    act(web, agent, kind);
+    await until(async () => (await call(web, 'POST', url, { cookie })).status === 200);
+    const response = await until(async () => {
+      const current = await call(web, 'GET', url, { cookie });
+      assert.equal(current.json.link, undefined);
+      if (current.json.state === 'failed') return current;
+    });
+    assert.ok(response.json.error);
+    assert.equal(fs.readdirSync(home).length, 0);
+  }
 });

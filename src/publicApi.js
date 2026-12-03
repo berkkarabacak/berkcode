@@ -1,7 +1,7 @@
 import { db } from './db.js';
 import { appVersion } from './paths.js';
 import { getSetting } from './settings.js';
-import { listProjects, monthCost, openRouterMonthCost, budgetPaused, isSubscription } from './projects.js';
+import { AGENTS, listProjects, monthCost, openRouterMonthCost, budgetPaused, isSubscription } from './projects.js';
 import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
 import { listModels } from './anthropicApi.js';
 import { subscriptionStatus } from './accounts.js';
@@ -40,13 +40,17 @@ const readiness = (s) =>
 export async function statusFacts({ includeTaskLevels = false } = {}) {
   const levels = includeTaskLevels ? getTaskLevels() : null;
   const needsOpenRouterModels = getSetting('openrouter_key') || (levels && Object.values(levels).some(({ agent }) => agent === 'openrouter'));
-  const [kimi, codex, gemini, claudeModels, openrouter, openRouterModels] = await Promise.all([
-    ...['kimi', 'codex', 'gemini'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
+  const [codex, kimi, gemini, antigravity, claudeModels, openrouter, openRouterModels] = await Promise.all([
+    ...['codex', 'kimi', 'gemini', 'antigravity'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
     checkOpenRouterKey(), needsOpenRouterModels ? listOpenRouterModels().catch(() => null) : null,
   ]);
   const projects = listProjects();
   return {
     app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
+    codex: readiness(codex),
+    kimi: readiness(kimi),
+    gemini: readiness(gemini),
+    antigravity: { ...readiness(antigravity), ...drop({ thinking_levels: antigravity?.thinkingLevels?.map(({ id }) => id), default_effort: antigravity?.defaultEffort }) },
     claude: drop({
       ready: Boolean(getSetting('api_key')),
       default_model: getSetting('default_model'),
@@ -55,9 +59,6 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       monthly_cap_usd: getSetting('monthly_cap_usd'),
       paused_by_cap: budgetPaused() || undefined,
     }),
-    kimi: readiness(kimi),
-    codex: readiness(codex),
-    gemini: readiness(gemini),
     openrouter: drop({
       ready: openrouter.ok && !budgetPaused('openrouter'),
       problem: openrouter.ok ? undefined : openrouter.message,
@@ -69,7 +70,7 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       key_limit_remaining_usd: openrouter.remaining,
     }),
     ...(levels && { task_levels: taskLevelFacts(levels, {
-      kimi, codex, gemini, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
+      codex, kimi, gemini, antigravity, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
     }) }),
     stuck_check: {
       minutes_without_work: getSetting('stuck_minutes') || 'off',
@@ -164,7 +165,7 @@ const USAGE_PERIODS = { today: 'today', '7d': '7days', '30d': '30days' };
 
 async function overview() {
   const status = await statusFacts();
-  const agents = Object.fromEntries(['claude', 'kimi', 'codex', 'gemini', 'openrouter'].map((agent) => [agent, status[agent]]));
+  const agents = Object.fromEntries(Object.keys(AGENTS).map((agent) => [agent, status[agent]]));
   return {
     version: appVersion(),
     mode: SERVER_MODE ? 'web' : 'desktop',

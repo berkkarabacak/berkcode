@@ -1,6 +1,6 @@
 // Claude Code (or any other MCP client) can use this app as its team of sub-agents: an MCP server at /api/mcp with
 // tools to manage projects and to chat with their agents, back and forth. The agents' work is paid by this app (its
-// Claude API key or the owner's Kimi, ChatGPT and Gemini accounts).
+// Claude API key or the owner's ChatGPT, Kimi, Gemini and Antigravity accounts).
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
 // while its answer streams, so the client does not give up on it: a keep-alive comment every 15 seconds (an SSE line
@@ -17,7 +17,7 @@ import { attributionText, requestAttribution } from './attribution.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
 import { getSetting } from './settings.js';
-import { AGENTS, listProjects, getProject, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS } from './projects.js';
+import { AGENTS, listProjects, getProject, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS, EFFORTS } from './projects.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue,
   queueDelivery, restartedRun, restartRequest, MAX_MESSAGE_LENGTH,
@@ -27,7 +27,7 @@ import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePat
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
-import { taskDefaultEffort, taskDefaultModel, taskAgent, validTaskEffort } from '../public/js/taskLevels.js';
+import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
@@ -53,7 +53,7 @@ const PROGRESS_MS = 5000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose Claude (Anthropic API key), Kimi (Kimi Code CLI), ChatGPT (Codex CLI, agent "codex"), Gemini (Google account, agent "gemini"), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see which OpenRouter models support tools and pass the model ID to create_project.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Gemini (Gemini Code Assist, agent "gemini"), Antigravity (personal Google AI plan, agent "antigravity"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see which OpenRouter models support tools and pass the model ID to create_project.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
@@ -530,9 +530,9 @@ function buildServer(helpers, viewOnly) {
       schedule_on: z.boolean().optional().describe('Let the agent also work by itself on the schedule (default false)'),
       model: z.string().optional().describe('A model ID from status. Overrides the model chosen by the level.'),
       effort: z
-        .enum([...new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS])])
+        .string().min(1).max(MAX_EFFORT_ID_LENGTH).refine(validEffortId)
         .optional()
-        .describe(`Thinking effort for kimi (${KIMI_EFFORTS.join(', ')}, default max) or codex (${CODEX_EFFORTS.join(', ')}, as offered by the model, default high).`),
+        .describe(`Thinking effort for Kimi (${KIMI_EFFORTS.join(', ')}, default max), ChatGPT (${CODEX_EFFORTS.join(', ')}, default high), or Antigravity (${EFFORTS.antigravity.options.join(', ')}, plus other levels shown in status).`),
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },

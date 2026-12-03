@@ -5,6 +5,7 @@ import { db, now, transaction } from './db.js';
 import { getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 import { EFFORTS } from '../public/js/agents.js';
+import { validEffortId } from '../public/js/taskLevels.js';
 
 /**
  * Folders inside the app folder are stored relative to it, so the app folder can be copied to another
@@ -31,11 +32,11 @@ export function resolveFolder(stored) {
 
 /** The agents a project can use. The agent is chosen when a project is created and cannot be changed. */
 export const AGENTS = {
-  claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
-  kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
-  // OpenAI's Codex CLI, signed in with a ChatGPT account: shown to people as "ChatGPT".
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
-  gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (your Google account)', billing: 'subscription' },
+  kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
+  gemini: { id: 'gemini', label: 'Gemini', long: 'Gemini CLI (Gemini Code Assist)', billing: 'subscription' },
+  antigravity: { id: 'antigravity', label: 'Antigravity', long: 'Antigravity CLI (your Google AI plan)', billing: 'subscription' },
+  claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
   openrouter: { id: 'openrouter', label: 'OpenRouter', long: 'OpenRouter (your OpenRouter credits)', billing: 'api' },
 };
 export const KIMI_EFFORTS = EFFORTS.kimi.options;
@@ -43,7 +44,7 @@ export const KIMI_EFFORTS = EFFORTS.kimi.options;
 export const CODEX_EFFORTS = EFFORTS.codex.options;
 export const OPENROUTER_PROVIDER_SORTS = ['automatic', 'throughput', 'price', 'latency'];
 export { EFFORTS };
-const ALL_EFFORTS = new Set([...KIMI_EFFORTS, ...CODEX_EFFORTS]);
+const ALL_EFFORTS = new Set(Object.values(EFFORTS).flatMap(({ options }) => options));
 /** Agents covered by a subscription: no dollar budget, and their model is resolved when a session starts. */
 export const isSubscription = (agent) => AGENTS[agent]?.billing === 'subscription';
 
@@ -109,7 +110,7 @@ export function setSidebarFolder(projectId, folderId) {
   db.prepare('UPDATE projects SET sidebar_folder_id = ? WHERE id = ?').run(folderId == null ? null : Number(folderId), Number(projectId));
 }
 
-function serialize(key, value) {
+function serialize(key, value, agent) {
   if (key === 'schedule') return JSON.stringify(value);
   if (key === 'folder') return storeFolder(value);
   if (key === 'enabled') return value ? 1 : 0;
@@ -118,7 +119,7 @@ function serialize(key, value) {
   if (['turn_limit', 'max_minutes'].includes(key)) return value === '' || value == null ? null : Math.max(0, Math.round(Number(value)));
   if (key === 'budget_usd') return value === '' || value == null ? null : Number(value) <= 0 ? 0 : Math.max(0.01, Number(value));
   // Which levels fit the project's agent is checked before saving (checkAgentOptions in server.js).
-  if (key === 'effort') return ALL_EFFORTS.has(value) ? value : null;
+  if (key === 'effort') return (agent === 'antigravity' ? validEffortId(value) : ALL_EFFORTS.has(value)) ? value : null;
   if (key === 'provider_sort') return OPENROUTER_PROVIDER_SORTS.includes(value) ? value : 'automatic';
   return value == null || value === '' ? null : String(value);
 }
@@ -158,7 +159,7 @@ export function createProject(data, { id = null } = {}) {
       data.task_prompt ?? '',
       agent,
       data.model || null,
-      EFFORTS[agent] ? serialize('effort', data.effort || EFFORTS[agent].default) : null,
+      EFFORTS[agent] ? serialize('effort', data.effort || EFFORTS[agent].default, agent) : null,
       agent === 'openrouter' ? serialize('provider_sort', data.provider_sort || 'automatic') : 'automatic',
       JSON.stringify(data.schedule ?? { type: 'daily', time: '09:00' }),
       data.timezone || 'Europe/Istanbul',
@@ -179,12 +180,13 @@ export function createProject(data, { id = null } = {}) {
 }
 
 export function updateProject(id, data) {
+  const agent = 'effort' in data ? getProject(id)?.agent : undefined;
   const sets = [];
   const values = [];
   for (const key of COLUMNS) {
     if (key in data) {
       sets.push(`${key} = ?`);
-      values.push(serialize(key, data[key]));
+      values.push(serialize(key, data[key], agent));
     }
   }
   if ('enabled' in data && data.enabled) {
@@ -245,7 +247,8 @@ export function effectiveLimits(project) {
   const efforts = EFFORTS[project.agent];
   return {
     model: project.model || (project.agent === 'claude' ? getSetting('default_model') : null),
-    effort: efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
+    effort: project.agent === 'antigravity' ? serialize('effort', project.effort, project.agent) :
+      efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
     providerSort: project.agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(project.provider_sort) && project.provider_sort !== 'automatic' ? project.provider_sort : null,
     maxTurns: limitOf(project.turn_limit, 'default_turn_limit'),
     budgetUsd: subscription ? null : limitOf(project.budget_usd, project.agent === 'openrouter' ? 'openrouter_default_budget_usd' : 'default_budget_usd'),

@@ -15,7 +15,7 @@ test('New project has ordered logo cards, the essential fields, and one Create b
     scheduleHtml: '<div data-test-schedule></div>',
   });
   assert.match(html, /<h1>New project<\/h1>/);
-  const order = ['claude', 'codex', 'kimi', 'gemini', 'openrouter'];
+  const order = ['codex', 'kimi', 'gemini', 'antigravity', 'claude', 'openrouter'];
   const positions = order.map((agent) => html.indexOf(`data-agent-card="${agent}"`));
   assert.ok(positions.every((position) => position >= 0));
   assert.deepEqual([...positions].sort((a, b) => a - b), positions);
@@ -56,10 +56,11 @@ test('agent cards show readiness or a short reason linked to the right Settings 
     codex: { installed: true, loggedIn: true },
     kimi: { installed: true, loggedIn: true },
     gemini: { installed: true, loggedIn: true },
+    antigravity: { installed: true, loggedIn: true },
     openrouter: { ready: true },
   };
   for (const agent of Object.keys(info)) assert.match(agentStatusHtml(agent, info), /✓ Ready/);
-  for (const [agent, page] of [['claude', 'claude'], ['codex', 'chatgpt'], ['kimi', 'kimi'], ['gemini', 'gemini'], ['openrouter', 'openrouter']]) {
+  for (const [agent, page] of [['claude', 'claude'], ['codex', 'chatgpt'], ['kimi', 'kimi'], ['gemini', 'gemini'], ['antigravity', 'antigravity'], ['openrouter', 'openrouter']]) {
     const unavailable = {
       ...info,
       [agent]: ['claude', 'openrouter'].includes(agent) ? { ready: false } : { installed: false, loggedIn: false },
@@ -114,7 +115,7 @@ test('New project offers unselected levels that select agents, apply settings, a
 });
 
 test('New project CSS uses flexible tracks and a two-card narrow layout without fixed-width fields', () => {
-  assert.match(css, /\.new-project-agents \{ display: grid; grid-template-columns: repeat\(5, minmax\(0, 1fr\)\)/);
+  assert.match(css, /\.new-project-agents \{ display: grid; grid-template-columns: repeat\(auto-fit, minmax\(132px, 1fr\)\)/);
   assert.match(css, /@media \(max-width: 600px\) \{[\s\S]*?\.new-project-agents \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(css, /\.new-project-limits input \{ width: 100%; \}/);
   assert.match(css, /\.new-project-folder input \{ flex: 1; min-width: 0; \}/);

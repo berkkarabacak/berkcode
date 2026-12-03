@@ -47,7 +47,7 @@ export const db = opened.handle;
 
 const accountColumns = `
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  agent TEXT NOT NULL CHECK (agent IN ('codex', 'kimi', 'gemini')),
+  agent TEXT NOT NULL CHECK (agent IN ('codex', 'kimi', 'gemini', 'antigravity')),
   label TEXT NOT NULL COLLATE NOCASE,
   is_main INTEGER NOT NULL DEFAULT 0,
   position INTEGER NOT NULL,
@@ -296,7 +296,7 @@ addColumnIfMissing('runs', 'account_label', 'TEXT');
 addColumnIfMissing('projects', 'session_account_id', 'INTEGER');
 transaction(() => {
   // Keep the high-water mark too. Removed accounts may still have login folders keyed by their old IDs.
-  if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_accounts'").get().sql.includes("'gemini'")) {
+  if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'agent_accounts'").get().sql.includes("'antigravity'")) {
     db.exec(`
       CREATE TABLE agent_accounts_new (${accountColumns});
       INSERT INTO agent_accounts_new SELECT * FROM agent_accounts;
@@ -313,7 +313,7 @@ transaction(() => {
     INSERT INTO agent_accounts (agent, label, is_main, position)
     SELECT ?, 'Main', 1, 0 WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE agent = ? AND is_main = 1)
   `);
-  for (const agent of ['codex', 'kimi', 'gemini']) seed.run(agent, agent);
+  for (const agent of ['codex', 'kimi', 'gemini', 'antigravity']) seed.run(agent, agent);
 }, 'IMMEDIATE');
 // Who started work stays with it, even if a token is renamed or removed. Null means the row predates this record.
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('runs', column, 'TEXT');

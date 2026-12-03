@@ -256,7 +256,7 @@ test('overview shows a working project, its starter and queue count without queu
   const overview = (await v1('/api/v1/overview')).json;
   assert.equal(overview.mode, 'web');
   assert.ok(overview.version);
-  assert.deepEqual(Object.keys(overview.agents).sort(), ['claude', 'codex', 'gemini', 'kimi', 'openrouter']);
+  assert.deepEqual(Object.keys(overview.agents).sort(), ['antigravity', 'claude', 'codex', 'gemini', 'kimi', 'openrouter']);
   assert.equal(overview.agents.kimi.ready, true);
   assert.ok(overview.agents.claude.spent_this_month_usd > 0);
   assert.equal(overview.agents.claude.monthly_cap_usd, 100);

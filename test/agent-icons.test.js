@@ -32,3 +32,8 @@ test('unknown agents keep the existing Claude fallback and invalid sizes use 16p
   assert.match(html, /width="16" height="16"/);
   assert.match(html, /aria-label="Claude"/);
 });
+
+test('Antigravity has its own accessible mark and label', () => {
+  assert.match(agentIcon('antigravity'), /class="agent-icon antigravity".*<path d="[^"]+".*>Antigravity</);
+  assert.match(agentIcon('antigravity', { label: false }), /role="img" aria-label="Antigravity"/);
+});

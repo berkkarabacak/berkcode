@@ -7,11 +7,11 @@ import {
   ACP_CLIENT_CAPABILITIES, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
 } from './kimiInfo.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
-import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
-import { describeToolUse, clip } from '../logFormat.js';
+import { MEMORY_SERVER } from '../memoryTools.js';
+import { clip } from '../logFormat.js';
 import { redact } from '../redact.js';
+import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
 
-const MEMORY_COMMANDS = new Set(['view', 'create', 'str_replace', 'insert', 'delete', 'rename']);
 /** Session updates that mean the agent is actively working (others, such as command lists, are just status). */
 const ACTIVITY_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
 /**
@@ -47,39 +47,6 @@ function mapStopReason(reason) {
     default:
       return 'error';
   }
-}
-
-/** Kimi announces a tool call first and fills in its input in later updates; an empty object means "not yet". */
-const hasInput = (input) => Boolean(input && typeof input === 'object' && Object.keys(input).length > 0);
-
-function describeKimiTool(call) {
-  const input = hasInput(call.rawInput) ? call.rawInput : {};
-  const title = String(call.title ?? '');
-  const memoryPath = String(input.path ?? input.old_path ?? '');
-  if (/memory_search/.test(title) || (/agent_memory/.test(title) && input.query)) return describeToolUse(SEARCH_TOOL, input);
-  if (/agent_memory/.test(title) || (MEMORY_COMMANDS.has(input.command) && memoryPath.startsWith('/memories'))) {
-    return input.command ? describeToolUse(MEMORY_TOOL, input) : { type: 'memory', content: 'Memory tool' };
-  }
-  const command = input.command ?? input.cmd;
-  if ((call.kind === 'execute' || /^(bash|shell|powershell)/i.test(title)) && typeof command === 'string') return { type: 'tool', content: `$ ${clip(command, 800)}` };
-  const location = call.locations?.[0]?.path;
-  // Kimi's titles may write a path with / where the input has \ (or the other way round): compare them alike.
-  const same = (s) => String(s).replace(/\\/g, '/').toLowerCase();
-  const detail = [input.path, input.file_path, input.pattern, input.query, input.url, location].find(
-    (v) => typeof v === 'string' && v && !same(title).includes(same(v)) && !same(title).includes(same(v).split('/').pop())
-  );
-  const label = `${title || call.kind || 'tool'}${detail ? ` ${detail}` : ''}`;
-  return { type: 'tool', content: clip(label, 600) };
-}
-
-function toolResultText(update) {
-  const parts = [];
-  for (const c of update.content ?? []) {
-    if (c.type === 'content' && c.content?.type === 'text') parts.push(c.content.text);
-    else if (c.type === 'diff') parts.push(`Changed ${c.path}`);
-  }
-  if (!parts.length && update.rawOutput != null) parts.push(typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput));
-  return parts.join('\n').trim();
 }
 
 /**
@@ -152,7 +119,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     const call = calls.get(id);
     if (!call || call.logged) return;
     call.logged = true;
-    const entry = describeKimiTool(call);
+    const entry = describeAcpTool(call);
     log(entry.type, entry.content);
   };
 

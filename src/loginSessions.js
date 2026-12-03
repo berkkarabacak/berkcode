@@ -9,6 +9,7 @@ import { codexCommand, codexEnv, codexBaseArgs } from './agents/codexInfo.js';
 import { kimiCommand, kimiEnv } from './agents/kimiInfo.js';
 import { ensureGeminiSettings, geminiCommand, geminiHome, geminiLoginEnv, hasGoogleLogin } from './agents/geminiInfo.js';
 import { geminiLoginOutput } from './agents/geminiLoginOutput.js';
+import { antigravityCommand, antigravityEnv, antigravityHome, antigravityLoginArgs, installAntigravityLogin } from './agents/antigravityInfo.js';
 import { killTree } from './agents/processes.js';
 import { TMP_DIR } from './paths.js';
 import { redact } from './redact.js';
@@ -25,8 +26,36 @@ const providers = {
   codex: { command: codexCommand, instructions: 'Sign in with ChatGPT and enter the one-time code.' },
   kimi: { command: kimiCommand, instructions: 'Sign in with Kimi and confirm the one-time code.' },
   gemini: { command: geminiCommand, instructions: 'Sign in with Google and paste the authorization code here.' },
+  antigravity: { command: antigravityCommand, instructions: 'Sign in with Google and paste the authorization code or the full callback URL here.' },
 };
 let stopping = false;
+
+const callback = 'https://antigravity.google/oauth-callback';
+
+function antigravitySignInLink(line) {
+  let url;
+  try { url = new URL(line); } catch { return; }
+  if (url.origin !== 'https://accounts.google.com' || url.username || url.password || url.href.includes('#') ||
+      !['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(url.pathname)) return;
+  for (const [key, value] of [['response_type', 'code'], ['redirect_uri', callback]]) {
+    const values = url.searchParams.getAll(key);
+    if (values.length !== 1 || values[0] !== value) return;
+  }
+  const states = url.searchParams.getAll('state');
+  if (states.length === 1 && states[0]) return url.href;
+}
+
+function antigravityCode(value) {
+  if (typeof value !== 'string' || /[\p{Cc}]/u.test(value)) return '';
+  const text = value.trim();
+  if (text.length > maxLine) return '';
+  if (/^[A-Za-z0-9._~+/=-]{1,2048}$/.test(text)) return text;
+  let url;
+  try { url = new URL(text); } catch { return ''; }
+  if (url.origin + url.pathname !== callback || url.username || url.password || url.href.includes('#')) return '';
+  const codes = url.searchParams.getAll('code');
+  return codes.length === 1 && /^[A-Za-z0-9._~+/=-]{1,2048}$/.test(codes[0]) ? codes[0] : '';
+}
 
 function signInLink(agent, line) {
   const match = line.match(/https:\/\/[^\s<>"']+/);
@@ -50,9 +79,20 @@ function identityOf(text) {
 
 function readLine(session, line) {
   if (!line) return;
+  const agent = session.account.agent;
+  if (agent === 'antigravity') {
+    // Keep only the validated link and identity. The CLI can echo OAuth input in its output.
+    if (!session.codeSentAt) {
+      session.link ??= antigravitySignInLink(line);
+      if (session.link && /^Then paste the authorization code\b/i.test(line)) session.state = 'needs_code';
+    } else {
+      const identity = identityOf(line.match(/^Logged in as\s+(.+)$/i)?.[1]);
+      if (identity && !session.pastedCodes.some((code) => identity.includes(code))) session.identity = identity;
+    }
+    return;
+  }
   session.lines.push(line);
   if (session.lines.length > 20) session.lines.shift();
-  const agent = session.account.agent;
   const link = signInLink(agent, line);
   if (link) {
     session.link = link;
@@ -158,7 +198,7 @@ function cleanUp(session) {
   expiry.unref();
 }
 
-function startChild(command, args, env, terminal, readers, onClose) {
+function startChild(command, args, env, terminal, readers, onClose, pipedInput = false) {
   const options = { cwd: TMP_DIR, env };
   if (terminal) {
     // Keep Google's long OAuth URL on one screen line, including on ConPTY.
@@ -176,13 +216,17 @@ function startChild(command, args, env, terminal, readers, onClose) {
     };
   }
   const child = spawn(command, args, { ...options, detached: process.platform !== 'win32', windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'] });
+    stdio: [pipedInput ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   for (const [index, stream] of [child.stdout, child.stderr].entries()) {
     stream.setEncoding('utf8').on('data', readers[index].write);
   }
   child.on('error', () => onClose(null));
   child.on('close', onClose);
-  return { kill: () => killTree(child, { group: true }) };
+  child.stdin?.on('error', () => {});
+  return {
+    write: (code) => child.stdin.end(code + '\n'),
+    kill: () => killTree(child, { group: true }),
+  };
 }
 
 const googleFile = (home, file) => path.join(home, '.gemini', file);
@@ -232,6 +276,14 @@ function checkGeminiLogin(session, closing = false) {
   return true;
 }
 
+function finishAntigravityLogin(session, exitCode) {
+  if (exitCode !== 0 || !session.codeSentAt) return finish(session, 'failed', 'Antigravity could not finish signing in. Check the code and try again.');
+  try {
+    if (installAntigravityLogin(session.home, session.stagedHome)) return finish(session, 'done');
+  } catch { /* The staged credentials could not be saved. */ }
+  finish(session, 'failed', 'Could not save the Antigravity sign-in for this account.');
+}
+
 export function startLogin(account, owner) {
   if (stopping) throw loginError(503, 'The app is shutting down.');
   const previous = sessions.get(account.id);
@@ -253,11 +305,22 @@ export function startLogin(account, owner) {
 
     const home = extraAccountHome(account);
     const terminal = agent === 'gemini';
+    const antigravity = agent === 'antigravity';
     let args;
     let env;
     if (terminal) {
       args = ['--screen-reader'];
       env = prepareGemini(session, home);
+    } else if (antigravity) {
+      if (home && ['win32', 'darwin'].includes(process.platform) && !process.env.RUNNER_ANTIGRAVITY_COMMAND) {
+        finish(session, 'failed', 'Use the Main Antigravity account on this computer.');
+        return snapshot(session);
+      }
+      session.home = home ?? antigravityHome();
+      fs.mkdirSync(session.home, { recursive: true, mode: 0o700 });
+      session.stagedHome = fs.mkdtempSync(path.join(session.home, '.runner-login-'));
+      args = antigravityLoginArgs(session.stagedHome);
+      env = antigravityEnv();
     } else if (agent === 'codex') {
       args = [...codexBaseArgs(), 'login', '--device-auth'];
       env = codexEnv(home);
@@ -280,9 +343,10 @@ export function startLogin(account, owner) {
       readers.forEach((reader) => reader.end());
       session.readers = null;
       if (terminal && checkGeminiLogin(session, true)) return;
+      if (antigravity) return finishAntigravityLogin(session, exitCode);
       if (!terminal && exitCode === 0) finish(session, 'done');
       else finish(session, 'failed', 'The CLI could not finish signing in.');
-    });
+    }, antigravity);
     session.timer = setTimeout(() => finish(session, 'failed', 'Sign-in timed out. Try again.'), timeoutMs);
     if (terminal) session.check = setInterval(() => checkGeminiLogin(session), 300);
   } catch {
@@ -304,7 +368,8 @@ export function loginState(account, owner) {
 export function sendLoginCode(account, owner, value) {
   const session = ownedSession(account, owner);
   if (session.state !== 'needs_code') throw loginError(409, 'This sign-in is not waiting for a code.');
-  const code = typeof value === 'string' ? value.trim() : '';
+  const antigravity = account.agent === 'antigravity';
+  const code = antigravity ? antigravityCode(value) : typeof value === 'string' ? value.trim() : '';
   if (!/^[A-Za-z0-9._~+/=-]{1,2048}$/.test(code)) throw loginError(400, 'Paste the authorization code Google shows you.');
   session.pastedCodes.push(code);
   session.codeSentAt = Date.now();
@@ -313,7 +378,7 @@ export function sendLoginCode(account, owner, value) {
   try {
     session.process.write(code);
   } catch {
-    finish(session, 'failed', 'Could not send the authorization code to Gemini.');
+    finish(session, 'failed', `Could not send the authorization code to ${antigravity ? 'Antigravity' : 'Gemini'}.`);
   }
   return snapshot(session);
 }

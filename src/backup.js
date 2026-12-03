@@ -26,7 +26,7 @@ import { listEntries, memoryStore, ensureStandardEntries, normalizePath } from '
 import { previewSchedule } from './scheduler.js';
 import { STORED_EXTENSIONS } from './restorePoints.js';
 import { DEFAULT_TASK_PROMPT } from './templates.js';
-import { LEVELS, LEVEL_LABELS, parseTaskLevels } from '../public/js/taskLevels.js';
+import { LEVELS, LEVEL_LABELS, parseTaskLevels, validEffortId } from '../public/js/taskLevels.js';
 
 export const BACKUP_APP = 'claude-agent-runner';
 export const BACKUP_FORMAT = 1;
@@ -66,11 +66,12 @@ const OTHER_SECRETS = {
   kimi_login: 'The Kimi Code CLI login',
   codex_login: 'The ChatGPT login (Codex CLI)',
   gemini_login: 'The Google login (Gemini CLI)',
+  antigravity_login: 'The Google login (Antigravity CLI)',
 };
 const NOT_INCLUDED = [
   'Run history and conversations.',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  'The logins of Kimi, ChatGPT (Codex CLI) and Gemini, the Claude and OpenRouter API keys and the sign-in password.',
+  'The logins of ChatGPT (Codex CLI), Kimi, Gemini and Antigravity, the Claude and OpenRouter API keys and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
@@ -152,6 +153,7 @@ function projectFiles(folder) {
           continue;
         }
       }
+      if (/^antigravity-oauth-token(?:\.|$)/i.test(item.name)) continue;
       if (item.name === 'node_modules' && (kind.isDirectory() || kind.isSymbolicLink())) continue;
       if (kind.isSymbolicLink()) {
         skipped.push(relPath);
@@ -533,7 +535,8 @@ function cleanRecord(raw) {
       agent,
       task_prompt: typeof raw.task_prompt === 'string' && raw.task_prompt.trim() ? raw.task_prompt : DEFAULT_TASK_PROMPT,
       model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null,
-      effort: efforts ? (efforts.options.includes(raw.effort) ? raw.effort : efforts.default) : null,
+      effort: agent === 'antigravity' ? (validEffortId(raw.effort) ? raw.effort : null) :
+        efforts ? (efforts.options.includes(raw.effort) ? raw.effort : efforts.default) : null,
       provider_sort: agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(raw.provider_sort) ? raw.provider_sort : 'automatic',
       schedule: cleanSchedule(raw.schedule, timezone),
       timezone,
@@ -997,6 +1000,9 @@ function setAgain(report, manifest) {
   }
   if (report.imported.some((p) => p.agent === 'gemini')) {
     lines.push('If Gemini is signed out after the restore, open Settings → Gemini and press Sign in.');
+  }
+  if (report.imported.some((p) => p.agent === 'antigravity')) {
+    lines.push('If Antigravity is signed out after the restore, open Settings → Antigravity and press Sign in.');
   }
   const wasOn = report.imported.filter((p) => p.schedule_was_on).map((p) => `"${p.name}"`);
   if (wasOn.length) lines.push(`Schedules: every restored schedule is switched off. Turn them on again under Scheduled tasks when you are ready: ${wasOn.join(', ')}.`);

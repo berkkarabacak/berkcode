@@ -112,13 +112,13 @@ async function refreshState() {
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
-  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
+  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, gemini: s.gemini_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
   renderBanner();
   settingsNav?.draw();
   const settingsPage = $('.settings-page', view);
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
   // Subscription projects need their CLI set up on the computer that runs the app.
-  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0) &&
+  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.gemini_projects > 0 || s.antigravity_projects > 0) &&
       Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
     state.agentsCheckedAt = Date.now();
     allAgentsLoaded = false;
@@ -129,7 +129,7 @@ async function refreshState() {
 function renderBanner() {
   const b = $('#banner');
   const parts = [];
-  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, gemini: 0 };
+  const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, gemini: 0, antigravity: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
       ? `<div class="banner"><span>No Claude API key is set yet, so your Claude projects cannot run. Add the key in Settings.</span><a class="btn small" href="#/settings/claude">Open Settings</a></div>`
@@ -159,6 +159,10 @@ function renderBanner() {
   const gemini = agentsCache?.gemini;
   if (counts.gemini > 0 && gemini && !(gemini.installed && gemini.loggedIn)) {
     parts.push(`<div class="banner"><span>${esc(gemini.message)}</span><a class="btn small" href="#/settings/gemini">Open Gemini settings</a></div>`);
+  }
+  const antigravity = agentsCache?.antigravity;
+  if (counts.antigravity > 0 && antigravity && !(antigravity.installed && antigravity.loggedIn)) {
+    parts.push(`<div class="banner"><span>${esc(antigravity.message)}</span><a class="btn small" href="#/settings/antigravity">Open Antigravity settings</a></div>`);
   }
   if (counts.openrouter > 0 && !state.settings.openrouter_key_masked) {
     parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings/openrouter">Settings</a></div>');
@@ -1725,7 +1729,7 @@ function wireCodexEffort(root, info) {
   if (model && effort) model.addEventListener('change', () => (effort.innerHTML = codexEffortOptions(info?.codex, model.value, effort.value)));
 }
 
-/** Model (and, for Kimi and ChatGPT, thinking effort) fields for the chosen agent. */
+/** Model and thinking effort fields for the chosen agent. */
 function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
   if (agent === 'openrouter') return openRouterModelHtml(project.model || '') + openRouterProviderHtml(project.provider_sort);
   if (agent === 'claude') {
@@ -1753,6 +1757,22 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
       .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
       .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
     return `<label>Gemini model</label><select name="model">${options.join('')}</select>`;
+  }
+  if (agent === 'antigravity') {
+    const status = info?.antigravity;
+    const models = status?.models ?? [];
+    const current = project.model || '';
+    const preferred = kimiModelName(status, status?.preferredModel);
+    const options = [`<option value="">Antigravity default${preferred ? ` (${esc(preferred)})` : ''}</option>`]
+      .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
+      .concat(models.map(({ id, name }) => `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(name)} (${esc(id)})</option>`));
+    const selected = project.effort || '';
+    const levels = [...(status?.thinkingLevels ?? [])];
+    if (selected && !levels.some(({ id }) => id === selected)) levels.push({ id: selected, name: EFFORT_LABELS.antigravity[selected] ?? selected });
+    const thinking = levels.length ? `<div><label>Thinking</label><select name="effort">
+      <option value="">Antigravity default</option>${levels.map(({ id, name }) => `<option value="${esc(id)}" ${id === selected ? 'selected' : ''}>${esc(name)}</option>`).join('')}
+    </select></div>` : '';
+    return `<div class="row" style="gap:28px;align-items:flex-start"><div><label>Antigravity model</label><select name="model">${options.join('')}</select></div>${thinking}</div>`;
   }
   const kimi = info?.kimi;
   const models = kimi?.models ?? [];

@@ -1,7 +1,7 @@
 # Claude Agent Runner, web version (server mode). See deploy/HANDOVER.md.
 # Everything that must survive an update lives in the /data volume: the app's database and backups, the projects,
 # and the agents' home (Kimi's login and sessions, npm and git settings), with ChatGPT's login and sessions (Codex) in
-# /data/app/codex and Gemini's Google login and sessions in /data/app/gemini. The app's code is read-only for the app.
+# /data/app/codex, Gemini in /data/app/gemini and Antigravity in /data/app/antigravity.
 FROM node:24-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -33,6 +33,25 @@ RUN set -eu; \
     rm -f "$script"; \
     exit 1
 
+# Google's Antigravity CLI, pinned to a verified GitHub release for each server architecture.
+ARG AGY_VERSION=1.5.23
+ARG AGY_SHA256_X64=c393f8dbcfc97c1b240b7475500ae18779e84036169b388fabd13f19e29f955c
+ARG AGY_SHA256_ARM64=ddfafac9ff4370d5d47b62ce941c54489c2baa3d9dfce941807abe98102e9bd9
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) arch=x64; checksum="$AGY_SHA256_X64" ;; \
+      arm64) arch=arm64; checksum="$AGY_SHA256_ARM64" ;; \
+      *) echo "Unsupported Antigravity CLI architecture" >&2; exit 1 ;; \
+    esac; \
+    work="$(mktemp -d)"; \
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 20 --max-time 180 \
+      -o "$work/agy.tar.gz" "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/agy_cli_linux_${arch}.tar.gz"; \
+    printf '%s  %s\n' "$checksum" "$work/agy.tar.gz" | sha256sum -c -; \
+    tar -xzf "$work/agy.tar.gz" -C "$work" antigravity; \
+    install -m 0755 "$work/antigravity" /usr/local/bin/agy; \
+    rm -r "$work"; \
+    AGY_CLI_DISABLE_AUTO_UPDATE=true agy --version
+
 # OpenAI's Codex CLI for the ChatGPT agent, the version the app was tested with; its login lives in the volume
 # (CODEX_HOME below).
 ARG CODEX_VERSION=0.172.0
@@ -59,7 +78,9 @@ ENV NODE_ENV=production \
     KIMI_CODE_NO_AUTO_UPDATE=1 \
     RUNNER_CODEX_HOME=/data/app/codex \
     CODEX_HOME=/data/app/codex \
-    GEMINI_CLI_HOME=/data/app/gemini
+    GEMINI_CLI_HOME=/data/app/gemini \
+    AGY_CLI_DISABLE_AUTO_UPDATE=true \
+    RUNNER_ANTIGRAVITY_HOME=/data/app/antigravity
 
 USER runner
 EXPOSE 4280
