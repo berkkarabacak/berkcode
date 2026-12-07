@@ -638,7 +638,7 @@ app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
 // feat/activity-log: the activity report for the app's own pages, with step labels.
 // ?days=14 (1-90): the Usage page's "Day by day" covers that many days, whatever the period.
-app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner' })));
+app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner', availabilityNow: availabilityFacts() })));
 
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 

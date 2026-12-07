@@ -555,3 +555,55 @@ test('a project with keep going on counts its idle time from when keep going was
     db.prepare('UPDATE projects SET keep_going = 0 WHERE id IN (?, ?)').run(hotel, india);
   }
 });
+
+// ---------- Integration with feat/agent-stand-in ----------
+
+test('the availability block: each agent now, and how long it took no new work in the period', () => {
+  const account = db.prepare('INSERT OR IGNORE INTO agent_accounts (agent, label, is_main, position) VALUES (?, ?, ?, ?)');
+  account.run('codex', 'Main', 1, 0);
+  account.run('codex', 'Second', 0, 1);
+  account.run('kimi', 'Main', 1, 0);
+  const addEvent = db.prepare('INSERT INTO agent_events (at, agent, account_label, kind, until) VALUES (?, ?, ?, ?, ?)');
+  const ev = (at, agent, kind, { label = null, until = null } = {}) => addEvent.run(iso(at), agent, label, kind, until && iso(until));
+  // ChatGPT: only out while both its accounts rest (10:00-11:00).
+  ev('12-04 09:00', 'codex', 'usage_limit', { label: 'Main', until: '12-04 12:00' });
+  ev('12-04 10:00', 'codex', 'usage_limit', { label: 'Second', until: '12-04 11:00' });
+  ev('12-04 11:00', 'codex', 'available_again');
+  // Kimi: resting 13:00-17:00, but the owner turned it back on at 15:00; it took over a project meanwhile.
+  ev('12-04 13:00', 'kimi', 'usage_limit', { label: 'Main', until: '12-04 17:00' });
+  ev('12-04 13:05', 'kimi', 'stand_in');
+  ev('12-04 15:00', 'kimi', 'turned_on');
+  // Claude: out of credit 08:00 (hold until 14:00) until a session proved it back at 12:00; monthly cap since 10:00 today.
+  ev('12-04 08:00', 'claude', 'credit_out', { until: '12-04 14:00' });
+  ev('12-04 12:00', 'claude', 'available_again');
+  ev('12-05 10:00', 'claude', 'cap_reached', { until: '12-31 23:59' });
+  // An outage from before the period that ended before it does not count.
+  ev('11-20 10:00', 'openrouter', 'credit_out', { until: '11-20 16:00' });
+
+  const outages = ds.agentOutages(t('11-29 00:00'), NOW);
+  assert.deepEqual(outages.get('codex').usage, [[t('12-04 10:00'), t('12-04 11:00')]]);
+  assert.deepEqual(outages.get('kimi').usage, [[t('12-04 13:00'), t('12-04 15:00')]]);
+  assert.deepEqual(outages.get('claude').credit, [[t('12-04 08:00'), t('12-04 12:00')]]);
+  assert.deepEqual(outages.get('claude').cap, [[t('12-05 10:00'), NOW]], 'still out now: up to now');
+  assert.deepEqual(outages.get('openrouter').credit, []);
+
+  const now = [
+    { agent: 'codex', available: true, reason: null, until: null, until_known: false, takes_new_work_instead: null },
+    { agent: 'kimi', available: true, reason: null, until: null, until_known: false, takes_new_work_instead: null },
+    { agent: 'claude', available: false, reason: 'cap', until: '2026-12-31T21:00:00.000Z', until_known: true, takes_new_work_instead: 'kimi' },
+  ];
+  const report = ds.activityReport({ period: '7d', nowMs: NOW, availabilityNow: now });
+  const by = new Map(report.availability.map((a) => [a.agent, a]));
+  assert.deepEqual(by.get('codex'), { agent: 'codex', available: true, out_hours: 1, times_out: 1, out_hours_by_reason: { usage: 1 } });
+  assert.deepEqual(by.get('kimi'), { agent: 'kimi', available: true, out_hours: 2, times_out: 1, out_hours_by_reason: { usage: 2 }, stood_in: 1 });
+  assert.deepEqual(by.get('claude'), {
+    agent: 'claude', available: false, unavailable_reason: 'monthly cap reached', available_again_at: '2026-12-31T21:00:00.000Z',
+    takes_new_work_instead: 'kimi', out_hours: 6, times_out: 2, out_hours_by_reason: { credit: 4, cap: 2 },
+  });
+  assert.deepEqual(by.get('openrouter'), { agent: 'openrouter', out_hours: 0, times_out: 0 }, 'events only: no state now without the facts');
+  // One agent, and a shorter period.
+  assert.deepEqual(ds.activityReport({ period: '7d', agent: 'claude', nowMs: NOW, availabilityNow: now }).availability.map((a) => a.agent), ['claude']);
+  assert.deepEqual(ds.activityReport({ period: 'today', nowMs: NOW }).availability.find((a) => a.agent === 'claude').out_hours_by_reason, { cap: 2 });
+  const keys = JSON.stringify(report.availability).match(/"[a-z_]+":/g);
+  assert.ok(keys.every((key) => !/token|secret|password|hash|masked|api_key/i.test(key)));
+});

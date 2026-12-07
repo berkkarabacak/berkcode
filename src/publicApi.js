@@ -293,5 +293,5 @@ export function mountPublicApi(app, helpers) {
   }));
   // feat/activity-log: how the agents spent their time. Steps are only their kind and duration here: their labels are
   // conversation text, which this API leaves out (the owner's /api/activity has them).
-  app.get('/api/v1/activity', wrap((req) => activityReport({ ...activityQuery(req.query), labels: 'none' })));
+  app.get('/api/v1/activity', wrap((req) => activityReport({ ...activityQuery(req.query), labels: 'none', availabilityNow: availabilityFacts() })));
 }

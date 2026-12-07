@@ -850,14 +850,127 @@ function idleBetweenSessions(range, projectId, agent, nowMs) {
   })).sort((a, b) => b.median_min - a.median_min || a.project.localeCompare(b.project));
 }
 
+// ---------- Integration with feat/agent-stand-in: when agents took no new work ----------
+
+// The words of src/availability.js reasonWords (not imported: it imports projects.js, which imports this file).
+const OUT_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit' };
+const OUT_KINDS = { usage_limit: 'usage', credit_out: 'credit', cap_reached: 'cap' };
+// An outage that is still on at the start of a period began at most this long before it (a monthly cap lasts a month
+// at most; usage rests and credit holds are shorter).
+const OUTAGE_LOOKBACK_MS = 35 * DAY_MS;
+const agentEventsBetween = db.prepare('SELECT at, agent, account_label, kind, until FROM agent_events WHERE at >= ? AND at < ? ORDER BY at, id');
+const accountLabels = db.prepare('SELECT agent, label FROM agent_accounts');
+
+/** The parts that both lists of merged intervals cover. */
+function intersect(a, b) {
+  const out = [];
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    const start = Math.max(a[i][0], b[j][0]);
+    const end = Math.min(a[i][1], b[j][1]);
+    if (end > start) out.push([start, end]);
+    if (a[i][1] < b[j][1]) i++;
+    else j++;
+  }
+  return out;
+}
+
+/** Each interval ends at the first of `cuts` after its start (the agent was available again then). */
+const cutAt = (spans, cuts) => spans.map(([start, end]) => [start, Math.min(end, cuts.find((at) => at > start) ?? end)]);
+
+/**
+ * When each agent took no new work between fromMs and toMs, read from agent_events (feat/agent-stand-in). An outage
+ * runs from its event to its `until`, or to the first "available_again" or "turned_on" after it:
+ * - usage (ChatGPT, Kimi, Antigravity): while every account the agent has now was resting (usage_limit events, one per
+ *   account; a rest ends early only when the owner turned the agent back on);
+ * - credit (credit_out: a credit hold) and cap (cap_reached: the monthly cap) for Claude and OpenRouter.
+ * Returns Map agent -> { usage, credit, cap: merged [start, end] lists clipped to the period, stoodIn: how often it took
+ * over another agent's project (stand_in events) }.
+ */
+export function agentOutages(fromMs, toMs) {
+  const labelsNow = new Map();
+  for (const { agent, label } of accountLabels.all()) {
+    if (!labelsNow.has(agent)) labelsNow.set(agent, new Set());
+    labelsNow.get(agent).add(String(label).toLowerCase());
+  }
+  const seen = new Map();
+  const of = (agent) => {
+    if (!seen.has(agent)) seen.set(agent, { rests: new Map(), credit: [], cap: [], back: [], turnedOn: [], stoodIn: 0 });
+    return seen.get(agent);
+  };
+  for (const event of agentEventsBetween.all(iso(fromMs - OUTAGE_LOOKBACK_MS), iso(toMs))) {
+    const at = ms(event.at);
+    if (at == null) continue;
+    const a = of(event.agent);
+    const reason = OUT_KINDS[event.kind];
+    if (reason) {
+      const span = [at, Math.max(at, ms(event.until) ?? toMs)];
+      if (reason !== 'usage') a[reason].push(span);
+      else {
+        const account = String(event.account_label ?? '').toLowerCase();
+        if (!a.rests.has(account)) a.rests.set(account, []);
+        a.rests.get(account).push(span);
+      }
+    } else if (event.kind === 'available_again') a.back.push(at);
+    else if (event.kind === 'turned_on') a.turnedOn.push(at);
+    else if (event.kind === 'stand_in' && at >= fromMs) a.stoodIn++;
+  }
+  const out = new Map();
+  for (const [agent, a] of seen) {
+    const back = [...a.back, ...a.turnedOn].sort((x, y) => x - y);
+    let usage = [];
+    if (a.rests.size) {
+      // The accounts the agent has now; an agent without any (all removed) is judged by the accounts in its events.
+      const accounts = labelsNow.get(agent)?.size ? [...labelsNow.get(agent)] : [...a.rests.keys()];
+      const lists = accounts.map((account) => merge(cutAt(a.rests.get(account) ?? [], a.turnedOn)));
+      usage = merge(cutAt(lists.reduce((all, list) => intersect(all, list)), back));
+    }
+    out.set(agent, {
+      usage: clip(usage, fromMs, toMs),
+      credit: clip(cutAt(a.credit, back), fromMs, toMs),
+      cap: clip(cutAt(a.cap, back), fromMs, toMs),
+      stoodIn: a.stoodIn,
+    });
+  }
+  return out;
+}
+
+/**
+ * The report's availability block: per agent, whether it takes new work now (`now`: src/availability.js
+ * availabilityFacts, given by the caller) and how long it took none in the period: out_hours (the reasons together,
+ * counted once), times_out, out_hours_by_reason, and stood_in (how often it took over another agent's project).
+ */
+function availabilityBlock(now, outages, agent) {
+  const facts = new Map((now ?? []).map((fact) => [fact.agent, fact]));
+  const agents = [...new Set([...facts.keys(), ...outages.keys()])].filter((name) => agent == null || name === agent);
+  return agents.map((name) => {
+    const fact = facts.get(name);
+    const o = outages.get(name) ?? { usage: [], credit: [], cap: [], stoodIn: 0 };
+    const all = merge([...o.usage, ...o.credit, ...o.cap]);
+    const byReason = compact(Object.fromEntries(['usage', 'credit', 'cap'].map((r) => [r, o[r].length ? hours(total(o[r])) : null])));
+    return compact({
+      agent: name,
+      available: fact ? Boolean(fact.available) : undefined,
+      unavailable_reason: fact && !fact.available ? OUT_WORDS[fact.reason] ?? 'not available' : undefined,
+      available_again_at: fact && !fact.available ? fact.until : undefined,
+      takes_new_work_instead: fact && !fact.available ? fact.takes_new_work_instead : undefined,
+      out_hours: hours(total(all)) ?? 0,
+      times_out: all.length,
+      out_hours_by_reason: Object.keys(byReason).length ? byReason : undefined,
+      stood_in: o.stoodIn || undefined,
+    });
+  });
+}
+
 /**
  * How the agents spent their time in a period: totals, by agent, by project, why sessions ended, day by day (the
  * stored history plus today, worked out live), the slowest steps, tests, queue waits and the idle time between
  * sessions. labels: 'owner' (the web app: step labels), 'mcp' (labels scrubbed and clipped) or 'none' (v1: steps
  * are only kind and duration). Filters: projectId, agent. historyDays: `days` covers that many days (up to today)
- * when it is more than the period has; everything else stays the period's.
+ * when it is more than the period has; everything else stays the period's. availabilityNow: src/availability.js
+ * availabilityFacts() (given by the caller): the availability block then also says whether each agent takes new work
+ * now. The availability block is for every agent (or the asked one), also when a project is asked for.
  */
-export function activityReport({ period = '7d', projectId = null, agent = null, labels = 'none', nowMs = Date.now(), historyDays = null } = {}) {
+export function activityReport({ period = '7d', projectId = null, agent = null, labels = 'none', nowMs = Date.now(), historyDays = null, availabilityNow = null } = {}) {
   if (!Object.hasOwn(ACTIVITY_PERIODS, period)) throw httpError(400, 'The period must be today, 7d, 30d or 90d.');
   const range = usageRange(ACTIVITY_PERIODS[period], new Date(nowMs));
   const fromMs = Date.parse(range.start);
@@ -962,5 +1075,7 @@ export function activityReport({ period = '7d', projectId = null, agent = null, 
       max_s: sum.queue_wait_max_ms == null ? null : round(sum.queue_wait_max_ms / 1000, 1),
     }),
     idle_between_sessions: idleBetweenSessions(range, projectId, agent, nowMs),
+    // Integration with feat/agent-stand-in: each agent's state now, and the time it took no new work in the period.
+    availability: availabilityBlock(availabilityNow, agentOutages(fromMs, nowMs), agent),
   });
 }

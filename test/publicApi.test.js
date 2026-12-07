@@ -309,6 +309,9 @@ test("activity: v1 has the numbers without step labels, and the owner's own page
   assert.equal(report.tests.count, 1);
   const text = JSON.stringify(report);
   assert.equal(text.includes('private-step-label') || text.includes('private-test-label'), false, 'no step labels in v1');
+  // Integration with feat/agent-stand-in: each agent's availability now and its time out in the period.
+  assert.equal(report.availability.length, 5);
+  assert.ok(report.availability.every((a) => typeof a.available === 'boolean' && typeof a.out_hours === 'number'), JSON.stringify(report.availability));
 
   const own = await call('GET', '/api/activity?period=7d', { cookie });
   assert.equal(own.status, 200, own.text);

@@ -637,6 +637,13 @@ test('activity: how the agents spent their time, for the app, one project or one
   assert.equal(typeof week.tests.count, 'number');
   assert.ok(Array.isArray(week.idle_between_sessions));
   assert.ok(week.idle_between_sessions.some((p) => p.project_id === projectId && p.gaps >= 1));
+  // Integration with feat/agent-stand-in: every agent's state now, and how long it took no new work.
+  assert.deepEqual(week.availability.map((a) => a.agent).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openrouter']);
+  for (const a of week.availability) {
+    assert.equal(typeof a.available, 'boolean', a.agent);
+    assert.equal(typeof a.out_hours, 'number', a.agent);
+    assert.equal(typeof a.times_out, 'number', a.agent);
+  }
   const keys = (value) => (value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => [k, ...keys(v)]) : []);
   assert.ok(keys(week).every((key) => !/token|secret|password|hash|masked|api_key/i.test(key)), 'token counts are input_tok and output_tok');
 
@@ -646,6 +653,7 @@ test('activity: how the agents spent their time, for the app, one project or one
   assert.equal(one.days.length, 1);
   const kimi = await tool('activity', { period: '90d', agent: 'kimi' });
   assert.deepEqual(kimi.by_agent.map((a) => a.agent), ['kimi']);
+  assert.deepEqual(kimi.availability.map((a) => a.agent), ['kimi']);
   assert.equal(kimi.days.length, 90);
   assert.equal(kimi.totals.busy_share, undefined, 'no busy share for one agent');
   assert.ok((await callTool('activity', { period: 'week' })).isError);
