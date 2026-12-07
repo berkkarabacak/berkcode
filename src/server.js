@@ -24,6 +24,8 @@ import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterResto
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
+// feat/activity-log: the daily history and the activity report.
+import { activityReport, activityQuery, catchUpDays, snapshotRecentDays } from './dailyStats.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { startLogin, loginState, sendLoginCode, cancelLogin, dropAccountLogin, stopLogins } from './loginSessions.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
@@ -594,6 +596,8 @@ app.post('/api/schedule/preview', wrap((req) => {
 app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 
 app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
+// feat/activity-log: the activity report for the app's own pages, with step labels.
+app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query), labels: 'owner' })));
 
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 
@@ -1525,4 +1529,11 @@ const dailyBackup = () => {
 };
 dailyBackup();
 setInterval(dailyBackup, 3600_000).unref();
+// feat/activity-log: the daily history. Days it missed (the app was off, or stopped before a day ended) are filled in
+// one at a time, a little after the start so the start-up work and the first requests go first (other programs that
+// write to app.db then find it free); then yesterday and today are brought up to date every hour.
+// RUNNER_HISTORY_DELAY_MS changes the wait for the tests.
+const historyDelay = Number(process.env.RUNNER_HISTORY_DELAY_MS || 10_000);
+setTimeout(() => catchUpDays(), Number.isFinite(historyDelay) ? Math.max(0, historyDelay) : 10_000).unref();
+setInterval(snapshotRecentDays, 3600_000).unref();
 checkDefaultModel().catch(() => {});

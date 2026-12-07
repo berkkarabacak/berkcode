@@ -441,6 +441,23 @@ export function finishRunActivity(runId, { steps = NO_STEPS, startedMs, projectI
   });
 }
 
+const seconds = (value) => (value == null || !Number.isFinite(Number(value)) ? undefined : Math.round(Number(value) / 100) / 10);
+/**
+ * A finished session's timing parts in seconds, for its replies (MCP sessionFacts): setup, tools, thinking, the
+ * model's own time, tests and the wait in the queue. undefined when none is known (older or unfinished sessions).
+ */
+export function sessionTiming(run) {
+  const timing = Object.fromEntries(Object.entries({
+    setup_s: seconds(run?.setup_ms),
+    tool_s: seconds(run?.tool_ms),
+    thinking_s: seconds(run?.thinking_ms),
+    model_s: seconds(run?.model_ms),
+    test_s: seconds(run?.test_ms),
+    queue_wait_s: seconds(run?.queue_wait_ms),
+  }).filter(([, v]) => v !== undefined));
+  return Object.keys(timing).length ? timing : undefined;
+}
+
 /** The saved token counters of a project's agent session ({session, input, output, reasoning, cached}) or null. */
 export function sessionUsageOf(project) {
   try {

@@ -479,6 +479,23 @@ END;
 // When the app started, stopped, or was asleep: tells idle time apart from time the app was not running.
 db.exec('CREATE TABLE IF NOT EXISTS app_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT)');
 db.exec('CREATE INDEX IF NOT EXISTS app_events_at ON app_events(at)');
+// The daily history (src/dailyStats.js), kept forever: per day, detail rows (project, agent, account), project rows
+// (project, '', '') and the app row (0, '', ''). Days are local dates (YYYY-MM-DD) in the app's time zone.
+db.exec(`CREATE TABLE IF NOT EXISTS daily_stats (
+  day TEXT NOT NULL, project_id INTEGER NOT NULL DEFAULT 0, project_name TEXT,
+  agent TEXT NOT NULL DEFAULT '', account_label TEXT NOT NULL DEFAULT '',
+  sessions INTEGER NOT NULL DEFAULT 0, success INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+  limit_reached INTEGER NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0, interrupted INTEGER NOT NULL DEFAULT 0,
+  busy_ms INTEGER NOT NULL DEFAULT 0, setup_ms INTEGER, tool_ms INTEGER, model_ms INTEGER, thinking_ms INTEGER,
+  test_ms INTEGER, test_runs INTEGER, queue_wait_ms INTEGER, queue_waits INTEGER, idle_ms INTEGER,
+  app_up_ms INTEGER, app_down_ms INTEGER,
+  steps INTEGER, tool_errors INTEGER, input_tokens INTEGER, output_tokens INTEGER, cost_usd REAL,
+  files_changed INTEGER, end_reasons TEXT, computed_at TEXT NOT NULL,
+  reasoning_tokens INTEGER, queue_wait_max_ms INTEGER, timed_sessions INTEGER,
+  PRIMARY KEY (day, project_id, agent, account_label)
+)`);
+// A run's queue deliveries, for the daily history's queue waits.
+db.exec('CREATE INDEX IF NOT EXISTS chat_queue_deliveries_run ON chat_queue_deliveries(run_id)');
 
 /**
  * Folds the write-ahead log back into app.db, so that app.db alone holds all data. Done when idle: a copy of

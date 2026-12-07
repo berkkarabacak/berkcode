@@ -458,6 +458,7 @@ test('the server records app_start, app_gap and app_stop, and closes a step a cr
       RUNNER_NO_TRAY: '1',
       RUNNER_SHUTDOWN_GRACE_MS: '2000',
       RUNNER_KIMI_QUIET_MS: '300',
+      RUNNER_HISTORY_DELAY_MS: '500',
       RUNNER_ANTIGRAVITY_HOME: home,
       FAKE_CODEX_STATE: dir,
       FAKE_KIMI_STATE: dir,
@@ -509,7 +510,13 @@ test('the server records app_start, app_gap and app_stop, and closes a step a cr
   const oldBeat = new Date(Date.now() - 10 * 60_000).toISOString();
   query("UPDATE settings SET value = ? WHERE key = 'heartbeat'", oldBeat);
 
+  const restartedAt = new Date().toISOString();
   const second = await start();
+  // feat/activity-log: after its start the app brings the daily history up to date, today included.
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  await until(() => query("SELECT 1 FROM daily_stats WHERE day = ? AND project_id = 0 AND agent = '' AND computed_at >= ?", today, restartedAt)[0],
+    'The daily history was not brought up to date after the start');
   // runtime.json is written before the start-up work, so wait for it.
   const step = await until(() => query('SELECT * FROM run_steps WHERE id = ? AND ended_at IS NOT NULL', cut.id)[0], 'The cut step was not closed');
   assert.equal(step.status, 'interrupted');

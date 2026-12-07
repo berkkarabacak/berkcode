@@ -35,6 +35,9 @@ import { SERVER_MODE } from './serverMode.js';
 import {
   drop, clip, scheduleText, outcome, queueItem, limitsOf, filesChanged, statusFacts, projectListFacts, projectFacts,
 } from './publicApi.js';
+// feat/activity-log: the activity report and each session's timing.
+import { activityReport, ACTIVITY_PERIODS } from './dailyStats.js';
+import { sessionTiming } from './activity.js';
 
 // Claude Code gives up on a call after 5 minutes without a progress notification (keep-alives do not count), and
 // Claude's desktop and web apps after 240 seconds. Progress is only possible when the client asks for it, so longer
@@ -68,6 +71,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
+- activity shows how the agents spent their time, day by day for up to 90 days: sessions, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. A finished session's timing field splits its own time the same way.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -187,6 +191,9 @@ function sessionFacts(run, helpers) {
     github: row.github ?? undefined,
     error: row.status === 'success' ? undefined : row.error,
     next: nextAfter(row),
+    // feat/activity-log: how the session spent its time, and why it ended.
+    timing: sessionTiming(run),
+    end_reason: run.end_reason,
   });
 }
 
@@ -493,6 +500,20 @@ function buildServer(helpers, viewOnly) {
     readOnly
   );
 
+  // feat/activity-log: how the agents spent their time, from the daily history.
+  tool(
+    'activity',
+    "How the agents spent their time: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, day by day, the slowest steps, waits in the queue and idle time between sessions. Default: the last 7 days.",
+    {
+      period: z.enum(Object.keys(ACTIVITY_PERIODS)).optional().describe('today, 7d, 30d or 90d (default 7d)'),
+      project: projectRef.optional(),
+      agent: z.enum(Object.keys(AGENTS)).optional().describe('Only this agent'),
+    },
+    async ({ period, project, agent }) =>
+      activityReport({ period: period ?? '7d', projectId: project == null ? null : resolveProject(project).id, agent: agent ?? null, labels: 'mcp' }),
+    readOnly
+  );
+
   tool(
     'list_projects',
     'All projects with their agent, model, schedule, queued messages and last session.',
@@ -707,7 +728,7 @@ function buildServer(helpers, viewOnly) {
             messages: runLogs
               .all(run.id)
               .filter((l) => l.type === 'user' || l.type === 'assistant')
-              .map((l) => ({ from: l.type === 'user' ? 'user' : 'agent', text: clip(l.content, 6000) })),
+              .map((l) => ({ from: l.type === 'user' ? 'user' : 'agent', text: clip(l.content, 6000), at: l.ts })), // at: feat/activity-log
           })
         ),
       });

@@ -78,10 +78,14 @@ curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects/1"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects/1/runs?limit=20"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/runs/1"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/usage?period=7d"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/activity?period=7d&agent=kimi"
 ```
 
 `overview` includes the app version and mode, agent readiness, monthly spending and caps, active projects, and queue
 counts. Run lists default to 20 sessions and allow at most 100. Usage periods are `today`, `7d`, and `30d`.
+`activity` shows how the agents spent their time (the same as the `activity` tool below), for `today`, `7d`, `30d`
+or `90d`, optionally for one `project` (its id) or one `agent`. Its slowest steps give only their kind and length,
+never their text.
 
 ## 2. How the app works
 
@@ -148,6 +152,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
 | `status` | Task levels, agent readiness and models, monthly spending and caps, and who is working | none |
+| `activity` | How the agents spent their time, day by day for up to 90 days: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. Only reads | [`period` (`today`/`7d`/`30d`/`90d`, default `7d`), `project`, `agent`] |
 | `list_projects` | Project IDs, names, agents, OpenRouter models, queues, schedules and last sessions | none |
 | `get_project` | Agent, folder, limits, plan steps, queue and recent conversations for one project | `project` |
 | `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
@@ -180,7 +185,7 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 
 | `status` | Meaning | What to do |
 |---|---|---|
-| `done` | The agent replied. `reply` holds its final message: what it said after its last step (a progress note after it does not count). When it said more while it worked, `earlier_messages` counts those messages and `get_conversation` shows them. `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`. | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
+| `done` | The agent replied. `reply` holds its final message: what it said after its last step (a progress note after it does not count). When it said more while it worked, `earlier_messages` counts those messages and `get_conversation` shows them. `session` holds the outcome: `files_changed`, `steps`, `cost_usd` (Claude), `error`, `end_reason` (why it ended, such as `success`, `step_limit`, `time_limit`, `stuck` or `usage_limit`) and `timing` (seconds spent on setup, tools, thinking, the model, tests, and waiting in the queue). | Read it. If `session.status` is `still running`, the agent is finishing something (a progress note, or the next queued message); nothing to do. |
 | `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
 | `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
 | `held` | The queued message was held after a stop or a failure. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
@@ -298,6 +303,7 @@ for (;;) {
 ### Checking the work
 - **Files:** `files` with `list`, then `read` the files that matter.
 - **Details:** `get_conversation` with `last_sessions: 1` to `3`: everything the agent said, also while it worked.
+  Each message has `at`, the time it was said.
 - **The agent's own notes:** `memory` read of `/memories/progress.md` and `/memories/plan.md`.
 - **Let the agents make changes.** On the same computer you could edit the project folder yourself, but that can clash
   with a working agent and costs your own tokens.
@@ -354,6 +360,7 @@ for (;;) {
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | Check the ticket, or call `wait_for_reply` with the `project`. |
 | A call that waited ends with an error such as "terminated" | The connection was cut, not the agent's work: `wait_for_reply` with the same ticket. Never send the message again. |
+| Sessions seem slow, or agents sit idle | Call `activity`: `slowest_steps` and `tests` show what takes the time, `end_reasons` why sessions stop, and `idle_between_sessions` how long projects wait for their next job. A session's own `timing` splits its time the same way. |
 | "The agent of … is already working" (from `run_now`) | `wait_for_reply` with the `project`, or `stop` it first, if the user agrees. |
 
 ## 8. Example session

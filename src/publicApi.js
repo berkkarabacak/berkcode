@@ -12,6 +12,8 @@ import { recentConversations } from './conversations.js';
 import { repeatLimit } from './stuck.js';
 import { SERVER_MODE } from './serverMode.js';
 import { getTaskLevels, paidAgentStatus, taskLevelFacts } from './taskLevels.js';
+// feat/activity-log: the activity report.
+import { activityReport, activityQuery } from './dailyStats.js';
 
 export const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
 export const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
@@ -209,4 +211,7 @@ export function mountPublicApi(app, helpers) {
     if (!Object.hasOwn(USAGE_PERIODS, period)) throw httpError(400, 'The period must be today, 7d or 30d.');
     return { ...usageReport(USAGE_PERIODS[period]), period };
   }));
+  // feat/activity-log: how the agents spent their time. Steps are only their kind and duration here: their labels are
+  // conversation text, which this API leaves out (the owner's /api/activity has them).
+  app.get('/api/v1/activity', wrap((req) => activityReport({ ...activityQuery(req.query), labels: 'none' })));
 }

@@ -1,0 +1,753 @@
+// feat/activity-log: the daily history (daily_stats), kept forever, and the activity report built on it.
+//
+// Each day has three kinds of rows:
+// - detail rows (project, agent, account): sessions, outcomes, time and what the sessions used;
+// - project rows (project, '', ''): the project's busy time and its idle time (the app was up, its agent was not
+//   working), for every project that worked that day or in the 7 days before it;
+// - the app row (0, '', ''): the app's up and down time, the time no agent worked, and the sums of every detail row.
+// snapshotDay() rewrites a day's rows from runs, run_steps, the queue deliveries and app_events. Rows of deleted
+// projects stay (their runs are gone), and the app row keeps counting them. Days use the app's local time zone.
+import { db, now, transaction } from './db.js';
+import { redact } from './redact.js';
+import { usageRange } from './usage.js';
+
+const DAY_MS = 86_400_000;
+const ELIGIBLE_DAYS = 7;
+const CATCH_UP_DAYS = 35;
+// The agents a report can be filtered by (src/projects.js AGENTS; not imported, because projects.js imports this).
+const AGENT_IDS = ['codex', 'kimi', 'antigravity', 'claude', 'openrouter'];
+
+const iso = (ms) => new Date(ms).toISOString();
+const ms = (text) => {
+  const value = Date.parse(text ?? '');
+  return Number.isFinite(value) ? value : null;
+};
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+// ---------- Days ----------
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/** The local day (YYYY-MM-DD, in the app's time zone) of a time. Never toISOString(), which gives the UTC date. */
+export function dayKey(at = Date.now()) {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** A local day's start and end (ms): from its midnight to the next one, so a day can be 23 or 25 hours long. */
+export function dayBounds(day) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day));
+  if (!match) throw new Error(`Not a day: ${day}`);
+  const [y, m, d] = match.slice(1).map(Number);
+  const start = new Date(y, m - 1, d);
+  const end = new Date(y, m - 1, d);
+  end.setDate(end.getDate() + 1);
+  return { start: start.getTime(), end: end.getTime() };
+}
+
+const previousDay = (day) => dayKey(dayBounds(day).start - 1);
+const nextDay = (day) => dayKey(dayBounds(day).end);
+
+/** The days from the day of `fromMs` to the day of `toMs`, oldest first. */
+function daysBetween(fromMs, toMs) {
+  const out = [];
+  const last = dayKey(toMs);
+  for (let day = dayKey(fromMs); out.length < 400; day = nextDay(day)) {
+    out.push(day);
+    if (day >= last) break;
+  }
+  return out;
+}
+
+// ---------- Intervals ----------
+
+/** Sorted, merged [start, end] intervals with end > start. */
+function merge(intervals) {
+  const parts = intervals.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a).map(([a, b]) => [a, b]).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const [a, b] of parts) {
+    const last = out.at(-1);
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+const total = (list) => list.reduce((sum, [a, b]) => sum + (b - a), 0);
+const clip = (list, from, to) => merge(list.map(([a, b]) => [Math.max(a, from), Math.min(b, to)]));
+/** `list` without the parts covered by `cut` (both merged). */
+function subtract(list, cut) {
+  const out = [];
+  for (const [a, b] of list) {
+    let start = a;
+    for (const [c, d] of cut) {
+      if (d <= start || c >= b) continue;
+      if (c > start) out.push([start, c]);
+      start = Math.max(start, d);
+      if (start >= b) break;
+    }
+    if (start < b) out.push([start, b]);
+  }
+  return out;
+}
+
+// ---------- App up and down ----------
+
+const firstStart = db.prepare("SELECT at FROM app_events WHERE kind = 'app_start' ORDER BY at, id LIMIT 1");
+const eventsBetween = db.prepare('SELECT at, kind, detail FROM app_events WHERE at >= ? AND at < ? ORDER BY at, id');
+const stateBefore = db.prepare("SELECT at, kind FROM app_events WHERE at < ? AND kind IN ('app_stop', 'app_start') ORDER BY at DESC, id DESC LIMIT 1");
+const eventsAfter = db.prepare("SELECT at, kind, detail FROM app_events WHERE at >= ? AND kind IN ('app_start', 'app_gap') ORDER BY at, id LIMIT 3");
+
+/** Since when the app records when it is up and down (its first app_start), or null. */
+function knownSince() {
+  return ms(firstStart.get()?.at);
+}
+
+/**
+ * When the app was not running between `from` and `to`: from each app_stop to the next app_start, and each app_gap
+ * (from its last heartbeat to when it noticed). Overlaps count once.
+ */
+export function downIntervals(from, to, nowMs = Date.now()) {
+  const before = stateBefore.get(iso(from));
+  const events = [...(before?.kind === 'app_stop' ? [before] : []), ...eventsBetween.all(iso(from), iso(to)), ...eventsAfter.all(iso(to))];
+  const down = [];
+  let stoppedAt = null;
+  for (const event of events) {
+    const at = ms(event.at);
+    if (at == null) continue;
+    if (event.kind === 'app_stop') {
+      stoppedAt ??= at;
+    } else if (event.kind === 'app_start') {
+      if (stoppedAt != null) down.push([stoppedAt, at]);
+      stoppedAt = null;
+    } else if (event.kind === 'app_gap') {
+      let gapFrom = null;
+      try {
+        gapFrom = ms(JSON.parse(event.detail ?? 'null')?.from);
+      } catch {
+        /* no detail */
+      }
+      if (gapFrom != null) down.push([gapFrom, at]);
+    }
+  }
+  if (stoppedAt != null) down.push([stoppedAt, nowMs]);
+  return clip(down, from, to);
+}
+
+/**
+ * Up and down time in [from, to), and what of it was idle (up, and not covered by `busy`). null fields: not known
+ * (before the app first recorded an app_start).
+ */
+function upDown(from, to, busy, nowMs, since = knownSince()) {
+  const start = since == null ? to : Math.max(from, since);
+  if (start >= to) return { up: null, down: null, idle: null };
+  const down = downIntervals(start, to, nowMs);
+  const up = subtract([[start, to]], down);
+  return { up: Math.round(total(up)), down: Math.round(total(down)), idle: Math.round(total(subtract(up, merge(busy)))) };
+}
+
+// ---------- Why a run ended ----------
+
+const AUTH_PROBLEM = /^No (?:Claude API key is set|OpenRouter key is saved|.+ account is signed in)\b/;
+
+/** A run's end_reason, worked out from its status and error for runs from before the activity log. null: running. */
+export function endReasonOf(run) {
+  if (run.end_reason) return run.end_reason;
+  const error = String(run.error ?? '');
+  switch (run.status) {
+    case 'success':
+    case 'stopped':
+    case 'interrupted':
+    case 'skipped':
+      return run.status;
+    case 'limit_reached':
+      if (/^Step limit|own step limit/.test(error)) return 'step_limit';
+      if (/^Time limit/.test(error)) return 'time_limit';
+      if (/stuck in a loop/.test(error)) return 'loop';
+      if (/seemed stuck/.test(error)) return 'stuck';
+      if (/usage limit/i.test(error)) return 'usage_limit';
+      if (/budget|cap\b/i.test(error)) return 'budget';
+      if (/stopping when the app restarted/.test(error)) return 'interrupted';
+      return 'error';
+    case 'failed':
+      return AUTH_PROBLEM.test(error) ? 'auth' : 'error';
+    default:
+      return null;
+  }
+}
+
+// ---------- One day ----------
+
+// Every run that started on the day or in the 7 days before it: the day's sessions, the runs still busy at its start,
+// and which projects count as active (eligible for idle time). Indexed by runs_started_at.
+const runsAround = db.prepare(`
+  SELECT r.id, r.project_id, p.name AS project_name, p.created_at AS project_created_at,
+         COALESCE(r.agent, p.agent) AS agent, COALESCE(r.account_label, '') AS account_label,
+         r.status, r.started_at, r.ended_at, r.duration_ms, r.agent_started_at, r.agent_ended_at, r.end_reason, r.error,
+         r.setup_ms, r.tool_ms, r.test_ms, r.thinking_ms, r.model_ms, r.turns, r.tool_errors,
+         r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cost_usd, r.changed_files,
+         EXISTS (SELECT 1 FROM runs c WHERE c.restart_from = r.id) AS restarted
+  FROM runs r JOIN projects p ON p.id = r.project_id
+  WHERE r.started_at >= ? AND r.started_at < ? AND r.status != 'skipped' AND COALESCE(r.agent, p.agent) != 'gemini'
+  ORDER BY r.started_at, r.id
+`);
+const lastLog = db.prepare('SELECT ts FROM run_logs WHERE run_id = ? ORDER BY seq DESC LIMIT 1');
+const testSteps = db.prepare("SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND is_test = 1 AND COALESCE(status, '') != 'interrupted'");
+const deliveries = db.prepare('SELECT queued_at, delivered_at, held_ms FROM chat_queue_deliveries WHERE run_id = ?');
+const keptRows = db.prepare(`SELECT * FROM daily_stats WHERE day = ? AND project_id != 0 AND agent != ''
+  AND project_id NOT IN (SELECT id FROM projects)`);
+
+/**
+ * When a run was busy: from its start for its duration. A running run counts up to now. An interrupted run without
+ * a duration ends at its last sign of life (its agent's end, else its last log entry), never at the restart time.
+ */
+export function runSpan(run, nowMs = Date.now()) {
+  const start = ms(run.started_at);
+  if (start == null) return null;
+  let end;
+  if (run.status === 'running') end = nowMs;
+  else if (run.duration_ms != null) end = start + Number(run.duration_ms);
+  else if (run.status === 'interrupted' || run.end_reason === 'interrupted') {
+    end = ms(run.agent_ended_at) ?? ms(lastLog.get(run.id)?.ts) ?? start;
+    const ended = ms(run.ended_at);
+    if (ended != null) end = Math.min(end, ended);
+  } else end = ms(run.ended_at) ?? start;
+  return [start, Math.max(start, Math.min(end, nowMs))];
+}
+
+function filesCount(json) {
+  try {
+    const changed = JSON.parse(json ?? 'null');
+    if (!changed || typeof changed !== 'object') return null;
+    return ['added', 'changed', 'removed'].reduce((n, k) => n + (Array.isArray(changed[k]) ? changed[k].length : 0), 0);
+  } catch {
+    return null;
+  }
+}
+
+const COUNTS = ['sessions', 'success', 'failed', 'limit_reached', 'stopped', 'interrupted'];
+// Sums that stay NULL when nothing on that day had them (older runs have no step fields).
+const SUMS = ['setup_ms', 'tool_ms', 'model_ms', 'thinking_ms', 'test_ms', 'test_runs', 'queue_wait_ms', 'queue_waits', 'steps', 'tool_errors',
+  'input_tokens', 'output_tokens', 'reasoning_tokens', 'cost_usd', 'files_changed', 'timed_sessions'];
+const COLUMNS = ['day', 'project_id', 'project_name', 'agent', 'account_label', ...COUNTS, 'busy_ms', 'setup_ms', 'tool_ms', 'model_ms',
+  'thinking_ms', 'test_ms', 'test_runs', 'queue_wait_ms', 'queue_waits', 'queue_wait_max_ms', 'idle_ms', 'app_up_ms', 'app_down_ms',
+  'steps', 'tool_errors', 'input_tokens', 'output_tokens', 'reasoning_tokens', 'cost_usd', 'files_changed', 'timed_sessions',
+  'end_reasons', 'computed_at'];
+
+const addTo = (row, field, value) => {
+  if (value == null || value === '') return;
+  const n = Number(value);
+  if (Number.isFinite(n)) row[field] = (row[field] ?? 0) + n;
+};
+const maxInto = (row, field, value) => {
+  if (value == null) return;
+  row[field] = row[field] == null ? value : Math.max(row[field], value);
+};
+const reasonsOf = (row) => {
+  try {
+    const parsed = typeof row.end_reasons === 'string' ? JSON.parse(row.end_reasons) : row.end_reasons;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+const emptyRow = (day, projectId, projectName, agent, account) => ({
+  day, project_id: projectId, project_name: projectName, agent, account_label: account,
+  ...Object.fromEntries(COUNTS.map((c) => [c, 0])), busy_ms: 0, end_reasons: {},
+});
+
+/** Adds the sums of detail rows (fresh or kept) into `into` (the app row). */
+function sumInto(into, rows) {
+  for (const row of rows) {
+    for (const c of COUNTS) into[c] += Number(row[c]) || 0;
+    for (const s of SUMS) addTo(into, s, row[s]);
+    maxInto(into, 'queue_wait_max_ms', row.queue_wait_max_ms);
+    for (const [reason, n] of Object.entries(reasonsOf(row))) into.end_reasons[reason] = (into.end_reasons[reason] ?? 0) + (Number(n) || 0);
+  }
+}
+
+const isDetail = (row) => Number(row.project_id) !== 0 && row.agent !== '';
+const isProjectRow = (row) => Number(row.project_id) !== 0 && row.agent === '' && row.account_label === '';
+const isAppRow = (row) => Number(row.project_id) === 0 && row.agent === '' && row.account_label === '';
+
+/**
+ * A day's rows, worked out from what the database holds now: `rows` (detail, project and app rows; the app row also
+ * sums `kept`) and `kept` (the stored detail rows of projects deleted since). Nothing is written.
+ */
+export function computeDay(day, nowMs = Date.now()) {
+  const { start, end } = dayBounds(day);
+  const until = Math.min(end, nowMs);
+  if (until <= start) return { rows: [], kept: [] };
+  const computedAt = iso(nowMs);
+  const details = new Map();
+  const projects = new Map();
+  const allBusy = [];
+  for (const run of runsAround.all(iso(start - ELIGIBLE_DAYS * DAY_MS), iso(end))) {
+    const span = runSpan(run, nowMs);
+    const project = projects.get(run.project_id) ?? { name: run.project_name, created: ms(run.project_created_at), busy: [] };
+    projects.set(run.project_id, project);
+    const startedToday = ms(run.started_at) >= start;
+    const busy = span ? Math.max(0, Math.min(span[1], until) - Math.max(span[0], start)) : 0;
+    if (!startedToday && busy <= 0) continue;
+    if (busy > 0) {
+      project.busy.push(span);
+      allBusy.push(span);
+    }
+    const key = `${run.project_id}\u0000${run.agent}\u0000${run.account_label}`;
+    const row = details.get(key) ?? emptyRow(day, run.project_id, run.project_name, run.agent || 'unknown', run.account_label);
+    details.set(key, row);
+    row.busy_ms += busy;
+    if (!startedToday) continue;
+    // An interrupted run that the app resumed after a restart is one session with its restart: the restart counts.
+    if (!(run.status === 'interrupted' && run.restarted)) {
+      row.sessions++;
+      if (COUNTS.includes(run.status)) row[run.status]++;
+      const reason = endReasonOf(run);
+      if (reason && run.status !== 'running') row.end_reasons[reason] = (row.end_reasons[reason] ?? 0) + 1;
+      if (run.agent_started_at) addTo(row, 'timed_sessions', 1);
+    }
+    for (const field of ['setup_ms', 'tool_ms', 'model_ms', 'thinking_ms', 'test_ms', 'tool_errors', 'input_tokens', 'output_tokens', 'reasoning_tokens', 'cost_usd']) {
+      addTo(row, field, run[field]);
+    }
+    addTo(row, 'steps', run.turns); // the steps a session shows (runs.turns), known for older days too
+    addTo(row, 'files_changed', filesCount(run.changed_files));
+    if (run.agent_started_at) addTo(row, 'test_runs', testSteps.get(run.id).n);
+    for (const d of deliveries.all(run.id)) {
+      const queued = ms(d.queued_at);
+      const delivered = ms(d.delivered_at);
+      if (queued == null || delivered == null) continue;
+      const wait = Math.max(0, Math.round(delivered - queued - (Number(d.held_ms) || 0)));
+      addTo(row, 'queue_wait_ms', wait);
+      addTo(row, 'queue_waits', 1);
+      maxInto(row, 'queue_wait_max_ms', wait);
+    }
+  }
+
+  const since = knownSince();
+  const rows = [];
+  for (const row of details.values()) {
+    row.busy_ms = Math.round(row.busy_ms);
+    rows.push(row);
+  }
+  for (const [projectId, project] of projects) {
+    const busy = clip(project.busy, start, until);
+    const from = Math.max(start, project.created ?? start);
+    const time = upDown(from, until, busy, nowMs, since);
+    rows.push({
+      ...emptyRow(day, projectId, project.name, '', ''),
+      busy_ms: Math.round(total(busy)), idle_ms: time.idle, app_up_ms: time.up, app_down_ms: time.down,
+    });
+  }
+  const kept = keptRows.all(day);
+  const busy = clip(allBusy, start, until);
+  const time = upDown(start, until, busy, nowMs, since);
+  const app = { ...emptyRow(day, 0, null, '', ''), busy_ms: Math.round(total(busy)), idle_ms: time.idle, app_up_ms: time.up, app_down_ms: time.down };
+  sumInto(app, [...details.values(), ...kept]);
+  rows.push(app);
+  for (const row of rows) {
+    for (const field of ['setup_ms', 'tool_ms', 'model_ms', 'thinking_ms', 'test_ms', 'queue_wait_ms']) if (row[field] != null) row[field] = Math.round(row[field]);
+    if (row.cost_usd != null) row.cost_usd = Math.round(row.cost_usd * 1e6) / 1e6;
+    row.end_reasons = Object.keys(row.end_reasons).length ? JSON.stringify(row.end_reasons) : null;
+    row.computed_at = computedAt;
+  }
+  return { rows, kept };
+}
+
+const deleteDay = db.prepare('DELETE FROM daily_stats WHERE day = ? AND (project_id = 0 OR project_id IN (SELECT id FROM projects))');
+const insertRow = db.prepare(`INSERT OR REPLACE INTO daily_stats (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`);
+
+/**
+ * Rewrites a day's rows in one transaction: the rows of projects that still exist and the app row go, fresh ones
+ * come in. Rows of deleted projects stay, and the new app row still counts them. Returns the number of rows written.
+ */
+export function snapshotDay(day, nowMs = Date.now()) {
+  return transaction(() => {
+    const { rows } = computeDay(day, nowMs);
+    if (!rows.length) return 0;
+    deleteDay.run(day);
+    for (const row of rows) insertRow.run(...COLUMNS.map((c) => row[c] ?? null));
+    return rows.length;
+  }, 'IMMEDIATE');
+}
+
+let reported = false;
+function report(err) {
+  if (!reported) console.error('The daily history could not be updated:', redact(err.message));
+  reported = true;
+}
+
+/** The hourly update: yesterday (so it is complete after midnight) and today. Never throws. */
+export function snapshotRecentDays(nowMs = Date.now()) {
+  try {
+    const today = dayKey(nowMs);
+    snapshotDay(previousDay(today), nowMs);
+    snapshotDay(today, nowMs);
+  } catch (err) {
+    report(err);
+  }
+}
+
+const appRowsSince = db.prepare("SELECT day, computed_at FROM daily_stats WHERE project_id = 0 AND agent = '' AND account_label = '' AND day >= ?");
+
+const firstRunAt = db.prepare('SELECT MIN(started_at) AS at FROM runs');
+const firstEventAt = db.prepare('SELECT at FROM app_events ORDER BY id LIMIT 1');
+const firstStoredDay = db.prepare('SELECT MIN(day) AS day FROM daily_stats');
+
+/** The first day the app knows anything about (its first session, app event or stored day), or null. */
+function firstKnownDay() {
+  const days = [firstRunAt.get()?.at, firstEventAt.get()?.at].map(ms).filter((at) => at != null).map((at) => dayKey(at));
+  const stored = firstStoredDay.get()?.day;
+  if (stored) days.push(stored);
+  return days.sort()[0] ?? null;
+}
+
+/**
+ * The days of the last `days` (today included) whose app row is missing or was computed before the day ended. Days
+ * before the app's first known day have nothing to compute: the report works them out as empty.
+ */
+export function daysDue(nowMs = Date.now(), days = CATCH_UP_DAYS) {
+  const first = firstKnownDay();
+  if (!first) return [];
+  const keys = [];
+  for (let day = dayKey(nowMs); keys.length < days && day >= first; day = previousDay(day)) keys.push(day);
+  if (!keys.length) return [];
+  const computed = new Map(appRowsSince.all(keys.at(-1)).map((row) => [row.day, ms(row.computed_at)]));
+  return keys.reverse().filter((day) => {
+    const at = computed.get(day);
+    return at == null || at < dayBounds(day).end;
+  });
+}
+
+/**
+ * At start-up: brings the last 35 days up to date, one day per setImmediate so the app stays responsive. Resolves
+ * with the number of days computed.
+ */
+export function catchUpDays({ nowMs, days = CATCH_UP_DAYS } = {}) {
+  let due;
+  try {
+    due = daysDue(nowMs ?? Date.now(), days);
+  } catch (err) {
+    report(err);
+    return Promise.resolve(0);
+  }
+  let done = 0;
+  return new Promise((resolve) => {
+    const next = () => {
+      const day = due.shift();
+      if (!day) return resolve(done);
+      try {
+        snapshotDay(day, nowMs ?? Date.now());
+        done++;
+      } catch (err) {
+        report(err);
+        return resolve(done);
+      }
+      setImmediate(next);
+    };
+    setImmediate(next);
+  });
+}
+
+const projectRuns = db.prepare('SELECT id, status, started_at, ended_at, duration_ms, agent_ended_at, end_reason FROM runs WHERE project_id = ?');
+
+/** Before a project is deleted (its runs go with it): every day it worked is written into the history. Never throws. */
+export function snapshotProjectDays(projectId, nowMs = Date.now()) {
+  try {
+    const days = new Set();
+    for (const run of projectRuns.all(Number(projectId))) {
+      const span = runSpan(run, nowMs);
+      if (!span) continue;
+      for (const day of daysBetween(span[0], span[1])) days.add(day);
+    }
+    for (const day of [...days].sort()) snapshotDay(day, nowMs);
+    return days.size;
+  } catch (err) {
+    report(err);
+    return 0;
+  }
+}
+
+// ---------- The activity report ----------
+
+/** The report's periods (v1 and MCP names) and the usage.js names they stand for. */
+export const ACTIVITY_PERIODS = { today: 'today', '7d': '7days', '30d': '30days', '90d': '90days' };
+const PERIOD_NAMES = { '7days': '7d', '30days': '30d', '90days': '90d' };
+
+/** The period, project id and agent of a REST query (?period=7d&project=3&agent=kimi). Bad values: a 400 error. */
+export function activityQuery(query = {}) {
+  const raw = String(query.period ?? '7d');
+  const period = PERIOD_NAMES[raw] ?? raw;
+  if (!Object.hasOwn(ACTIVITY_PERIODS, period)) throw httpError(400, 'The period must be today, 7d, 30d or 90d.');
+  let projectId = null;
+  if (query.project != null && query.project !== '') {
+    if (!/^\d+$/.test(String(query.project))) throw httpError(400, 'The project must be a project id (a whole number).');
+    projectId = Number(query.project);
+  }
+  let agent = null;
+  if (query.agent != null && query.agent !== '') {
+    agent = String(query.agent);
+    if (!AGENT_IDS.includes(agent)) throw httpError(400, `The agent must be one of ${AGENT_IDS.join(', ')}.`);
+  }
+  return { period, projectId, agent };
+}
+
+const LABEL_MAX = 120;
+/**
+ * A step label that leaves the app (MCP): on top of redact(), web addresses keep only their host, and Bearer or
+ * Basic credentials, key=value secrets and long opaque strings are removed. At most 120 characters.
+ */
+export function scrubLabel(text) {
+  if (text == null) return null;
+  const out = redact(String(text))
+    .replace(/\b(?:https?|wss?|ftp):\/\/[^\s<>"'`]+/gi, (url) => {
+      try {
+        const u = new URL(url);
+        return `${u.protocol}//${u.host}${u.pathname.length > 1 || u.search ? '/…' : ''}`;
+      } catch {
+        return '[URL removed]';
+      }
+    })
+    .replace(/\b(bearer|basic|token)\s+[^\s"',;]+/gi, '$1 [redacted]')
+    .replace(/\b((?:[\w-]*(?:token|secret|passw(?:or)?d|pwd|credential|api[_-]?key|authorization|cookie|private[_-]?key)[\w-]*)["']?[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi, '$1[redacted]')
+    .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAIza[\w-]{20,}|\bxox[abprs]-[\w-]+|\bya29\.[\w.-]+/g, '[redacted]')
+    .replace(/[A-Za-z0-9_+/=-]{32,}/g, (word) => {
+      const mixed = /\d/.test(word) && /[A-Za-z]/.test(word);
+      const opaque = word.includes('/') ? word.length >= 40 && /[A-Z]/.test(word) && /[a-z]/.test(word) && /\d/.test(word) : mixed;
+      return opaque ? '[redacted]' : word;
+    });
+  return out.length > LABEL_MAX ? `${out.slice(0, LABEL_MAX - 1)}…` : out;
+}
+
+const storedRows = db.prepare('SELECT * FROM daily_stats WHERE day >= ? AND day <= ? ORDER BY day');
+const projectNames = db.prepare('SELECT id, name FROM projects');
+const stepFilters = `
+  FROM run_steps s JOIN runs r ON r.id = s.run_id JOIN projects p ON p.id = r.project_id
+  WHERE s.started_at >= ? AND s.started_at <= ? AND s.duration_ms IS NOT NULL AND COALESCE(s.status, '') != 'interrupted'
+    AND (? IS NULL OR r.project_id = ?) AND (? IS NULL OR COALESCE(r.agent, p.agent) = ?)`;
+const slowestSteps = db.prepare(`SELECT s.kind, s.label, s.duration_ms, s.is_test, s.status, p.name AS project ${stepFilters}
+  ORDER BY s.duration_ms DESC, s.id LIMIT 10`);
+const slowestTest = db.prepare(`SELECT s.kind, s.label, s.duration_ms, s.is_test, s.status, p.name AS project ${stepFilters}
+  AND s.is_test = 1 ORDER BY s.duration_ms DESC, s.id LIMIT 1`);
+const periodRuns = db.prepare(`
+  SELECT r.id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent, r.status, r.started_at, r.ended_at,
+         r.duration_ms, r.agent_ended_at, r.end_reason
+  FROM runs r JOIN projects p ON p.id = r.project_id
+  WHERE r.started_at >= ? AND r.started_at <= ? AND r.status != 'skipped' AND COALESCE(r.agent, p.agent) != 'gemini'
+    AND (? IS NULL OR r.project_id = ?) AND (? IS NULL OR COALESCE(r.agent, p.agent) = ?)
+  ORDER BY r.project_id, r.started_at, r.id
+`);
+
+const round = (n, places) => (n == null || !Number.isFinite(Number(n)) ? null : Math.round(Number(n) * 10 ** places) / 10 ** places);
+const minutes = (msValue) => round(msValue == null ? null : msValue / 60_000, 1);
+const hours = (msValue) => round(msValue == null ? null : msValue / 3_600_000, 2);
+const share = (part, whole) => (part == null || !whole ? null : round(part / whole, 3));
+/** Leaves out null and undefined fields. */
+const compact = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null));
+const median = (values) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
+/** Sums of detail rows: counts, busy time, timing parts, tokens, cost, queue waits and end reasons. */
+function sumRows(rows) {
+  const sum = { ...emptyRow(null, null, null, null, null) };
+  for (const row of rows) sum.busy_ms += Number(row.busy_ms) || 0;
+  sumInto(sum, rows);
+  return sum;
+}
+
+/** The shared fields of totals, by_agent and by_project. */
+function workFacts(sum) {
+  const timed = (sum.tool_ms ?? 0) + (sum.model_ms ?? 0);
+  return {
+    sessions: sum.sessions,
+    timed_sessions: sum.timed_sessions ?? 0,
+    agent_hours: hours(sum.busy_ms) ?? 0,
+    average_session_min: sum.sessions ? minutes(sum.busy_ms / sum.sessions) : null,
+    success: sum.success,
+    failed: sum.failed,
+    limit_reached: sum.limit_reached,
+    stopped: sum.stopped,
+    interrupted: sum.interrupted,
+    setup_min: minutes(sum.setup_ms),
+    tool_min: minutes(sum.tool_ms),
+    test_min: minutes(sum.test_ms),
+    thinking_min: minutes(sum.thinking_ms),
+    model_min: minutes(sum.model_ms),
+    tool_share: share(sum.tool_ms, timed),
+    test_share: share(sum.test_ms, timed),
+    thinking_share: share(sum.thinking_ms, timed),
+    model_share: share(sum.model_ms, timed),
+    steps: sum.steps,
+    tool_errors: sum.tool_errors,
+    input_tok: sum.input_tokens,
+    output_tok: sum.output_tokens,
+    reasoning_tok: sum.reasoning_tokens,
+    cost_usd: round(sum.cost_usd, 4),
+  };
+}
+
+/** Up, down and idle time of a set of app or project rows, and the busy share of the up time (days known only). */
+function timeFacts(rows) {
+  const known = rows.filter((row) => row.app_up_ms != null && row.idle_ms != null);
+  if (!known.length) return {};
+  const up = known.reduce((n, row) => n + Number(row.app_up_ms), 0);
+  const idle = known.reduce((n, row) => n + Number(row.idle_ms), 0);
+  const down = known.reduce((n, row) => n + (Number(row.app_down_ms) || 0), 0);
+  return { busy_share: up ? round(Math.max(0, up - idle) / up, 3) : null, idle_hours: hours(idle), app_up_hours: hours(up), app_down_hours: hours(down) };
+}
+
+const stepFact = (step, labels) => {
+  if (labels === 'none') return { kind: step.kind, duration_ms: step.duration_ms };
+  return compact({
+    project: step.project,
+    kind: step.kind,
+    label: labels === 'owner' ? redact(step.label) : scrubLabel(step.label),
+    duration_ms: step.duration_ms,
+    is_test: Boolean(step.is_test),
+    status: step.status,
+  });
+};
+
+/** When the app's up and down times are known only from a day inside the period: since when (else nothing). */
+function uptimeNote(fromMs) {
+  const since = knownSince();
+  if (since == null) return 'not recorded yet';
+  return since > fromMs ? iso(since) : undefined;
+}
+
+/**
+ * Per project, the idle gaps between one session's end and the next one's start in the period, without the time the
+ * app was down. Only gaps after the app began recording its up and down times count.
+ */
+function idleBetweenSessions(range, projectId, agent, nowMs) {
+  const since = knownSince();
+  if (since == null) return [];
+  const fromMs = Math.max(Date.parse(range.start), since);
+  const down = downIntervals(fromMs, nowMs, nowMs);
+  const gaps = new Map();
+  let previous = null;
+  for (const run of periodRuns.all(range.start, range.end, projectId, projectId, agent, agent)) {
+    const span = runSpan(run, nowMs);
+    if (!span) continue;
+    if (previous && previous.project_id === run.project_id && previous.end >= fromMs && span[0] > previous.end) {
+      const gap = [[previous.end, span[0]]];
+      const idle = total(subtract(gap, down));
+      if (!gaps.has(run.project_id)) gaps.set(run.project_id, { project: run.project, values: [] });
+      gaps.get(run.project_id).values.push(idle);
+    }
+    if (!previous || previous.project_id !== run.project_id || span[1] > previous.end) previous = { project_id: run.project_id, end: span[1] };
+  }
+  return [...gaps].map(([id, { project, values }]) => ({
+    project_id: id,
+    project,
+    gaps: values.length,
+    median_min: minutes(median(values)),
+    max_min: minutes(Math.max(...values)),
+  })).sort((a, b) => b.median_min - a.median_min || a.project.localeCompare(b.project));
+}
+
+/**
+ * How the agents spent their time in a period: totals, by agent, by project, why sessions ended, day by day (the
+ * stored history plus today, worked out live), the slowest steps, tests, queue waits and the idle time between
+ * sessions. labels: 'owner' (the web app: step labels), 'mcp' (labels scrubbed and clipped) or 'none' (v1: steps
+ * are only kind and duration). Filters: projectId, agent.
+ */
+export function activityReport({ period = '7d', projectId = null, agent = null, labels = 'none', nowMs = Date.now() } = {}) {
+  if (!Object.hasOwn(ACTIVITY_PERIODS, period)) throw httpError(400, 'The period must be today, 7d, 30d or 90d.');
+  const range = usageRange(ACTIVITY_PERIODS[period], new Date(nowMs));
+  const fromMs = Date.parse(range.start);
+  const today = dayKey(nowMs);
+  const days = daysBetween(fromMs, nowMs);
+  const stored = new Map();
+  for (const row of storedRows.all(days[0], days.at(-1))) {
+    if (!stored.has(row.day)) stored.set(row.day, []);
+    stored.get(row.day).push(row);
+  }
+  // Today, and any day not in the history yet, is worked out live (nothing is written).
+  const perDay = days.map((day) => {
+    let rows = stored.get(day);
+    if (day === today || !rows?.some(isAppRow)) {
+      const live = computeDay(day, nowMs);
+      rows = [...live.rows, ...live.kept];
+    }
+    return { day, rows };
+  });
+
+  const wanted = (row) => isDetail(row) && (projectId == null || Number(row.project_id) === projectId) && (agent == null || row.agent === agent);
+  const projectRow = (rows, id) => rows.find((row) => isProjectRow(row) && Number(row.project_id) === id) ?? null;
+  // Up, down and idle time: the app's, or the project's when one is asked for; none for one agent.
+  const timeRowOf = (rows) => (agent != null ? null : projectId == null ? rows.find(isAppRow) ?? null : projectRow(rows, projectId));
+  const allDetails = perDay.flatMap(({ rows }) => rows.filter(wanted));
+  const sum = sumRows(allDetails);
+  const names = new Map(projectNames.all().map((p) => [p.id, p.name]));
+
+  const groups = (keyOf) => {
+    const out = new Map();
+    for (const row of allDetails) {
+      const key = keyOf(row);
+      if (!out.has(key)) out.set(key, []);
+      out.get(key).push(row);
+    }
+    return [...out];
+  };
+  const byAgent = groups((row) => row.agent).map(([name, rows]) => compact({
+    agent: name,
+    accounts: [...new Set(rows.map((row) => row.account_label).filter(Boolean))].sort(),
+    ...workFacts(sumRows(rows)),
+  })).sort((a, b) => b.agent_hours - a.agent_hours || a.agent.localeCompare(b.agent));
+  const byProject = groups((row) => Number(row.project_id)).map(([id, rows]) => compact({
+    project_id: id,
+    project: names.get(id) ?? rows.at(-1).project_name,
+    deleted: names.has(id) ? undefined : true,
+    ...workFacts(sumRows(rows)),
+    ...(agent == null ? timeFacts(perDay.map((d) => projectRow(d.rows, id)).filter(Boolean)) : {}),
+  })).sort((a, b) => b.agent_hours - a.agent_hours || String(a.project).localeCompare(String(b.project)));
+
+  const stepArgs = [range.start, range.end, projectId, projectId, agent, agent];
+  const slowTest = slowestTest.get(...stepArgs);
+  const testCount = sum.test_runs ?? 0;
+
+  return compact({
+    period,
+    period_start: range.start,
+    project_id: projectId ?? undefined,
+    agent: agent ?? undefined,
+    uptime_known_since: uptimeNote(fromMs),
+    totals: compact({ ...workFacts(sum), ...timeFacts(perDay.map((d) => timeRowOf(d.rows)).filter(Boolean)) }),
+    by_agent: byAgent,
+    by_project: byProject,
+    end_reasons: sum.end_reasons,
+    days: perDay.map(({ day, rows }) => {
+      const s = sumRows(rows.filter(wanted));
+      const timeRow = timeRowOf(rows);
+      return compact({
+        day,
+        sessions: s.sessions,
+        agent_hours: hours(s.busy_ms) ?? 0,
+        ...(timeRow ? timeFacts([timeRow]) : {}),
+        failed: s.failed,
+        limit_reached: s.limit_reached,
+        tool_min: minutes(s.tool_ms),
+        test_min: minutes(s.test_ms),
+        thinking_min: minutes(s.thinking_ms),
+        model_min: minutes(s.model_ms),
+        steps: s.steps,
+        cost_usd: round(s.cost_usd, 4),
+      });
+    }),
+    slowest_steps: slowestSteps.all(...stepArgs).map((step) => stepFact(step, labels)),
+    tests: compact({
+      count: testCount,
+      total_min: minutes(sum.test_ms) ?? 0,
+      average_s: testCount && sum.test_ms != null ? round(sum.test_ms / testCount / 1000, 1) : null,
+      slowest: slowTest ? stepFact(slowTest, labels) : null,
+    }),
+    queue_wait: compact({
+      count: sum.queue_waits ?? 0,
+      average_s: sum.queue_waits ? round(sum.queue_wait_ms / sum.queue_waits / 1000, 1) : null,
+      max_s: sum.queue_wait_max_ms == null ? null : round(sum.queue_wait_max_ms / 1000, 1),
+    }),
+    idle_between_sessions: idleBetweenSessions(range, projectId, agent, nowMs),
+  });
+}

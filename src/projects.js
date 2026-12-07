@@ -6,6 +6,8 @@ import { getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 import { EFFORTS } from '../public/js/agents.js';
 import { validEffortId } from '../public/js/taskLevels.js';
+// feat/activity-log: a deleted project's days stay in the daily history.
+import { snapshotProjectDays } from './dailyStats.js';
 
 /**
  * Folders inside the app folder are stored relative to it, so the app folder can be copied to another
@@ -215,6 +217,7 @@ export function setProjectFields(id, fields) {
 }
 
 export function deleteProject(id) {
+  snapshotProjectDays(Number(id)); // feat/activity-log: its runs go with it, so its days are written down first
   db.prepare('DELETE FROM projects WHERE id = ?').run(Number(id));
 }
 

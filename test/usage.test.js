@@ -172,6 +172,11 @@ test('7 days and 30 days use the right start, sum null costs as unknown, and sho
   assert.deepEqual([project(month, alpha.id).sessions, project(month, alpha.id).total_ms, project(month, alpha.id).cost_usd], [4, 480_000, 8.25]);
   assert.equal(usageReport('today', AT).latest.length, 3);
   assert.throws(() => usageReport('week', AT), (err) => err.status === 400);
+  // feat/activity-log: 90 days, for the activity report.
+  const quarterStart = new Date(today);
+  quarterStart.setDate(quarterStart.getDate() - 89);
+  assert.equal(new Date(usageRange('90days', AT).start).toDateString(), quarterStart.toDateString());
+  assert.equal(new Date(usageRange('90days', AT).start).getHours(), 0);
 });
 
 test('the Usage route returns the same grouped data for every period', async () => {

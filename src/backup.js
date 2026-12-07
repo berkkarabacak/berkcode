@@ -69,7 +69,7 @@ const OTHER_SECRETS = {
   antigravity_login: 'The Google login (Antigravity CLI)',
 };
 const NOT_INCLUDED = [
-  'Run history and conversations.',
+  'Run history and conversations, and the daily activity history (it stays in app.db on this computer and in its daily copies).',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
   'The logins of ChatGPT (Codex CLI), Kimi and Antigravity, the Claude and OpenRouter API keys and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
