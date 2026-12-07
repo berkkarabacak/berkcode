@@ -50,6 +50,12 @@ export const PORTABLE_SETTINGS = {
   // feat/agent-stand-in
   auto_stand_in: 'When an agent runs out of usage or credit, let another agent take its new work',
   stand_in_order: 'Agents that may take over, in order',
+  // feat/idle-projects: "keep going"
+  keep_going_sessions_per_day: 'Keep going: sessions per project and day',
+  keep_going_gap_minutes: 'Keep going: minutes between sessions',
+  keep_going_max_failures: 'Keep going: turn off after this many failed sessions in a row',
+  keep_going_max_parallel: 'Keep going: sessions at the same time',
+  keep_going_paid: 'Keep going: may use Claude and OpenRouter',
 };
 /** Secrets: never in a backup. The manifest names them, so that a restore can say what to set again. */
 export const SECRET_SETTINGS = {
@@ -220,7 +226,9 @@ function projectRecord(p, folderNames) {
   const { agent, model, effort } = p.home_agent ? { agent: p.home_agent, model: p.home_model, effort: p.home_effort } : p;
   const task_level = LEVELS.includes(p.task_level) ? p.task_level : null;
   const sidebar_folder = folderNames.get(p.sidebar_folder_id) ?? null;
-  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level };
+  // feat/idle-projects: whether "keep going" was on. A restore always turns it off (like the schedule) and says so.
+  const keep_going = Boolean(p.keep_going);
+  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level, keep_going };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -557,6 +565,8 @@ function cleanRecord(raw) {
       sidebar_folder: typeof raw.sidebar_folder === 'string' && cleanFolderName(raw.sidebar_folder) ? cleanFolderName(raw.sidebar_folder) : null,
       schedule_was_on: Boolean(raw.enabled),
       task_level: LEVELS.includes(raw.task_level) ? raw.task_level : null,
+      // feat/idle-projects: "keep going" comes in switched off, like the schedule.
+      keep_going_was_on: raw.keep_going === true || raw.keep_going === 1,
     },
   };
 }
@@ -941,6 +951,7 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
           files: files ? files.files : report.from.includes_files ? 0 : null,
           files_left_out: files ? files.files_left_out : [],
           schedule_was_on: data.schedule_was_on,
+          keep_going_was_on: data.keep_going_was_on,
         };
         if (record.taken) line.number_note = `Number ${record.old_id} was given to a project made here while the backup was restored, so it got number ${project.id}.`;
         else if (!record.keep) line.number_note = numberNote(record.old_id, project.id, { last, holders, twice: record.twice });
@@ -1018,6 +1029,9 @@ function setAgain(report, manifest) {
   }
   const wasOn = report.imported.filter((p) => p.schedule_was_on && !projectRunBlock(p.agent)).map((p) => `"${p.name}"`);
   if (wasOn.length) lines.push(`Schedules: every restored schedule is switched off. Turn them on again under Scheduled tasks when you are ready: ${wasOn.join(', ')}.`);
+  // feat/idle-projects
+  const keptGoing = report.imported.filter((p) => p.keep_going_was_on && !projectRunBlock(p.agent)).map((p) => `"${p.name}"`);
+  if (keptGoing.length) lines.push(`Keep going: it is switched off in every restored project. Turn it on again in the project's Setup tab when you are ready: ${keptGoing.join(', ')}.`);
   if (report.imported.length && (SERVER_MODE || manifest.made_by === 'web')) {
     lines.push('Claude Code: if it used the app this backup came from, connect it to this one (Settings → Claude Code).');
   }

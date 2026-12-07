@@ -432,6 +432,14 @@ addColumnIfMissing('projects', 'stand_in_since', 'TEXT');
 // 1: a request put back at the head of the queue (it was cut short when its agent ran out of usage or credit).
 addColumnIfMissing('chat_queue', 'front', 'INTEGER NOT NULL DEFAULT 0');
 
+// feat/idle-projects: "keep going" (src/keepGoing.js). keep_going: when nothing waits, the project's agent continues
+// its plan by itself (off unless the owner turns it on). keep_going_since: when it was last turned on (its checks look
+// only at sessions after that). keep_going_note: why it does not continue now, in plain words (runtime state, like the
+// two others: none of them is in a backup, which restores keep going switched off).
+addColumnIfMissing('projects', 'keep_going', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('projects', 'keep_going_note', 'TEXT');
+addColumnIfMissing('projects', 'keep_going_since', 'TEXT');
+
 // Shown to the owner by the browser UI until they acknowledge it.
 if (opened.recovered) {
   db.prepare("INSERT INTO settings(key, value) VALUES ('db_recovered', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(opened.recovered));

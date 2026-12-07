@@ -290,7 +290,9 @@ function updateTurn(run) {
 }
 
 function dividerHtml(run) {
-  const label = run.trigger === 'schedule' ? 'Scheduled session' : run.trigger === 'manual' ? 'Session started with "Run now"' : 'Session';
+  // feat/idle-projects: 'continue' = a session that keep going started.
+  const label = run.trigger === 'schedule' ? 'Scheduled session' : run.trigger === 'manual' ? 'Session started with "Run now"'
+    : run.trigger === 'continue' ? 'Keep going session' : 'Session';
   return `<div class="turn-divider"><span>${icon('clock', 13)} ${label} · ${esc(fmtTime(run.started_at))} · ${agentBadge(run.agent ?? view.project.agent)} · Started by ${esc(run.started_by_label ?? 'Not recorded')}</span></div>`;
 }
 

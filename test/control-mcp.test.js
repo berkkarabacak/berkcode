@@ -442,6 +442,41 @@ test('schedules can be set, and a session on the standing task started', async (
   assert.equal(run.session.status, 'done');
 });
 
+// feat/idle-projects
+test('set_schedule turns keep going on and off, and its note shows why it does not continue', async () => {
+  // A new project still has the starter plan, so keep going has nothing to do and no session starts.
+  const made = await tool('create_project', { name: 'Keeps going', agent: 'kimi', brief: 'A page that keeps going.' });
+  const none = await callTool('set_schedule', { project: made.id });
+  assert.equal(none.isError, true);
+  assert.match(none.text, /Give "on", "schedule", "keep_going"/);
+  const tools = (await client.listTools()).tools;
+  const setSchedule = tools.find((t) => t.name === 'set_schedule');
+  assert.ok('keep_going' in setSchedule.inputSchema.properties);
+  assert.match(setSchedule.description, /Ask the user before turning the schedule or keep_going on/);
+  assert.match(client.getInstructions() ?? '', /Keep going \(set_schedule keep_going, off by default\)/);
+  const on = await tool('set_schedule', { project: made.id, keep_going: true });
+  assert.equal(on.keep_going, true);
+  let project;
+  for (let i = 0; i < 100; i++) {
+    project = await tool('get_project', { project: made.id });
+    if (project.keep_going_note) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(project.keep_going, true);
+  assert.equal(project.keep_going_note, 'The plan is still the starter plan: send the first task.');
+  const listed = (await tool('list_projects')).find((p) => p.id === made.id);
+  assert.equal(listed.keep_going, true);
+  assert.equal(listed.keep_going_note, project.keep_going_note);
+  assert.ok((await tool('status')).keep_going.some((p) => p.id === made.id && p.note === project.keep_going_note));
+  const off = await tool('set_schedule', { project: made.id, keep_going: false });
+  assert.equal(off.keep_going, false);
+  assert.equal(off.keep_going_note, undefined, 'turning it off clears the note');
+  const later = (await tool('list_projects')).find((p) => p.id === made.id);
+  assert.equal(later.keep_going, undefined);
+  assert.equal(later.last_session, undefined, 'no session was started');
+  await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
+});
+
 test('steps and minutes per session: set when a project is made, changed later; a session at its limit says how to go on', async () => {
   // Named so that it sorts after "Shop" in the list of projects that a later test expects.
   const made = await tool('create_project', { name: 'Steps and minutes', agent: 'kimi', brief: 'A project to check the limits per session.', steps: 3, minutes: 90 });

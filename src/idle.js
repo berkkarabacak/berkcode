@@ -96,7 +96,7 @@ export function idleProjects(projects, { now = Date.now(), limit = 20 } = {}) {
   const recent = new Set(recentlyRun.all(new Date(now - 14 * 24 * 60 * MINUTE).toISOString()).map((row) => row.id));
   return projects
     .filter((p) => recent.has(p.id) || Boolean(p.keep_going))
-    .map((p) => ({ id: p.id, name: p.name, ...idleFacts(p, { now }), keep_going: Boolean(p.keep_going) }))
+    .map((p) => ({ id: p.id, name: p.name, ...idleFacts(p, { now }), keep_going: Boolean(p.keep_going), keep_going_note: p.keep_going_note ?? null }))
     .filter((facts) => facts.idle)
     .sort((a, b) => (Date.parse(a.idle_since) || 0) - (Date.parse(b.idle_since) || 0) || a.id - b.id)
     .slice(0, limit);

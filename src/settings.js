@@ -32,6 +32,14 @@ export const DEFAULTS = {
   // Tests that check the behaviour without stand-ins start the app with RUNNER_AUTO_STAND_IN=off.
   auto_stand_in: process.env.RUNNER_AUTO_STAND_IN !== 'off',
   stand_in_order: JSON.stringify(DEFAULT_STAND_IN_ORDER),
+  // feat/idle-projects: "keep going" (src/keepGoing.js): at most this many automatic sessions per project and day, this
+  // many minutes between sessions, off after this many failed sessions in a row, at most this many at once, and paid
+  // agents (Claude, OpenRouter) only when allowed.
+  keep_going_sessions_per_day: 8,
+  keep_going_gap_minutes: 2,
+  keep_going_max_failures: 2,
+  keep_going_max_parallel: 3,
+  keep_going_paid: false,
   backup_size_limit_mb: 500,
   budget_paused_month: '',
   heartbeat: '',
@@ -48,7 +56,7 @@ export const DEFAULTS = {
   web_address: '',
 };
 
-const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in']);
+const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid']);
 const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.

@@ -200,7 +200,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `queue` | `list`, `send_held`, `remove` or `clear` the messages waiting for the agent | `project`, `action`, [`item_id`] |
 | `stop` | Stops the agent now. Changes so far stay, and waiting messages are held | `project` |
 | `run_now` | A session on the standing task (what the schedule would do: continue the plan), waited for like `send_message` | `project`, [`wait_seconds`] |
-| `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
+| `set_schedule` | Turns the schedule on or off, or changes it, and turns keep going on or off (`keep_going`: when nothing waits, the agent continues its plan by itself; the answer's `keep_going_note` says why it does not continue now) | `project`, [`on`, `schedule`, `keep_going`] |
 | `set_limits` | Changes the steps and minutes per session (0: no limit; `"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (0 to 500), `minutes` (0 to 1440)] |
 | `publish` | GitHub projects: saves and pushes the folder's changes to the chat's branch and opens a pull request if needed. Use it after `undo`, a publishing failure, or edits made outside a session | `project`, [`conversation_id` (the chat to use when the folder is clean; default: the checked-out chat)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
@@ -364,6 +364,14 @@ idle its next job. Pass the previous reply's `checked_at` as `since`.
   "waiting for a task".
 - When everything is idle and you have no more work for the projects, stop calling `wait_for_idle`: it would return
   at once every time.
+- **Keep going** (`set_schedule` with `keep_going: true`, off by default; ask the user first): when nothing waits, the
+  app starts the next session itself (`trigger` "continue", started by "Keep going"), and the agent does the next open
+  plan step. It starts at most `keep_going_sessions_per_day` sessions per project a day, waits
+  `keep_going_gap_minutes` after a session, and runs at most `keep_going_max_parallel` at once (Settings → Runs and
+  limits). It turns itself off after Stop, an undo, `keep_going_max_failures` failed sessions in a row, a session that
+  seemed stuck or reached its budget, or 3 automatic sessions that changed nothing. Claude and OpenRouter keep going
+  only when the owner allows paid agents and the project has a budget per session. `list_projects`, `get_project`
+  and `status` (`keep_going`) show `keep_going_note`: why a project does not continue now, or why it was turned off.
 
 ```js
 const projects = firstJobs.map((job) => job.project);
@@ -404,7 +412,8 @@ for (;;) {
 - **`stop`** interrupts the agent.
 - **`undo`** with `session_id` and `confirm: true` restores the folder to how it was before that session.
 - **Schedules:** `set_schedule` lets the agent continue the plan by itself, and `run_now` starts such a session at once.
-  When every plan step is done, the schedule pauses itself.
+  When every plan step is done, the schedule pauses itself. `keep_going` instead continues whenever nothing waits (see
+  "Keeping the agents busy").
 
 ## 6. Rules
 

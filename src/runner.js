@@ -32,6 +32,12 @@ const HARD_STOP_MS = 20_000;
 const ABANDON_MS = 60_000;
 const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
 const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
+// feat/idle-projects: why a session ended as limit_reached, from its error text (for "keep going", src/keepGoing.js).
+// A session that seemed stuck or looped, or reached a budget (per run or the month's cap), stops keep going; a step or
+// time limit lets it continue (as does anything else, such as a usage limit, which waits for the agent instead).
+export const LIMIT_CONTINUABLE = /^(Step|Time) limit|stopped at its own step limit|stopping when the app restarted/;
+export const LIMIT_STUCK_OR_LOOP = /seemed stuck/;
+export const LIMIT_BUDGET = /Budget limit|budget cap|cap for Claude/;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
 const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
@@ -587,6 +593,8 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     restart,
     // feat/agent-stand-in: { from, to, note } when another agent took over (or the project's own took its work back).
     agentChanged,
+    // feat/idle-projects: what started the run ('continue': "keep going"), for the prompt of a run without a message.
+    trigger,
     attribution: by,
     abort: new AbortController(),
     stopReason: null,
@@ -850,7 +858,7 @@ async function executeRun(project, runId, ctx, initialLog) {
         const restarting = restartTurn();
         const handoff = accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
-        const task = request ? buildChatPrompt(current, request) : buildPrompt(current);
+        const task = request ? buildChatPrompt(current, request) : buildPrompt(current, { trigger: ctx.trigger });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
           (restarting && !request ? RESTART_PROMPT + '\n\n' : '') + task + handoff;
       };

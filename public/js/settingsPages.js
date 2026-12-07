@@ -1,6 +1,8 @@
 import { $, $$, api, attempt, confirmModal, esc, fmtCost, fmtTime, timeAgo, toast } from './util.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
+// feat/idle-projects
+import { keepGoingSettingsHtml } from './idle.js';
 import { subscriptionSettingsHtml, wireSubscriptionSettings } from './subscriptionSettings.js';
 import { claudeKeyHtml, githubTokenHtml, wireClaudeKey, wireGitHubToken } from './credentialSettings.js';
 import { openRouterSettings, wireOpenRouterSettings } from './openrouter.js';
@@ -45,7 +47,9 @@ function limitsPage({ settings }) {
     'These are the defaults. A project can change them in its Setup tab.') +
     settingsSection('Stuck runs', field('stuck-minutes', 'stuck_minutes', 'minutes') + field('loop-repeats', 'loop_repeats', 'times'),
       'When a stuck run stops, its changes stay in the folder. Send a message to continue.') +
-    settingsSection('Restore points', field('restore-size', 'backup_size_limit_mb', 'MB'));
+    settingsSection('Restore points', field('restore-size', 'backup_size_limit_mb', 'MB')) +
+    // feat/idle-projects: the limits of keep going.
+    keepGoingSettingsHtml(settings);
 }
 
 export function updateSpending(root, page, context) {

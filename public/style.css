@@ -200,6 +200,8 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 .side-dot.unavailable { background: var(--faint); }
 /* feat/agent-stand-in: the project's own agent is out of usage or credit (a hollow amber ring). */
 .side-dot.resting { background: transparent; box-shadow: inset 0 0 0 1.5px var(--amber); }
+/* feat/idle-projects: idle while work is left (open plan steps or held messages): a small grey ring. */
+.side-dot.idle { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
 @keyframes sidebar-spin { to { transform: rotate(360deg); } }
 .side-pr {
   display: inline-flex;

@@ -46,8 +46,9 @@ import {
 // feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
 // back to their own agent.
 import { releaseWaitingForAgent, swapHomeIfIdle } from './runner.js';
-// feat/idle-projects: since when a project has had nothing to do, and why.
-import { idleFacts } from './idle.js';
+// feat/idle-projects: since when a project has had nothing to do, and why; "keep going" continues its plan by itself.
+import { idleFacts, idleProjects } from './idle.js';
+import { startKeepGoing, sweepSoon as keepGoingSoon, keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
 import {
   listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
 } from './conversations.js';
@@ -634,6 +635,12 @@ app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'toda
 
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 
+// feat/idle-projects: the projects that worked lately (or keep going) and have nothing to do now, for the Usage page.
+app.get('/api/idle-projects', wrap(() => idleProjects(listProjects()).map((f) => {
+  const p = getProject(f.id);
+  return { ...f, agent: p.agent, home_agent: p.home_agent ?? null, keep_going_note: p.keep_going_note ?? null, run_blocked_reason: projectRunBlock(p.agent) ?? null };
+})));
+
 function checkSchedule(body) {
   if (!body.schedule) return;
   try {
@@ -746,7 +753,8 @@ async function updateProjectFromBody(current, input) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
   delete body.agent;
-  if (body.enabled) checkProjectCanRun(current);
+  // feat/idle-projects: "keep going" starts sessions by itself, like the schedule.
+  if (body.enabled || body.keep_going) checkProjectCanRun(current);
   await checkAgentOptions(own.agent, body, own.effort);
   if (own.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, own.model);
   checkSchedule({ timezone: current.timezone, ...body });
@@ -767,6 +775,8 @@ async function updateProjectFromBody(current, input) {
   const p = updateProject(current.id, body);
   refreshSchedule(p.id);
   emit('projects-changed', {});
+  // feat/idle-projects: turned on, keep going looks at once whether the project may continue.
+  if (p.keep_going && !current.keep_going) keepGoingSoon();
   return projectSummary(p);
 }
 
@@ -1041,7 +1051,10 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
 
 app.post('/api/projects/:id/stop', wrap((req) => {
   const p = requireProject(req.params.id);
-  return { stopped: stopRun(p.id) };
+  const stopped = stopRun(p.id);
+  // feat/idle-projects: Stop also turns keep going off (the sweep would see the stopped session too).
+  if (stopped) keepGoingOff(p.id, KEEP_GOING_NOTES.stopped);
+  return { stopped };
 }));
 
 app.post('/api/projects/:id/enabled', wrap((req) => {
@@ -1213,6 +1226,8 @@ async function restoreRunFolder(runId) {
       ? { branch, pushed: false, error: 'Some files could not be restored. Fix the files before publishing.' }
       : await saveToGitHub(project, run.conversation_id, branch, run, { undo: true });
     console.log(`Project "${project.name}" folder restored to before run #${run.id}.`);
+    // feat/idle-projects: an undone session would be redone by "keep going" at once, so it is switched off.
+    keepGoingOff(project.id, KEEP_GOING_NOTES.undone);
     return { ok: true, problems, github };
   });
 }
@@ -1568,6 +1583,9 @@ startScheduler();
 // take them, and gives idle projects back to their own agent. Its first look is now, after the interrupted runs were
 // recovered.
 startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId) && releaseWaitingForAgent(projectId), swapHomeIdle: swapHomeIfIdle });
+// feat/idle-projects: "keep going": projects that have it on continue their plan when nothing waits. Its first look is
+// one interval from now, after restart recovery, the catch-up runs and the first look of the availability watcher.
+startKeepGoing();
 const dailyBackup = () => {
   try {
     backupDatabaseIfDue();

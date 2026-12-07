@@ -478,3 +478,50 @@ test('wait_for_idle: the default projects are the caller\'s own; a caller withou
   assert.equal(bad.isError, true);
   assert.match(bad.text, /is not a time/);
 });
+
+// ---------- Keep going on the real server (feat/idle-projects, src/keepGoing.js) ----------
+// Last in this file: the project it makes would otherwise join the caller's own projects above.
+
+test('keep going on the real server: turned on, it starts at once; Stop turns it off with the note; the Usage page lists it', async () => {
+  const p = await tool('create_project', { name: 'Keeps going on', agent: 'kimi', brief: 'A slow page that keeps going. [fake:slow]', steps: 20 });
+  await tool('memory', { project: p.id, action: 'write', path: '/memories/plan.md', content: '# Plan\n- [ ] Home page\n- [ ] Shop page\n' });
+  const on = await tool('set_schedule', { project: p.id, keep_going: true });
+  assert.equal(on.keep_going, true);
+  // Turned on, keep going looks at once (not a minute later).
+  await until(async () => (await tool('get_project', { project: p.id })).working, 'keep going to start a session', 15_000);
+  const working = await tool('get_project', { project: p.id });
+  assert.equal(working.keep_going, true);
+  assert.equal(working.open_plan_steps, 2);
+  const stopped = await tool('stop', { project: p.id });
+  assert.equal(stopped.stopped, true);
+  const off = await tool('get_project', { project: p.id });
+  assert.equal(off.keep_going, undefined, 'Stop turned keep going off');
+  assert.equal(off.keep_going_note, 'Turned off because you pressed Stop.');
+  await until(async () => !(await tool('get_project', { project: p.id })).working, 'the session to stop');
+  const session = (await tool('list_projects')).find((x) => x.id === p.id).last_session;
+  assert.equal(session.status, 'stopped');
+
+  // The Usage page's "Idle projects" (it worked in the last 14 days and has nothing to do now).
+  const page = await fetch(new URL('/', base));
+  const cookie = page.headers.get('set-cookie').split(';')[0];
+  await page.body.cancel();
+  const res = await fetch(new URL('/api/idle-projects', base), { headers: { Cookie: cookie } });
+  assert.equal(res.status, 200);
+  const row = (await res.json()).find((x) => x.id === p.id);
+  assert.ok(row, 'the project is listed');
+  assert.equal(row.agent, 'kimi');
+  assert.equal(row.keep_going, false);
+  assert.equal(row.keep_going_note, 'Turned off because you pressed Stop.');
+  assert.equal(row.open_plan_steps, 2);
+  assert.equal(row.idle_reason, 'last session was stopped');
+
+  // On again: the minutes between sessions hold it back for now. An undo turns it off (it would redo the session).
+  assert.equal((await tool('set_schedule', { project: p.id, keep_going: true })).keep_going, true);
+  await sleep(300);
+  assert.equal((await tool('list_projects')).find((x) => x.id === p.id).last_session.id, session.id, 'no session within the gap');
+  const undone = await tool('undo', { project: p.id, session_id: session.id, confirm: true });
+  assert.equal(undone.restored_to_before_session, session.id);
+  const afterUndo = await tool('get_project', { project: p.id });
+  assert.equal(afterUndo.keep_going, undefined);
+  assert.equal(afterUndo.keep_going_note, 'Turned off because you undid a session.');
+});

@@ -118,7 +118,15 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
     // feat/idle-projects: projects that worked in the last 14 days (or keep going) and have nothing to do now, longest
     // idle first: give them their next job.
     idle_projects: idleProjects(projects).map(idleEntry),
+    // The projects that continue their plan by itself when nothing waits, and why one does not now.
+    keep_going: keepGoingList(projects),
   };
+}
+
+/** feat/idle-projects: the projects with "keep going" on (left out when there are none). */
+function keepGoingList(projects) {
+  const list = projects.filter((p) => p.keep_going).map((p) => drop({ id: p.id, name: p.name, note: p.keep_going_note || undefined }));
+  return list.length ? list : undefined;
 }
 
 /** feat/idle-projects: a project's idle facts for Claude Code (the zero counts and the yes/no flags left out). */
@@ -133,6 +141,7 @@ export const idleEntry = (f) => drop({
   held_messages: f.held_messages || undefined,
   waiting_messages: f.waiting_messages || undefined,
   keep_going: f.keep_going || undefined,
+  keep_going_note: f.keep_going_note || undefined,
 });
 
 /** feat/idle-projects: the idle fields of list_projects and get_project, from projectSummary. */
@@ -141,6 +150,8 @@ const idleFields = (p, s) => ({
   idle_reason: s.idle_reason ?? undefined,
   open_plan_steps: s.open_plan_steps,
   keep_going: p.keep_going ? true : undefined,
+  // Why keep going does not continue now (also after it switched itself off).
+  keep_going_note: p.keep_going_note || undefined,
 });
 
 /** feat/agent-stand-in: the project's own agent, when another agent does its work now. */

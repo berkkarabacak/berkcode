@@ -20,6 +20,8 @@ import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/setting
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js';
+// feat/idle-projects: the "Keep going" toggle in the Setup tab.
+import { keepGoingFieldHtml } from './js/idle.js';
 import { searchDialog } from './js/searchDialog.js';
 // feat/agent-stand-in: when an agent is out of usage or credit, another agent can take its new work.
 import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
@@ -1985,6 +1987,8 @@ async function renderSetupTab(el) {
       <label class="inline-choice"><input type="checkbox" name="enabled"${p.run_blocked_reason ? ' disabled' : p.enabled ? ' checked' : ''}/> Run on a schedule</label>
       ${scheduleEditorHtml(p.schedule, p.timezone)}
 
+      ${keepGoingFieldHtml(p, s, { disabled: Boolean(p.run_blocked_reason) })}
+
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
     </form>
     <div class="panel">
@@ -1995,6 +1999,7 @@ async function renderSetupTab(el) {
   const form = $('#setup-form');
   let savedSchedule = JSON.stringify(readSchedule(form));
   let savedEnabled = form.enabled.checked;
+  let savedKeepGoing = form.keep_going.checked;
   wireCodexEffort(form, agentsInfo);
   wireOpenRouterModel(form);
   wireScheduleEditor($('.schedule-editor', form));
@@ -2041,11 +2046,13 @@ async function renderSetupTab(el) {
     const schedule = readSchedule(form);
     if (JSON.stringify(schedule) !== savedSchedule) Object.assign(body, schedule);
     if (form.enabled.checked !== savedEnabled) body.enabled = form.enabled.checked;
+    if (form.keep_going.checked !== savedKeepGoing) body.keep_going = form.keep_going.checked;
     if (form.budget_usd) body.budget_usd = form.budget_usd.value;
     if (form.effort) body.effort = form.effort.value;
     if (await attempt(() => api('PUT', `/api/projects/${p.id}`, body), 'Saved') && !stale()) {
       savedSchedule = JSON.stringify(schedule);
       if ('enabled' in body) savedEnabled = body.enabled;
+      if ('keep_going' in body) savedKeepGoing = body.keep_going;
       state.editing = false;
       await refreshProjectHeader();
     }
@@ -2192,7 +2199,7 @@ async function renderRunsTab(el) {
     el.innerHTML = `<div class="empty panel"><h2>No sessions yet</h2><p>Send a message in the Chat tab, press <b>Run now</b>, or wait for the schedule.</p></div>`;
     return;
   }
-  const how = { schedule: 'Schedule', chat: 'Chat', manual: 'Run now' };
+  const how = { schedule: 'Schedule', chat: 'Chat', manual: 'Run now', continue: 'Keep going' };
   el.innerHTML = `
     <table class="runs-table">
       <thead><tr><th>#</th><th>Agent</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>

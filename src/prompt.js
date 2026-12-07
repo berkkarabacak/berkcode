@@ -106,13 +106,18 @@ function lastProgress(content, count = 3) {
   return sections.map((s) => `## ${s.title}\n${s.body}`).join('\n\n');
 }
 
-export function buildPrompt(project, { now = new Date() } = {}) {
+/** feat/idle-projects: the line a session started by "keep going" (trigger 'continue') gets. */
+export const KEEP_GOING_LINE = 'Started automatically because nothing was waiting. Do the next open plan step.';
+
+export function buildPrompt(project, { now = new Date(), trigger = null } = {}) {
   const brief = getEntry(project.id, '/memories/brief.md')?.content ?? '(missing)';
   const plan = getEntry(project.id, '/memories/plan.md')?.content ?? '';
   const progress = getEntry(project.id, '/memories/progress.md')?.content ?? '';
   const localTime = sessionStamp(project.timezone, now);
 
-  return `${preamble(localTime)}
+  const keepGoing = trigger === 'continue' ? `\n\n${KEEP_GOING_LINE}` : '';
+
+  return `${preamble(localTime)}${keepGoing}
 
 Current date and time: ${localTime} (${project.timezone}).
 

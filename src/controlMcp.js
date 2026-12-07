@@ -33,6 +33,8 @@ import { listOpenRouterModels } from './openrouterApi.js';
 import { HELD_WAITING_PREFIX, agentAvailability, newProjectNote, plannedAgent, reasonWords } from './availability.js';
 // feat/idle-projects: wait_for_idle, for keeping the agents busy.
 import { idleFacts } from './idle.js';
+// feat/idle-projects: Stop turns keep going off.
+import { keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
 import { attributionFields } from './attribution.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
@@ -75,6 +77,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
 - When an agent runs out of usage or credit, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
 - To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status lists idle_projects, and list_projects shows idle_since, idle_reason and open_plan_steps.
+- Keep going (set_schedule keep_going, off by default): when nothing waits, the project's agent continues its plan by itself, within the limits the owner sets. keep_going_note says why it does not continue now. Ask the user before turning it on.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -764,17 +767,30 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'set_schedule',
-    "Turns a project's schedule on or off, or changes when its agent works on the project by itself.",
-    { project: projectRef, on: z.boolean().optional(), schedule: scheduleField.optional() },
-    async ({ project, on, schedule }) => {
+    "Turns a project's schedule on or off, or changes when its agent works on the project by itself. keep_going: when nothing waits, the agent continues the plan by itself (a few sessions a day, with the limits in the app's Settings → Runs and limits; it turns itself off after Stop, failures or sessions that change nothing). Ask the user before turning the schedule or keep_going on.",
+    {
+      project: projectRef,
+      on: z.boolean().optional(),
+      schedule: scheduleField.optional(),
+      keep_going: z.boolean().optional().describe('When nothing waits, continue the plan by itself (default off)'),
+    },
+    async ({ project, on, schedule, keep_going }) => {
       const p = resolveProject(project);
       const body = {};
       if (schedule) body.schedule = schedule;
       if (on !== undefined) body.enabled = on;
-      if (!Object.keys(body).length) throw new Error('Give "on", "schedule", or both.');
+      // feat/idle-projects: "keep going".
+      if (keep_going !== undefined) body.keep_going = keep_going;
+      if (!Object.keys(body).length) throw new Error('Give "on", "schedule", "keep_going", or more of them.');
       const s = await helpers.updateProjectFromBody(p, body);
-      console.log(`Claude Code changed the schedule of the project "${s.name}": ${scheduleText(s)}.`);
-      return drop({ project: s.name, schedule: scheduleText(s), next_scheduled_session: s.enabled ? s.next_run : undefined });
+      console.log(`Claude Code changed the schedule of the project "${s.name}": ${scheduleText(s)}${keep_going === undefined ? '' : `, keep going ${s.keep_going ? 'on' : 'off'}`}.`);
+      return drop({
+        project: s.name,
+        schedule: scheduleText(s),
+        next_scheduled_session: s.enabled ? s.next_run : undefined,
+        keep_going: s.keep_going,
+        keep_going_note: s.keep_going_note || undefined,
+      });
     }
   );
 
@@ -936,6 +952,7 @@ function buildServer(helpers, viewOnly) {
       const p = resolveProject(project);
       const stopped = stopRun(p.id);
       if (stopped) console.log(`Claude Code stopped the agent of the project "${p.name}".`);
+      if (stopped) keepGoingOff(p.id, KEEP_GOING_NOTES.stopped);
       return { project: p.name, stopped, note: stopped ? 'The agent stops within a few seconds.' : 'The agent was not working.' };
     }
   );
