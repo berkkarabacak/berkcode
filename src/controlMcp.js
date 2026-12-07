@@ -34,7 +34,7 @@ import { HELD_WAITING_PREFIX, agentAvailability, newProjectNote, plannedAgent, r
 // feat/idle-projects: wait_for_idle, for keeping the agents busy.
 import { idleFacts } from './idle.js';
 // feat/idle-projects: Stop turns keep going off.
-import { keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
+import { keepGoingBlock, keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
 import { attributionFields } from './attribution.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
@@ -78,7 +78,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - When an agent runs out of usage or credit, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
 - To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status lists idle_projects, and list_projects shows idle_since, idle_reason and open_plan_steps.
 - Keep going (set_schedule keep_going, off by default): when nothing waits, the project's agent continues its plan by itself, within the limits the owner sets. keep_going_note says why it does not continue now. Ask the user before turning it on.
-- The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
+- The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
 
@@ -648,6 +648,20 @@ function idleProgress(checks) {
   return `${idle} of ${checks.length} idle; ${checks.length - idle} working…`;
 }
 
+/**
+ * feat/idle-projects: why keep going does not start a session of the project now (the same checks as its next look),
+ * or undefined when it is off or a session starts at once. set_schedule answers with it, before the look has run.
+ */
+function keepGoingNow(projectId) {
+  const p = getProject(projectId);
+  if (!p?.keep_going) return undefined;
+  try {
+    return keepGoingBlock(p)?.text;
+  } catch {
+    return undefined;
+  }
+}
+
 // ---------- The tools ----------
 
 function buildServer(helpers, viewOnly) {
@@ -789,7 +803,8 @@ function buildServer(helpers, viewOnly) {
         schedule: scheduleText(s),
         next_scheduled_session: s.enabled ? s.next_run : undefined,
         keep_going: s.keep_going,
-        keep_going_note: s.keep_going_note || undefined,
+        // On: why it does not start a session now (none: it starts at once). Off: why the app turned it off, if it did.
+        keep_going_note: s.keep_going ? keepGoingNow(s.id) : s.keep_going_note || undefined,
       });
     }
   );

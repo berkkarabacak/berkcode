@@ -372,8 +372,12 @@ idle its next job. Pass the previous reply's `checked_at` as `since`.
   sessions in a row, a session that seemed stuck or reached its budget, or 3 automatic sessions that changed nothing.
   Claude and OpenRouter keep going only when the owner allows paid agents and the project has a budget per session.
   An automatic session that the app's restart interrupts is not resumed: keep going starts a fresh one when it may.
-  `list_projects`, `get_project` and `status` (`keep_going`) show `keep_going_note`: why a project does not continue
-  now, or why it was turned off.
+  - `list_projects` and `get_project` show `keep_going_note`: why a project does not continue now, or why it was
+    turned off. `status` lists the projects with keep going on in `keep_going`, each as `id`, `name` and `note` (the
+    same text).
+  - The answer of `set_schedule` has `keep_going_note` when keep going is on but does not start a session now (for
+    example "Plan is done; …" or "It waits a moment after the last session."). Without a note, a session starts at
+    once.
 
 ```js
 const projects = firstJobs.map((job) => job.project);
@@ -424,7 +428,7 @@ for (;;) {
 - **Ask the user first** before:
   - `undo`, which loses changes;
   - `queue` `clear` or `remove` on messages you did not send;
-  - turning a schedule on: the agent then works, and spends, without anyone watching;
+  - turning a schedule or keep going on: the agent then works, and spends, without anyone watching;
   - `delete_project`, unless the user asked for it: the conversations and memory cannot be brought back, nor the files
     with `delete_files`.
 - **Mind the cost.** Claude and OpenRouter charge for API use.

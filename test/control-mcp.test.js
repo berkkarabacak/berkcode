@@ -480,6 +480,8 @@ test('set_schedule turns keep going on and off, and its note shows why it does n
   assert.match(client.getInstructions() ?? '', /Keep going \(set_schedule keep_going, off by default\)/);
   const on = await tool('set_schedule', { project: made.id, keep_going: true });
   assert.equal(on.keep_going, true);
+  // The answer already says why no session starts (before keep going's own look has written the note).
+  assert.equal(on.keep_going_note, 'The plan is still the starter plan: send the first task.');
   let project;
   for (let i = 0; i < 100; i++) {
     project = await tool('get_project', { project: made.id });

@@ -62,7 +62,28 @@ export function keepGoingFieldHtml(project, settings = {}, { disabled = false } 
   return `<h2>Keep going</h2>
       <label class="inline-choice"><input type="checkbox" name="keep_going"${disabled ? ' disabled' : project.keep_going ? ' checked' : ''}/> When nothing is waiting, continue the plan by itself</label>
       <div class="muted small">${notes}</div>
-      ${project.keep_going_note ? `<div class="field-msg" data-keep-going-note>${esc(project.keep_going_note)}</div>` : ''}`;
+      <div class="field-msg" data-keep-going-note${project.keep_going_note ? '' : ' hidden'}>${esc(project.keep_going_note ?? '')}</div>`;
+}
+
+/**
+ * Shows the project's keep going as the app has it now in the Setup form: after Save, and when it changed elsewhere
+ * (Stop turns it off, the app switches it off or writes a new note). The note always follows; the checkbox only when
+ * the owner has not changed it since it was last saved (`saved`), so an edit in progress stays. Returns the value that
+ * now counts as saved: the app's.
+ */
+export function syncKeepGoingField(form, project, saved) {
+  const box = form?.querySelector?.('input[name="keep_going"]');
+  if (!box || !project) return saved;
+  const note = form.querySelector('[data-keep-going-note]');
+  if (note) {
+    note.textContent = project.keep_going_note ?? '';
+    note.hidden = !project.keep_going_note;
+  }
+  // A project that cannot run shows the box off and disabled, and Save never sends it.
+  if (box.disabled) return saved;
+  const now = Boolean(project.keep_going);
+  if (box.checked === saved) box.checked = now;
+  return now;
 }
 
 // ---------- Settings → Runs and limits ----------

@@ -797,6 +797,46 @@ test('the pages: the Setup toggle with its note, and the Usage page\'s idle proj
   assert.match(html, /Old &lt;b&gt;/);
 });
 
+test('the Setup tab follows keep going: after Save, Stop or a new note, without undoing an unsaved change', async () => {
+  const { keepGoingFieldHtml, syncKeepGoingField } = await import('../public/js/idle.js');
+  assert.match(keepGoingFieldHtml({ agent: 'kimi', keep_going: true }, {}), /<div class="field-msg" data-keep-going-note hidden><\/div>/, 'an empty note, hidden, ready for one');
+  const form = (checked, { disabled = false } = {}) => {
+    const box = { checked, disabled };
+    const note = { textContent: '', hidden: true };
+    return { box, note, querySelector: (selector) => (selector === 'input[name="keep_going"]' ? box : selector === '[data-keep-going-note]' ? note : null) };
+  };
+  // Shown on; Stop turned it off in the app, with its note.
+  let f = form(true);
+  let saved = syncKeepGoingField(f, { keep_going: false, keep_going_note: KEEP_GOING_NOTES.stopped }, true);
+  assert.equal(f.box.checked, false);
+  assert.equal(saved, false, 'ticking it again is a change that Save sends');
+  assert.deepEqual([f.note.textContent, f.note.hidden], [KEEP_GOING_NOTES.stopped, false]);
+  // A new note while it stays on; then no note.
+  f = form(true);
+  saved = syncKeepGoingField(f, { keep_going: true, keep_going_note: 'Plan is done; it continues when new steps are added.' }, true);
+  assert.deepEqual([f.box.checked, saved, f.note.hidden], [true, true, false]);
+  syncKeepGoingField(f, { keep_going: true, keep_going_note: null }, saved);
+  assert.deepEqual([f.note.textContent, f.note.hidden], ['', true]);
+  // The owner ticked it and has not saved yet: the box stays ticked, the saved value follows the app.
+  f = form(true);
+  saved = syncKeepGoingField(f, { keep_going: false, keep_going_note: null }, false);
+  assert.deepEqual([f.box.checked, saved], [true, false]);
+  // The owner unticked it while the app turned it off meanwhile: nothing left to send.
+  f = form(false);
+  saved = syncKeepGoingField(f, { keep_going: false, keep_going_note: KEEP_GOING_NOTES.noProgress }, true);
+  assert.deepEqual([f.box.checked, saved, f.note.textContent], [false, false, KEEP_GOING_NOTES.noProgress]);
+  // A project that cannot run: the box stays off and disabled, and Save never sends it.
+  f = form(false, { disabled: true });
+  assert.equal(syncKeepGoingField(f, { keep_going: true }, false), false);
+  assert.equal(f.box.checked, false);
+
+  // The page calls it after Save and on every live update of the project while the Setup tab is open.
+  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  assert.match(appJs, /form\.syncKeepGoing = \(fresh\) => \{\r?\n\s+if \(fresh\?\.id === p\.id\) savedKeepGoing = syncKeepGoingField\(form, fresh, savedKeepGoing\);/);
+  assert.match(appJs, /await refreshProjectHeader\(\);\r?\n.*\r?\n\s+if \(!stale\(\)\) form\.syncKeepGoing\(state\.project\);/);
+  assert.match(appJs, /if \(tab === 'setup'\) \$\('#setup-form'\)\?\.syncKeepGoing\?\.\(p\);\r?\n\s+if \(!content \|\| state\.editing\) return;/, 'before the check for an edit in progress');
+});
+
 test('Continue the plan sends the chat\'s standard continue message, and the toast says what happened', async () => {
   const { CONTINUE_PLAN_MESSAGE, continuePlan } = await import('../public/js/idle.js');
   assert.equal(CONTINUE_PLAN_MESSAGE, 'Continue with the next step of the plan.');

@@ -503,6 +503,7 @@ test('keep going on the real server: turned on, it starts at once; Stop turns it
   await tool('memory', { project: p.id, action: 'write', path: '/memories/plan.md', content: '# Plan\n- [ ] Home page\n- [ ] Shop page\n' });
   const on = await tool('set_schedule', { project: p.id, keep_going: true });
   assert.equal(on.keep_going, true);
+  assert.equal(on.keep_going_note, undefined, 'nothing holds it back: a session starts at once');
   // Turned on, keep going looks at once (not a minute later).
   await until(async () => (await tool('get_project', { project: p.id })).working, 'keep going to start a session', 15_000);
   const working = await tool('get_project', { project: p.id });
@@ -532,7 +533,9 @@ test('keep going on the real server: turned on, it starts at once; Stop turns it
   assert.equal(row.idle_reason, 'last session was stopped');
 
   // On again: the minutes between sessions hold it back for now. An undo turns it off (it would redo the session).
-  assert.equal((await tool('set_schedule', { project: p.id, keep_going: true })).keep_going, true);
+  const again = await tool('set_schedule', { project: p.id, keep_going: true });
+  assert.equal(again.keep_going, true);
+  assert.equal(again.keep_going_note, 'It waits a moment after the last session.', 'the answer says why no session starts now');
   await sleep(300);
   assert.equal((await tool('list_projects')).find((x) => x.id === p.id).last_session.id, session.id, 'no session within the gap');
   const undone = await tool('undo', { project: p.id, session_id: session.id, confirm: true });

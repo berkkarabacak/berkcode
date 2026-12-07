@@ -21,7 +21,7 @@ import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js';
 // feat/idle-projects: the "Keep going" toggle in the Setup tab.
-import { keepGoingFieldHtml } from './js/idle.js';
+import { keepGoingFieldHtml, syncKeepGoingField } from './js/idle.js';
 import { searchDialog } from './js/searchDialog.js';
 // feat/agent-stand-in: when an agent is out of usage or credit, another agent can take its new work.
 import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
@@ -2000,6 +2000,11 @@ async function renderSetupTab(el) {
   let savedSchedule = JSON.stringify(readSchedule(form));
   let savedEnabled = form.enabled.checked;
   let savedKeepGoing = form.keep_going.checked;
+  // feat/idle-projects: keep going changes also outside this form (Stop, the app switching it off, a new note); the
+  // live updates show it here (refreshCurrent), without undoing a change the owner has not saved yet.
+  form.syncKeepGoing = (fresh) => {
+    if (fresh?.id === p.id) savedKeepGoing = syncKeepGoingField(form, fresh, savedKeepGoing);
+  };
   wireCodexEffort(form, agentsInfo);
   wireOpenRouterModel(form);
   wireScheduleEditor($('.schedule-editor', form));
@@ -2055,6 +2060,8 @@ async function renderSetupTab(el) {
       if ('keep_going' in body) savedKeepGoing = body.keep_going;
       state.editing = false;
       await refreshProjectHeader();
+      // What the app has now: turned on, keep going may already say why it waits.
+      if (!stale()) form.syncKeepGoing(state.project);
     }
   });
   $('#delete-project').addEventListener('click', async () => {
@@ -2671,8 +2678,10 @@ function refreshCurrent() {
         renderProjectHeader();
         chatProjectUpdated(state.project);
         const content = r.panel ? panelContent : $('#tab-content', view);
-        if (!content || state.editing) return;
         const tab = currentProjectTab(r);
+        // feat/idle-projects: the Setup tab's keep going follows the app, also while other fields are being edited.
+        if (tab === 'setup') $('#setup-form')?.syncKeepGoing?.(p);
+        if (!content || state.editing) return;
         if (tab === 'runs' && !r.run) await renderRunsTab(content);
         else if (tab === 'memory' && before?.active_run_id && !state.project.active_run_id) await renderMemoryTab(content);
       }
