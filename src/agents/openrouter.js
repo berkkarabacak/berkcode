@@ -9,6 +9,15 @@ import {
   OPENROUTER_CONTEXT_LIMIT, OPENROUTER_NO_KEY,
 } from '../openrouterApi.js';
 import { openRouterTools } from './openrouterTools.js';
+import { NO_STEPS, addUsage } from '../activity.js';
+
+// feat/activity-log: one request's token counts, from OpenRouter's usage chunk.
+const openRouterUsage = (usage) => ({
+  input: usage.prompt_tokens,
+  output: usage.completion_tokens,
+  reasoning: usage.completion_tokens_details?.reasoning_tokens,
+  cached: usage.prompt_tokens_details?.cached_tokens,
+});
 
 const readSession = db.prepare('SELECT model, messages FROM openrouter_sessions WHERE project_id = ? AND session_id = ?');
 const saveSession = db.prepare(`INSERT INTO openrouter_sessions(project_id, session_id, model, messages) VALUES (?, ?, ?, ?)
@@ -105,6 +114,7 @@ function streamMessage() {
 async function complete(key, body, signal, touch, recordCost) {
   let id;
   let cost = null;
+  let usage = null;
   let started = false;
   try {
     const response = await openRouterCompletion(key, body, signal);
@@ -115,6 +125,7 @@ async function complete(key, body, signal, touch, recordCost) {
       for await (const event of events(response.body)) {
         id = event.id ?? id;
         if (typeof event.usage?.cost === 'number' && Number.isFinite(event.usage.cost)) cost = event.usage.cost;
+        if (event.usage) usage = event.usage;
         if (event.error) throw openRouterResponseError(Number(event.error.code), event.error, response.headers.get('retry-after'));
         if (event.choices?.[0]) {
           touch();
@@ -130,7 +141,7 @@ async function complete(key, body, signal, touch, recordCost) {
     return message.complete();
   } finally {
     if (cost == null && id) cost = await openRouterGenerationCost(id, key);
-    if (started) recordCost(cost);
+    if (started) recordCost(cost, usage);
   }
 }
 
@@ -152,7 +163,7 @@ async function completeWithRetry({ key, body, signal, touch, log, recordCost, bu
 }
 
 export async function runOpenRouterConversation({ ctx, projectId, runId, folder, limits, prompt, freshPrompt = prompt,
-  freshPromptForTurn, resumeId, log, memoryWritten, systemAppend, onTurnEnd, onCost }) {
+  freshPromptForTurn, resumeId, log, memoryWritten, systemAppend, onTurnEnd, onCost, steps: activity = NO_STEPS }) {
   const out = { sessionId: null, resumed: Boolean(resumeId), outcomes: [], summary: null, turns: 0,
     error: null, fatal: false, costTotal: null, model: limits.model, monthlyLimit: false };
   const key = getSetting('openrouter_key');
@@ -161,7 +172,9 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
   ctx.conversation = { interrupt: () => stop.abort() };
   if (ctx.stopReason) stop.abort();
   const safe = (value) => redact(key ? value.replaceAll(key, '[REDACTED]') : value);
-  const recordCost = (cost) => {
+  const recordCost = (cost, usage = null) => {
+    // feat/activity-log: this request's tokens count whether or not its cost is known.
+    if (usage) out.usage = addUsage(out.usage ?? {}, openRouterUsage(usage));
     if (cost == null) {
       log('warning', 'OpenRouter did not report the cost of one request. The total may be incomplete.');
       return;
@@ -188,7 +201,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
     let history = out.resumed ? JSON.parse(saved.messages) : [];
     if (resumeId && !out.resumed) log('warning', 'The previous OpenRouter session could not be continued. Starting a fresh session with the project memory.');
     let sessionId = out.resumed ? resumeId : randomUUID();
-    const tools = openRouterTools({ projectId, runId, folder, signal, log, memoryWritten, safe });
+    const tools = openRouterTools({ projectId, runId, folder, signal, log, memoryWritten, safe, steps: activity });
     const system = { role: 'system', content: `You are ${out.model} running through OpenRouter as a coding agent. Use the supplied tools to inspect and change the project.\n\n${systemAppend}` };
     const contextLimit = Math.floor((model?.context_length ?? DEFAULT_CONTEXT) * 0.75);
     const fixedTokens = estimateTokens(system) + estimateTokens(tools.definitions);
@@ -235,6 +248,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
         }
         let reply;
         try {
+          activity.promptSent(); // feat/activity-log: reading the model list was setup
           reply = await completeWithRetry({
             key, signal, touch: () => ctx.touch?.(), log, recordCost, budgetReached,
             body: { model: out.model, messages: [system, ...history], tools: tools.definitions, stream: true,

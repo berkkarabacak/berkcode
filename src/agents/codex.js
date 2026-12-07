@@ -12,6 +12,7 @@ import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
 import { describeToolUse, clip } from '../logFormat.js';
 import { redact } from '../redact.js';
+import { NO_STEPS, addUsage, codexStepKind, usageSince } from '../activity.js';
 
 /** Extra rules for Codex, on top of the app's standing rules. */
 export const CODEX_RULES = [
@@ -73,10 +74,21 @@ function stderrProblem(stderr) {
 }
 
 /**
+ * The token counters of a turn.completed event. Codex reports the thread's running totals (its total token usage,
+ * also after "exec resume"), so a run counts the difference to the previous reading of the same thread.
+ */
+function codexUsage(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const n = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+  return { input: n(usage.input_tokens), output: n(usage.output_tokens), reasoning: n(usage.reasoning_output_tokens), cached: n(usage.cached_input_tokens) };
+}
+
+/**
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true }) {
+export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+  steps = NO_STEPS, usageBaseline = null }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = codexCommand();
   if (!cmd) {
@@ -137,12 +149,27 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     }
   };
 
-  const seen = new Map();
+  // Codex numbers its items per "codex exec" process, and every turn is a new process: item ids repeat from turn to
+  // turn. So what was seen is kept per turn, and a step's key is the turn's number with the item id.
+  let seen = new Map();
+  let turnNo = 0;
+  // When the previous event of this turn arrived: thinking runs from there to the arrival of a reasoning item.
+  let lastEventAt = Date.now();
+  const stepKey = (item) => `${turnNo}:${item.id}`;
+  const startStep = (item, entry) => steps.start({ key: stepKey(item), kind: codexStepKind(item), label: entry?.content, logSeq: entry?.seq });
   const onItem = (phase, item) => {
     if (!item?.id) return;
     const state = seen.get(item.id) ?? {};
     seen.set(item.id, state);
     const done = phase === 'item.completed';
+    if (item.type === 'reasoning') {
+      if (done) {
+        steps.thinking(lastEventAt, Date.now());
+        lastEventAt = Date.now();
+      }
+    } else {
+      lastEventAt = Date.now();
+    }
     switch (item.type) {
       case 'agent_message':
         if (done && item.text?.trim()) {
@@ -154,21 +181,26 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
         if (!state.logged) {
           state.logged = true;
           step();
-          log('tool', `$ ${clip(String(item.command ?? ''), 800)}`);
+          startStep(item, log('tool', `$ ${clip(String(item.command ?? ''), 800)}`));
         }
         if (done && !state.done) {
           state.done = true;
           const output = String(item.aggregated_output ?? '').trim();
           const failed = item.status === 'failed' || (item.exit_code != null && item.exit_code !== 0);
           const text = `${output}${failed && item.exit_code != null ? `\n(exit code ${item.exit_code})` : ''}`.trim();
-          if (text) log(failed ? 'tool_error' : 'tool_result', clip(text, 1500));
+          const result = text ? log(failed ? 'tool_error' : 'tool_result', clip(text, 1500)) : null;
+          steps.end(stepKey(item), { status: failed ? 'failed' : 'ok', exitCode: item.exit_code ?? null, outputChars: String(item.aggregated_output ?? '').length, resultSeq: result?.seq });
         }
         break;
       case 'file_change':
         if (!state.logged) {
           state.logged = true;
           step();
-          log('tool', describeChanges(item, folder));
+          startStep(item, log('tool', describeChanges(item, folder)));
+        }
+        if (done && !state.done) {
+          state.done = true;
+          steps.end(stepKey(item), { status: item.status === 'failed' ? 'failed' : 'ok' });
         }
         break;
       case 'mcp_tool_call':
@@ -176,18 +208,24 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
           state.logged = true;
           step();
           const entry = describeMcpCall(item);
-          log(entry.type, entry.content);
+          startStep(item, log(entry.type, entry.content));
         }
         if (done && !state.done) {
           state.done = true;
-          if (item.status === 'failed' || item.error) log('tool_error', clip(String(item.error?.message ?? 'The tool call failed.'), 1500));
+          const failed = item.status === 'failed' || Boolean(item.error);
+          const result = failed ? log('tool_error', clip(String(item.error?.message ?? 'The tool call failed.'), 1500)) : null;
+          steps.end(stepKey(item), { status: failed ? 'failed' : 'ok', resultSeq: result?.seq });
         }
         break;
       case 'web_search':
         if (!state.logged) {
           state.logged = true;
           step();
-          log('tool', `Web search "${clip(String(item.query ?? ''), 300)}"`);
+          startStep(item, log('tool', `Web search "${clip(String(item.query ?? ''), 300)}"`));
+        }
+        if (done && !state.done) {
+          state.done = true;
+          steps.end(stepKey(item), { status: item.status === 'failed' ? 'failed' : 'ok' });
         }
         break;
       case 'todo_list': {
@@ -213,7 +251,10 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
   /** One prompt: a "codex exec" process. Resolves when it has ended, with what it reported. */
   const runTurn = (text, threadId) =>
     new Promise((resolve) => {
-      const turn = { threadId: null, started: false, completed: false, failed: null, lastError: null, stderr: '' };
+      const turn = { threadId: null, started: false, completed: false, failed: null, lastError: null, stderr: '', usage: null };
+      seen = new Map();
+      turnNo++;
+      lastEventAt = Date.now();
       const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant.url, instructions, resumeId: threadId })], {
         cwd: folder,
         env,
@@ -244,6 +285,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
         ctx.touch?.();
         switch (ev.type) {
           case 'thread.started':
+            steps.promptSent(); // feat/activity-log: the CLI is up and has the prompt; its start-up was setup
             turn.threadId = ev.thread_id ?? null;
             if (threadId && turn.threadId && turn.threadId !== threadId) {
               // A new session instead of the one asked for: it would work from the short follow-up message alone,
@@ -261,6 +303,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
             break;
           case 'turn.started':
             turn.started = true;
+            lastEventAt = Date.now();
             break;
           case 'item.started':
           case 'item.updated':
@@ -269,6 +312,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
             break;
           case 'turn.completed':
             turn.completed = true;
+            turn.usage = codexUsage(ev.usage);
             break;
           case 'turn.failed':
             turn.failed = String(ev.error?.message ?? 'The turn failed.');
@@ -333,8 +377,19 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     // A fresh session (also when continuing the old one failed) needs the full first prompt with the memory snapshot.
     let text = resumeId ? prompt : freshPrompt;
     let first = true;
+    const threadTotals = new Map();
     while (text && !ctx.stopReason) {
       const turn = await runTurn(text, threadId);
+      // The turn has ended: its steps that never reported an end end now. Its tokens: what the thread used since the
+      // previous reading (in this run, or at the end of the run that left this thread).
+      steps.closeOpen();
+      const thread = turn.threadId ?? threadId;
+      if (turn.usage && thread) {
+        const previous = threadTotals.get(thread) ?? (usageBaseline?.session === thread ? usageBaseline : null);
+        out.usage = addUsage(out.usage ?? {}, usageSince(turn.usage, previous));
+        threadTotals.set(thread, turn.usage);
+        out.sessionUsage = { session: thread, ...turn.usage };
+      }
       const usageLimit = turn.completed ? null : limitOf(turn);
       if (first && threadId && (turn.switched || !turn.started) && !ctx.stopReason) {
         const reason = turn.switched ? `Codex opened a new session instead of ${threadId}` : problemOf(turn);

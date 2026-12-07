@@ -4,6 +4,7 @@ import { getSetting, setSetting } from './settings.js';
 import { startRun, activeRunCount } from './runner.js';
 import { emit } from './events.js';
 import { db, checkpoint } from './db.js';
+import { noteBeat } from './activity.js';
 
 const jobs = new Map();
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -163,6 +164,7 @@ export function startScheduler() {
     setTimeout(() => fire(project.id), 10_000);
   }
   const beat = () => {
+    noteBeat(); // feat/activity-log: a long pause since the last beat (sleep, hibernate) is app downtime
     setSetting('heartbeat', new Date().toISOString());
     if (!activeRunCount()) checkpoint();
   };

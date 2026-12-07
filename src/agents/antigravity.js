@@ -6,6 +6,7 @@ import {
   restoreAntigravityToken, saveAntigravityToken, openAntigravity, initializeAntigravity, closeAntigravity,
 } from './antigravityInfo.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
+import { NO_STEPS, acpStepKind, acpThinking } from '../activity.js';
 import { antigravityUsageLimit } from './usageLimit.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
@@ -18,7 +19,7 @@ const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_req
 
 export async function runAntigravityConversation({
   ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
-  onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+  onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
     turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
@@ -48,6 +49,7 @@ export async function runAntigravityConversation({
   let lastFlush = Date.now();
   let planText = '';
   const calls = new Map();
+  const thoughts = acpThinking(activity);
 
   function flush() {
     const text = responseBuffer.trim();
@@ -63,7 +65,8 @@ export async function runAntigravityConversation({
     if (call.logged) return;
     call.logged = true;
     const entry = describeAcpTool(call);
-    emit(entry.type, entry.content);
+    const logged = emit(entry.type, entry.content);
+    activity.describe(call.toolCallId, { label: logged?.content, logSeq: logged?.seq, kind: acpStepKind(call.kind, call.title, entry.type) });
   }
 
   function onNotification(method, params) {
@@ -71,6 +74,7 @@ export async function runAntigravityConversation({
     const u = params.update;
     if (!u) return;
     if (ACTIVITY.has(u.sessionUpdate)) ctx.touch?.();
+    thoughts.see(u.sessionUpdate);
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
         if (u.content?.type === 'text') responseBuffer += u.content.text;
@@ -82,7 +86,10 @@ export async function runAntigravityConversation({
         steps++;
         const call = { ...u };
         calls.set(u.toolCallId, call);
+        activity.start({ key: u.toolCallId, kind: acpStepKind(u.kind, u.title) });
         if (hasInput(u.rawInput)) logCall(call);
+        // Announced when it had already ended: its step starts and ends at once.
+        if (u.status === 'completed' || u.status === 'failed') activity.end(u.toolCallId, { status: u.status === 'failed' ? 'failed' : 'ok' });
         if (limited && limits.maxTurns && steps > limits.maxTurns && !stepLimit && !ctx.stopReason) {
           stepLimit = true;
           log('warning', `The step limit (${limits.maxTurns} steps) was reached, so the session is being stopped.`);
@@ -102,7 +109,8 @@ export async function runAntigravityConversation({
         if ((u.status === 'completed' || u.status === 'failed') && !call?.done) {
           if (call) call.done = true;
           const text = toolResultText(u);
-          if (text) emit(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(safe(text), 1500));
+          const result = text ? emit(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(safe(text), 1500)) : null;
+          activity.end(u.toolCallId, { status: u.status === 'failed' ? 'failed' : 'ok', outputChars: text.length, resultSeq: result?.seq });
         }
         break;
       }
@@ -219,6 +227,7 @@ export async function runAntigravityConversation({
     while (text && !ctx.stopReason) {
       let response, failure;
       try {
+        activity.promptSent(); // feat/activity-log: start-up and session load were setup
         response = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
       } catch (err) {
         failure = err;
@@ -227,6 +236,9 @@ export async function runAntigravityConversation({
       for (const call of calls.values()) logCall(call);
       calls.clear();
       flush();
+      // The turn is over: steps that never reported an end end now.
+      thoughts.flush();
+      activity.closeOpen();
       const usageLimit = antigravityUsageLimit(failure ?? response);
       const outcome = stepLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' :
         failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';

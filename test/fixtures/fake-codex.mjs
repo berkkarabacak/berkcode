@@ -8,7 +8,8 @@
 // FAKE_CODEX_APPSERVER=broken (the app server stops at once).
 // Markers in the prompt: [fake:answer], [fake:echo] <text> (reply "Echo <n>: <text>", n counting per thread),
 // [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:hang], [fake:loop], [fake:fail], [fake:usage-limit],
-// [fake:no-progress].
+// [fake:no-progress]. Activity log: [fake:activity] with [fake:think-ms=<ms>] and [fake:step-ms=<ms>] (see the
+// "activity markers" block). turn.completed reports the thread's running token totals, like the real CLI.
 // Output ends by itself (no process.exit), so nothing written to a pipe is lost.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -140,7 +141,21 @@ function command(line, output, exitCode = 0) {
 }
 
 const message = (text) => emit({ type: 'item.completed', item: { id: nextId(), type: 'agent_message', text } });
-const completed = () => emit({ type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 80, reasoning_output_tokens: 20 } });
+// The thread of this exec (its running token totals are kept in the threads file).
+let usageThread = null;
+const TURN_USAGE = { input_tokens: 1200, cached_input_tokens: 100, cache_write_input_tokens: 0, output_tokens: 80, reasoning_output_tokens: 20 };
+const completed = () => {
+  let usage = TURN_USAGE;
+  if (usageThread) {
+    const threads = loadThreads();
+    const thread = threads[usageThread] ?? {};
+    const before = thread.usage ?? {};
+    usage = Object.fromEntries(Object.entries(TURN_USAGE).map(([k, v]) => [k, (before[k] ?? 0) + v]));
+    threads[usageThread] = { ...thread, usage };
+    saveThreads(threads);
+  }
+  emit({ type: 'turn.completed', usage });
+};
 
 function failTurn(text, fields = {}) {
   emit({ type: 'error', message: text });
@@ -186,8 +201,25 @@ async function exec() {
     threads[threadId] = { cwd, echoes: 0 };
     saveThreads(threads);
   }
+  usageThread = threadId;
   emit({ type: 'thread.started', thread_id: threadId });
   emit({ type: 'turn.started' });
+  // activity markers: thinking time, then one command that takes a while (item ids restart at item_0 in every exec,
+  // like the real CLI).
+  if (prompt.includes('[fake:activity]')) {
+    const think = prompt.match(/\[fake:think-ms=(\d+)\]/);
+    if (think) {
+      await sleep(Number(think[1]));
+      emit({ type: 'item.completed', item: { id: nextId(), type: 'reasoning', text: 'Thinking.' } });
+    }
+    const stepMs = Number(prompt.match(/\[fake:step-ms=(\d+)\]/)?.[1] ?? 0);
+    const id = nextId();
+    emit({ type: 'item.started', item: { id, type: 'command_execution', command: 'npm test', aggregated_output: '', status: 'in_progress' } });
+    await sleep(stepMs);
+    emit({ type: 'item.completed', item: { id, type: 'command_execution', command: 'npm test', aggregated_output: 'ok', exit_code: 0, status: 'completed' } });
+    message('Activity done.');
+    return completed();
+  }
   // Like a model thinking before its first step; the app stops a switched session before that.
   if (switched) await sleep(3000);
   if (prompt.startsWith('The app restarted while you were working.')) {

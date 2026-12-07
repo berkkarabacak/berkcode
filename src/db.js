@@ -408,6 +408,78 @@ if (opened.recovered) {
   db.prepare("INSERT INTO settings(key, value) VALUES ('db_recovered', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(opened.recovered));
 }
 
+// feat/activity-log: the detailed activity log (src/activity.js). Only additions, so older code keeps working on it.
+// One row per step an agent took (a command, an edit, a memory call…): when it started and ended, never its output.
+db.exec(`CREATE TABLE IF NOT EXISTS run_steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL,
+  turn INTEGER NOT NULL DEFAULT 1,
+  call_key TEXT,
+  kind TEXT NOT NULL,
+  label TEXT,
+  is_test INTEGER NOT NULL DEFAULT 0,
+  log_seq INTEGER,
+  result_seq INTEGER,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  duration_ms INTEGER,
+  status TEXT,
+  exit_code INTEGER,
+  output_chars INTEGER
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS run_steps_run ON run_steps(run_id, id)');
+db.exec('CREATE INDEX IF NOT EXISTS run_steps_started ON run_steps(started_at)');
+// Steps still open: few, and only looked at after a restart.
+db.exec('CREATE INDEX IF NOT EXISTS run_steps_open ON run_steps(run_id) WHERE ended_at IS NULL');
+// How each run spent its time, what it used and why it ended (written after the run's own final update).
+for (const [column, definition] of [
+  ['agent_started_at', 'TEXT'], ['agent_ended_at', 'TEXT'], ['setup_ms', 'INTEGER'], ['tool_ms', 'INTEGER'], ['test_ms', 'INTEGER'],
+  ['thinking_ms', 'INTEGER'], ['model_ms', 'INTEGER'], ['tool_calls', 'INTEGER'], ['tool_errors', 'INTEGER'],
+  ['input_tokens', 'INTEGER'], ['output_tokens', 'INTEGER'], ['reasoning_tokens', 'INTEGER'], ['cached_tokens', 'INTEGER'],
+  ['queue_wait_ms', 'INTEGER'], ['end_reason', 'TEXT'],
+]) addColumnIfMissing('runs', column, definition);
+// The agent session's own token counters at the end of the last run, so a resumed session counts only its new tokens.
+// Runtime state: not in the backup.
+addColumnIfMissing('projects', 'session_usage_json', 'TEXT');
+// Queue wait: the time a message waited for its turn, without the time it was held. Triggers keep the hold time for
+// every way a message is held or released, and stamp each delivery from the queue row that still exists then.
+addColumnIfMissing('chat_queue', 'held_at', 'TEXT');
+addColumnIfMissing('chat_queue', 'held_ms', 'INTEGER NOT NULL DEFAULT 0');
+addColumnIfMissing('chat_queue_deliveries', 'queued_at', 'TEXT');
+addColumnIfMissing('chat_queue_deliveries', 'delivered_at', 'TEXT');
+addColumnIfMissing('chat_queue_deliveries', 'held_ms', 'INTEGER');
+addColumnIfMissing('mcp_tickets', 'created_at', 'TEXT');
+db.exec(`
+CREATE TRIGGER IF NOT EXISTS chat_queue_held_insert AFTER INSERT ON chat_queue WHEN new.held_reason IS NOT NULL BEGIN
+  UPDATE chat_queue SET held_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS chat_queue_held AFTER UPDATE OF held_reason ON chat_queue
+  WHEN old.held_reason IS NULL AND new.held_reason IS NOT NULL BEGIN
+  UPDATE chat_queue SET held_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS chat_queue_released AFTER UPDATE OF held_reason ON chat_queue
+  WHEN old.held_reason IS NOT NULL AND new.held_reason IS NULL BEGIN
+  UPDATE chat_queue SET held_at = NULL, held_ms = held_ms + COALESCE(MAX(0, CAST(ROUND(
+    (julianday('now') - julianday(COALESCE(old.held_at, old.created_at))) * 86400000) AS INTEGER)), 0)
+  WHERE id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS chat_queue_delivery_times AFTER INSERT ON chat_queue_deliveries BEGIN
+  UPDATE chat_queue_deliveries SET
+    delivered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+    queued_at = (SELECT q.created_at FROM chat_queue q WHERE q.id = new.queue_id),
+    held_ms = (SELECT q.held_ms + COALESCE(MAX(0, CAST(ROUND(
+      (julianday('now') - julianday(q.held_at)) * 86400000) AS INTEGER)), 0) FROM chat_queue q WHERE q.id = new.queue_id)
+  WHERE queue_id = new.queue_id;
+END;
+CREATE TRIGGER IF NOT EXISTS mcp_tickets_created AFTER INSERT ON mcp_tickets WHEN new.created_at IS NULL BEGIN
+  UPDATE mcp_tickets SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = new.id;
+END;
+`);
+// When the app started, stopped, or was asleep: tells idle time apart from time the app was not running.
+db.exec('CREATE TABLE IF NOT EXISTS app_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT)');
+db.exec('CREATE INDEX IF NOT EXISTS app_events_at ON app_events(at)');
+
 /**
  * Folds the write-ahead log back into app.db, so that app.db alone holds all data. Done when idle: a copy of
  * the app folder made while the app is running then still has a complete, consistent database.

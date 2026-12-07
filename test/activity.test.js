@@ -1,0 +1,530 @@
+// feat/activity-log: the detailed activity log (src/activity.js): steps, run timing, tokens, end reasons, queue wait
+// and app up/down events. Every agent is a stand-in from test/fixtures, and OpenRouter is a local test server.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const cli = (agent) => path.join(root, 'test', 'fixtures', `fake-${agent}.mjs`);
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-activity-'));
+const data = path.join(tmp, 'data');
+const agyHome = path.join(data, 'antigravity');
+fs.mkdirSync(path.join(agyHome, 'antigravity-cli'), { recursive: true });
+fs.writeFileSync(path.join(agyHome, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ auth_method: 'oauth-personal', token: { fixture: 'main' } }));
+
+// A local stand-in for OpenRouter: the first request asks for one tool call, the second answers.
+const openRouterRequests = [];
+const openRouter = http.createServer(async (req, res) => {
+  if (req.url.startsWith('/models?')) {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ data: [{ id: 'fixture/activity', supported_parameters: ['tools'], context_length: 100_000 }] }));
+    return;
+  }
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const { messages } = JSON.parse(body);
+  openRouterRequests.push(messages);
+  res.setHeader('content-type', 'text/event-stream');
+  const send = (event) => res.write(`data: ${JSON.stringify({ id: `gen-${openRouterRequests.length}`, ...event })}\n\n`);
+  if (!messages.some((m) => m.role === 'tool')) {
+    send({ choices: [{ index: 0, delta: { role: 'assistant', content: null, tool_calls: [
+      { index: 0, id: 'call_list', type: 'function', function: { name: 'List', arguments: JSON.stringify({ path: '.' }) } },
+    ] }, finish_reason: 'tool_calls' }] });
+    send({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 10, cost: 0,
+      completion_tokens_details: { reasoning_tokens: 3 }, prompt_tokens_details: { cached_tokens: 5 } } });
+  } else {
+    send({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Listed.' }, finish_reason: 'stop' }] });
+    send({ choices: [], usage: { prompt_tokens: 70, completion_tokens: 5, cost: 0 } });
+  }
+  res.end('data: [DONE]\n\n');
+});
+await new Promise((resolve) => openRouter.listen(0, '127.0.0.1', resolve));
+
+Object.assign(process.env, {
+  RUNNER_SERVER: '',
+  RUNNER_DATA_DIR: data,
+  RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'),
+  FAKE_CODEX_STATE: tmp,
+  FAKE_KIMI_STATE: tmp,
+  FAKE_AGY_STATE: tmp,
+  RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, cli('codex')]),
+  RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, cli('kimi')]),
+  RUNNER_KIMI_QUIET_MS: '300',
+  RUNNER_ANTIGRAVITY_HOME: agyHome,
+  RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, cli('agy')]),
+  RUNNER_CLAUDE_CLI: cli('claude'),
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:1',
+  RUNNER_OPENROUTER_BASE_URL: `http://127.0.0.1:${openRouter.address().port}`,
+});
+delete process.env.RUNNER_CODEX_HOME;
+
+const express = (await import('express')).default;
+const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
+const { createProject, getProject, updateProject } = await import('../src/projects.js');
+const { ensureStandardEntries } = await import('../src/memory.js');
+const { startRun, activeRunId, sendMessage, queueMessage, releaseQueued } = await import('../src/runner.js');
+const { setSetting } = await import('../src/settings.js');
+const { db } = await import('../src/db.js');
+const activity = await import('../src/activity.js');
+
+const app = express();
+app.use(express.json({ limit: '5mb' }));
+mountMemoryMcp(app);
+const server = await new Promise((resolve) => {
+  const s = app.listen(0, '127.0.0.1', () => resolve(s));
+});
+setServerPort(server.address().port);
+
+after(() => {
+  server.close();
+  openRouter.close();
+  openRouter.closeAllConnections();
+  db.close();
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    /* ignore */
+  }
+});
+
+function newProject(name, agent, extra = {}) {
+  const folder = path.join(tmp, name);
+  fs.mkdirSync(folder, { recursive: true });
+  const project = createProject({ name, folder, agent, task_prompt: extra.task ?? 'Keep going.', schedule: { type: 'interval', minutes: 30 }, model: extra.model });
+  if (extra.turn_limit) updateProject(project.id, { turn_limit: extra.turn_limit });
+  ensureStandardEntries(project.id);
+  return getProject(project.id);
+}
+
+async function waitIdle(projectId) {
+  for (let i = 0; i < 400 && activeRunId(projectId); i++) await sleep(100);
+  assert.equal(activeRunId(projectId), null, 'run did not finish in time');
+}
+
+const run = (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId);
+const stepsOf = (runId) => db.prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY id').all(runId);
+const logsOf = (runId) => db.prepare('SELECT seq, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(runId);
+const span = (step) => Date.parse(step.ended_at) - Date.parse(step.started_at);
+
+function assertTimingParts(r) {
+  for (const field of ['setup_ms', 'tool_ms', 'test_ms', 'model_ms']) assert.ok(Number.isInteger(r[field]) && r[field] >= 0, `${field}: ${r[field]}`);
+  assert.ok(r.agent_started_at && r.agent_ended_at && r.agent_started_at <= r.agent_ended_at);
+  const agentMs = Date.parse(r.agent_ended_at) - Date.parse(r.agent_started_at);
+  assert.ok(r.tool_ms <= agentMs + 1, `tool ${r.tool_ms} > agent ${agentMs}`);
+  assert.ok(r.test_ms <= r.tool_ms);
+}
+
+// ---------- Pure parts ----------
+
+test('unionMs counts overlapping and parallel intervals once and clips them to the window', () => {
+  assert.equal(activity.unionMs([]), 0);
+  assert.equal(activity.unionMs([[0, 10], [20, 30]]), 20);
+  assert.equal(activity.unionMs([[0, 10], [5, 15]]), 15);
+  assert.equal(activity.unionMs([[0, 100], [10, 20], [30, 40]]), 100);
+  assert.equal(activity.unionMs([[20, 30], [0, 10], [10, 20]]), 30);
+  assert.equal(activity.unionMs([[0, 100]], 20, 50), 30);
+  assert.equal(activity.unionMs([[0, 10], [5, NaN], [30, 20]]), 10);
+});
+
+test('isTestCommand finds test runs and leaves other commands alone', () => {
+  for (const label of [
+    '$ npm test', '$ npm run test', '$ npm run test:unit', '$ pnpm test', '$ yarn test --watch=false', 'PS> npm test',
+    '$ node --test test/activity.test.js', '$ node --test-reporter=spec --test', '$ pytest -q', '$ python -m pytest tests/',
+    '$ npx jest', '$ npx vitest run', '$ npx playwright test', '$ go test ./...', '$ cargo test', '$ cd app && npm test',
+    '$ CI=1 npm test', '$ timeout 120 npm test', '$ node scripts/run-browsers.mjs', '$ node tools/browser-home.cjs',
+    '$ git add . ; npm test',
+  ]) assert.equal(activity.isTestCommand(label), true, label);
+  for (const label of [
+    '$ cat jest.config.js', '$ grep -r pytest .', '$ npm install', '$ npm run build', '$ echo npm test is next',
+    '$ node server.js', '$ ls test', '$ git commit -m "fix tests"', '$ npm run lint', '$ vim vitest.config.ts', null, '',
+  ]) assert.equal(activity.isTestCommand(label), false, String(label));
+});
+
+test('step kinds and labels', () => {
+  assert.equal(activity.toolStepKind('Bash'), 'command');
+  assert.equal(activity.toolStepKind('Shell'), 'command');
+  assert.equal(activity.toolStepKind('Edit'), 'edit');
+  assert.equal(activity.toolStepKind('Grep'), 'search');
+  assert.equal(activity.toolStepKind('mcp__agent_memory__memory'), 'memory');
+  assert.equal(activity.toolStepKind('mcp__github__get_issue'), 'mcp');
+  assert.equal(activity.toolStepKind('TodoWrite'), null);
+  assert.equal(activity.acpStepKind('execute', 'Shell'), 'command');
+  assert.equal(activity.acpStepKind('other', 'mcp__agent_memory__memory'), 'memory');
+  assert.equal(activity.acpStepKind('fetch', 'x'), 'web');
+  assert.equal(activity.codexStepKind({ type: 'reasoning' }), null);
+  assert.equal(activity.codexStepKind({ type: 'mcp_tool_call', server: 'agent_memory' }), 'memory');
+  assert.equal(activity.stepLabel(`$ echo one\nsecond line ${'x'.repeat(300)}`), '$ echo one');
+  assert.equal(activity.stepLabel('x'.repeat(300)).length, 200);
+  assert.equal(activity.stepLabel('$ curl -H "Authorization: Bearer sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"').includes('abcdefghijklmnop'), false);
+});
+
+test('token deltas: a counter that went down means the new reading is what was used', () => {
+  assert.deepEqual(activity.usageSince({ input: 300, output: 30 }, { input: 100, output: 10 }), { input: 200, output: 20 });
+  assert.deepEqual(activity.usageSince({ input: 50, output: 5 }, { input: 100, output: 10 }), { input: 50, output: 5 });
+  assert.deepEqual(activity.usageSince({ input: 50 }, null), { input: 50 });
+  assert.deepEqual(activity.addUsage({ input: 1 }, { input: 2, output: 3, reasoning: undefined }), { input: 3, output: 3 });
+});
+
+test('runEndReason maps how a run ended', () => {
+  const r = activity.runEndReason;
+  assert.equal(r({ status: 'success' }), 'success');
+  assert.equal(r({ status: 'stopped', stopReason: 'stopped' }), 'stopped');
+  assert.equal(r({ status: 'failed', stopReason: 'timeout' }), 'time_limit');
+  assert.equal(r({ status: 'failed', stopReason: 'stuck' }), 'stuck');
+  assert.equal(r({ status: 'failed', stopReason: 'looping' }), 'loop');
+  assert.equal(r({ status: 'interrupted', stopReason: 'shutdown' }), 'interrupted');
+  assert.equal(r({ status: 'limit_reached', quotaMessage: 'resting' }), 'usage_limit');
+  assert.equal(r({ status: 'limit_reached', outcome: 'max_turns' }), 'step_limit');
+  assert.equal(r({ status: 'limit_reached', outcome: 'max_budget' }), 'budget');
+  assert.equal(r({ status: 'failed', error: 'No Kimi account is signed in. Open Settings to check your sign-in.' }), 'auth');
+  assert.equal(r({ status: 'failed', error: 'The agent stopped unexpectedly.' }), 'error');
+});
+
+// ---------- Agents ----------
+
+test('ChatGPT: two turns with reused item ids are two steps, timed, with thinking and token deltas', async () => {
+  const project = newProject('codex-activity', 'codex');
+  const started = sendMessage(project.id, '[fake:activity] [fake:think-ms=500] [fake:step-ms=700] first');
+  await sleep(200);
+  assert.equal(sendMessage(project.id, '[fake:activity] [fake:step-ms=300] second').queued, true);
+  await waitIdle(project.id);
+  const r = run(started.runId);
+  assert.equal(r.status, 'success', r.error);
+  assert.equal(r.end_reason, 'success');
+  const steps = stepsOf(r.id);
+  // Both turns' commands are item_0 in their own codex process: still two steps, one per turn.
+  assert.deepEqual(steps.map((s) => [s.turn, s.call_key, s.kind, s.label, s.is_test, s.status, s.exit_code]), [
+    [1, '1:item_1', 'command', '$ npm test', 1, 'ok', 0],
+    [2, '2:item_0', 'command', '$ npm test', 1, 'ok', 0],
+  ]);
+  const logs = logsOf(r.id);
+  for (const step of steps) {
+    assert.equal(logs.find((l) => l.seq === step.log_seq)?.content, '$ npm test');
+    assert.equal(logs.find((l) => l.seq === step.result_seq)?.type, 'tool_result');
+    assert.equal(step.duration_ms, span(step));
+  }
+  assert.ok(steps[0].duration_ms >= 650 && steps[0].duration_ms < 700 + 3000, `step ${steps[0].duration_ms}`);
+  assert.ok(steps[1].duration_ms >= 250 && steps[1].duration_ms < 300 + 3000, `step ${steps[1].duration_ms}`);
+  assertTimingParts(r);
+  assert.equal(r.tool_calls, 2);
+  assert.equal(r.tool_errors, 0);
+  assert.ok(r.tool_ms >= 900 && r.tool_ms < 1000 + 3000, `tool ${r.tool_ms}`);
+  assert.equal(r.test_ms, r.tool_ms);
+  assert.ok(r.thinking_ms >= 450 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}, model ${r.model_ms}`);
+  // Codex reports the thread's running totals (1200 input per turn in the stand-in): the run counts what it used.
+  assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [2400, 160, 40, 200]);
+  const saved = JSON.parse(getProject(project.id).session_usage_json);
+  assert.equal(saved.session, r.session_id);
+  assert.equal(saved.input, 2400);
+
+  // The next run resumes the same thread: only its own tokens count.
+  const next = sendMessage(project.id, '[fake:activity] third');
+  await waitIdle(project.id);
+  const r2 = run(next.runId);
+  assert.equal(r2.status, 'success', r2.error);
+  assert.equal(r2.session_id, r.session_id);
+  assert.deepEqual([r2.input_tokens, r2.output_tokens], [1200, 80]);
+  assert.equal(JSON.parse(getProject(project.id).session_usage_json).input, 3600);
+});
+
+test('Kimi: parallel steps count once in tool time, and thinking bursts are timed', async () => {
+  const project = newProject('kimi-activity', 'kimi');
+  const started = sendMessage(project.id, '[fake:activity] [fake:parallel] [fake:think-ms=400] [fake:step-ms=600]');
+  await waitIdle(project.id);
+  const r = run(started.runId);
+  assert.equal(r.status, 'success', r.error);
+  const steps = stepsOf(r.id);
+  assert.deepEqual(steps.map((s) => [s.kind, s.is_test, s.status]), [['command', 1, 'ok'], ['command', 1, 'ok']]);
+  assert.deepEqual(steps.map((s) => s.label), ['$ npm test -- part1', '$ npm test -- part2']);
+  const sum = steps.reduce((total, s) => total + s.duration_ms, 0);
+  assertTimingParts(r);
+  assert.ok(r.tool_ms >= 550 && r.tool_ms < sum - 300, `union ${r.tool_ms}, sum ${sum}`);
+  assert.ok(r.thinking_ms >= 350 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}, model ${r.model_ms}`);
+  // Kimi's start-up and session load are setup: the agent's time starts with the prompt.
+  const sessionLine = logsOf(r.id).find((l) => l.type === 'system' && /^Kimi started a new session/.test(l.content));
+  assert.ok(sessionLine, 'no session line');
+  const sessionTs = db.prepare('SELECT ts FROM run_logs WHERE run_id = ? AND seq = ?').get(r.id, sessionLine.seq).ts;
+  assert.ok(r.agent_started_at >= sessionTs, `${r.agent_started_at} < ${sessionTs}`);
+  assert.ok(Math.abs(r.setup_ms - (Date.parse(r.agent_started_at) - Date.parse(r.started_at))) < 250, `setup ${r.setup_ms}`);
+  // Kimi's quiet wait after its answer is not model time.
+  const agentMs = Date.parse(r.agent_ended_at) - Date.parse(r.agent_started_at);
+  assert.ok(r.model_ms + r.tool_ms < agentMs, `model ${r.model_ms} + tool ${r.tool_ms} vs agent ${agentMs}`);
+  assert.equal(r.input_tokens, null);
+});
+
+test('Antigravity: each tool call is a step', async () => {
+  const project = newProject('agy-activity', 'antigravity');
+  const started = sendMessage(project.id, '[fake:steps] Loop.');
+  await waitIdle(project.id);
+  const r = run(started.runId);
+  assert.equal(r.status, 'success', r.error);
+  const steps = stepsOf(r.id);
+  assert.equal(steps.length, 10);
+  assert.ok(steps.every((s) => s.kind === 'read' && s.status === 'ok' && s.ended_at && s.label));
+  assert.equal(r.tool_calls, 10);
+  assertTimingParts(r);
+});
+
+test('Claude: tool steps from tool_use and tool_result, thinking, and the last result\'s token totals', async () => {
+  setSetting('api_key', 'sk-ant-fixture-only');
+  const project = newProject('claude-activity', 'claude');
+  const started = sendMessage(project.id, '[fake:activity] [fake:tools] [fake:think-ms=300] [fake:step-ms=400]');
+  await sleep(150);
+  assert.equal(sendMessage(project.id, 'and once more').queued, true);
+  await waitIdle(project.id);
+  const r = run(started.runId);
+  assert.equal(r.status, 'success', r.error);
+  const steps = stepsOf(r.id);
+  // The to-do list is not a step; the second turn runs no tools.
+  assert.deepEqual(steps.map((s) => [s.turn, s.call_key, s.kind, s.label, s.is_test, s.status]), [
+    [1, 'toolu_1', 'command', '$ npm test', 1, 'failed'],
+    [1, 'toolu_2', 'read', 'Read README.md', 0, 'ok'],
+  ]);
+  assert.ok(steps.every((s) => s.duration_ms >= 350), JSON.stringify(steps));
+  assertTimingParts(r);
+  assert.equal(r.tool_calls, 2);
+  assert.equal(r.tool_errors, 1);
+  assert.ok(r.test_ms >= 350);
+  assert.ok(r.thinking_ms >= 250 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}`);
+  // Each result carries the session's running total: two turns of 160 input tokens are 320, not 160 + 320.
+  assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [320, 40, null, 100]);
+});
+
+test('OpenRouter: a tool call is a step, and every request\'s tokens are added up', async () => {
+  setSetting('openrouter_key', 'sk-or-fixture-only');
+  const project = newProject('openrouter-activity', 'openrouter', { model: 'fixture/activity' });
+  fs.writeFileSync(path.join(project.folder, 'notes.txt'), 'hello');
+  const started = sendMessage(project.id, 'List the files.');
+  await waitIdle(project.id);
+  const r = run(started.runId);
+  assert.equal(r.status, 'success', r.error);
+  const steps = stepsOf(r.id);
+  assert.deepEqual(steps.map((s) => [s.call_key, s.kind, s.status]), [['call_list', 'read', 'ok']]);
+  assert.match(steps[0].label, /^List /);
+  assert.ok(steps[0].output_chars > 0);
+  assert.equal(logsOf(r.id).find((l) => l.seq === steps[0].result_seq)?.type, 'tool_result');
+  assertTimingParts(r);
+  assert.equal(r.thinking_ms, null);
+  assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [120, 15, 3, 5]);
+});
+
+// ---------- End reasons and queue wait ----------
+
+test('end reasons: auth, skipped and step limit', async () => {
+  setSetting('api_key', '');
+  const claude = newProject('claude-no-key', 'claude');
+  const noKey = sendMessage(claude.id, 'hello');
+  await waitIdle(claude.id);
+  assert.equal(run(noKey.runId).end_reason, 'auth');
+  setSetting('api_key', 'sk-ant-fixture-only');
+
+  const loop = newProject('codex-loop-activity', 'codex', { task: 'Loop. [fake:loop]', turn_limit: 3 });
+  const looping = startRun(loop.id, 'manual');
+  const skipped = startRun(loop.id, 'schedule');
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(run(skipped.runId).end_reason, 'skipped');
+  await waitIdle(loop.id);
+  const r = run(looping.runId);
+  assert.equal(r.status, 'limit_reached', r.error);
+  assert.equal(r.end_reason, 'step_limit');
+  assert.ok(r.tool_calls >= 3);
+});
+
+test('queue wait leaves out the time a message was held', async () => {
+  const project = newProject('codex-queue', 'codex');
+  const first = sendMessage(project.id, '[fake:wait=1200] [fake:answer]');
+  const { item } = sendMessage(project.id, '[fake:answer] queued');
+  db.prepare("UPDATE chat_queue SET held_reason = 'test hold' WHERE id = ?").run(item.id);
+  await waitIdle(project.id);
+  await sleep(500);
+  assert.equal(releaseQueued(project.id, item.id), true);
+  await waitIdle(project.id);
+  const delivery = db.prepare('SELECT * FROM chat_queue_deliveries WHERE queue_id = ?').get(item.id);
+  assert.ok(delivery.queued_at && delivery.delivered_at);
+  const waited = Date.parse(delivery.delivered_at) - Date.parse(delivery.queued_at);
+  assert.ok(waited >= 1500, `waited ${waited}`);
+  assert.ok(delivery.held_ms >= 1400 && delivery.held_ms <= waited, `held ${delivery.held_ms}`);
+  const second = run(delivery.run_id);
+  assert.notEqual(second.id, first.runId);
+  assert.equal(delivery.seq, 1);
+  assert.ok(second.queue_wait_ms >= 0 && second.queue_wait_ms < 500, `queue wait ${second.queue_wait_ms}`);
+  assert.equal(run(first.runId).queue_wait_ms, null);
+});
+
+// ---------- App up and down ----------
+
+test('noteBeat and recordAppStart record app_gap only after a long pause', () => {
+  const events = () => db.prepare("SELECT kind, at, detail FROM app_events WHERE kind = 'app_gap' ORDER BY id").all();
+  const before = events().length;
+  const t0 = Date.parse('2026-12-01T10:00:00.000Z');
+  activity.noteBeat(t0);
+  activity.noteBeat(t0 + 60_000);
+  assert.equal(events().length, before);
+  activity.noteBeat(t0 + 60_000 + 600_000);
+  const gaps = events().slice(before);
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0].at, new Date(t0 + 660_000).toISOString());
+  assert.deepEqual(JSON.parse(gaps[0].detail), { from: new Date(t0 + 60_000).toISOString() });
+
+  activity.recordAppStart(new Date(t0).toISOString(), t0 + 120_000);
+  assert.equal(events().length, before + 1);
+  activity.recordAppStart(new Date(t0).toISOString(), t0 + 400_000);
+  assert.equal(events().length, before + 2);
+  const starts = db.prepare("SELECT detail FROM app_events WHERE kind = 'app_start' ORDER BY id DESC LIMIT 1").get();
+  assert.deepEqual(JSON.parse(starts.detail), { last_beat: new Date(t0).toISOString() });
+});
+
+test('after a restart, open steps end at the run\'s last sign of life', () => {
+  const project = newProject('cut-run', 'codex');
+  const iso = (ms) => new Date(ms).toISOString();
+  const t0 = Date.parse('2026-12-02T08:00:00.000Z');
+  const runId = Number(db.prepare(`INSERT INTO runs (project_id, trigger, started_at, status, agent, agent_started_at)
+    VALUES (?, 'manual', ?, 'running', 'codex', ?)`).run(project.id, iso(t0), iso(t0 + 2_000)).lastInsertRowid);
+  const insertStep = db.prepare(`INSERT INTO run_steps (run_id, project_id, turn, call_key, kind, label, is_test, started_at)
+    VALUES (?, ?, 1, ?, 'command', '$ npm test', 1, ?)`);
+  insertStep.run(runId, project.id, 'a', iso(t0 + 5_000));
+  insertStep.run(runId, project.id, 'b', iso(t0 + 50_000));
+  db.prepare("INSERT INTO run_logs (run_id, seq, ts, type, content) VALUES (?, 1, ?, 'tool', '$ npm test')").run(runId, iso(t0 + 30_000));
+  // The app's last beat came after the last log entry; it restarted hours later.
+  activity.closeInterruptedSteps(iso(t0 + 40_000));
+  const steps = stepsOf(runId);
+  assert.deepEqual(steps.map((s) => [s.status, s.ended_at, s.duration_ms]), [
+    ['interrupted', iso(t0 + 40_000), 35_000],
+    // A step that started after the last sign of life ends where it started.
+    ['interrupted', iso(t0 + 50_000), 0],
+  ]);
+  const r = run(runId);
+  assert.equal(r.end_reason, 'interrupted');
+  assert.equal(r.agent_ended_at, iso(t0 + 40_000));
+  assert.equal(r.setup_ms, 2_000);
+  assert.equal(r.tool_ms, 35_000);
+  assert.equal(r.test_ms, 35_000);
+  assert.equal(r.model_ms, 3_000);
+  // Nothing is left open, so a second start-up changes nothing.
+  activity.closeInterruptedSteps(iso(t0 + 90_000));
+  assert.deepEqual(stepsOf(runId).map((s) => s.ended_at), steps.map((s) => s.ended_at));
+  db.prepare("UPDATE runs SET status = 'interrupted', ended_at = ? WHERE id = ?").run(iso(t0 + 40_000), runId);
+});
+
+// ---------- The real server ----------
+
+test('the server records app_start, app_gap and app_stop, and closes a step a crash cut off', { timeout: 90_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-activity-app-'));
+  const appData = path.join(dir, 'data');
+  const home = path.join(appData, 'antigravity');
+  fs.mkdirSync(path.join(home, 'antigravity-cli'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
+  const children = [];
+  let output = '';
+  let port = 31000 + Math.floor(Math.random() * 4000);
+  t.after(async () => {
+    for (const { child, exited } of children) {
+      child.kill('SIGKILL');
+      await exited;
+    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const query = (sql, ...args) => {
+    const conn = new DatabaseSync(path.join(appData, 'app.db'));
+    try {
+      return conn.prepare(sql).all(...args);
+    } finally {
+      conn.close();
+    }
+  };
+  const until = async (check, description) => {
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      const result = await check();
+      if (result) return result;
+      await sleep(50);
+    }
+    assert.fail(`${description}\n${output}`);
+  };
+  async function start() {
+    const env = {
+      ...process.env,
+      RUNNER_DATA_DIR: appData,
+      RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
+      RUNNER_SERVER: '',
+      RUNNER_LAUNCHER: '1',
+      RUNNER_NO_TRAY: '1',
+      RUNNER_SHUTDOWN_GRACE_MS: '2000',
+      RUNNER_KIMI_QUIET_MS: '300',
+      RUNNER_ANTIGRAVITY_HOME: home,
+      FAKE_CODEX_STATE: dir,
+      FAKE_KIMI_STATE: dir,
+      FAKE_AGY_STATE: dir,
+    };
+    output = '';
+    const child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    children.push({ child, exited });
+    child.stdout.on('data', (d) => (output += d));
+    child.stderr.on('data', (d) => (output += d));
+    const info = await until(() => {
+      assert.equal(child.exitCode, null, output);
+      try {
+        const runtime = JSON.parse(fs.readFileSync(path.join(appData, 'runtime.json'), 'utf8'));
+        if (runtime.pid === child.pid) return runtime;
+      } catch {
+        /* starting */
+      }
+    }, 'The server did not start');
+    port = info.port;
+    const base = `http://127.0.0.1:${port}`;
+    const post = async (route, body) => {
+      const response = await fetch(new URL(route, base), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const json = await response.json();
+      assert.ok(response.ok, JSON.stringify(json));
+      return json;
+    };
+    return {
+      post,
+      crash: async () => {
+        child.kill('SIGKILL');
+        await exited;
+      },
+      stop: async () => {
+        await post('/api/restart', {});
+        assert.equal(await exited, 75, output);
+      },
+    };
+  }
+
+  const first = await start();
+  const { id } = await first.post('/api/projects', { name: 'kimi', agent: 'kimi', folder: path.join(dir, 'kimi') });
+  await first.post(`/api/projects/${id}/chat`, { message: '[fake:hang] work' });
+  const cut = await until(() => query("SELECT * FROM run_steps WHERE kind = 'command' AND ended_at IS NULL")[0], 'No open step');
+  await sleep(300);
+  await first.crash();
+  const lastLog = query('SELECT MAX(ts) AS ts FROM run_logs WHERE run_id = ?', cut.run_id)[0].ts;
+  const oldBeat = new Date(Date.now() - 10 * 60_000).toISOString();
+  query("UPDATE settings SET value = ? WHERE key = 'heartbeat'", oldBeat);
+
+  const second = await start();
+  // runtime.json is written before the start-up work, so wait for it.
+  const step = await until(() => query('SELECT * FROM run_steps WHERE id = ? AND ended_at IS NOT NULL', cut.id)[0], 'The cut step was not closed');
+  assert.equal(step.status, 'interrupted');
+  assert.equal(step.ended_at, lastLog > step.started_at ? lastLog : step.started_at);
+  const cutRun = query('SELECT * FROM runs WHERE id = ?', cut.run_id)[0];
+  assert.equal(cutRun.end_reason, 'interrupted');
+  // Its agent time ends at its last sign of life too, not at the restart.
+  assert.ok(cutRun.agent_started_at && cutRun.agent_started_at <= step.started_at);
+  assert.equal(cutRun.agent_ended_at, step.ended_at);
+  assert.ok(cutRun.tool_ms >= span(step), `tool ${cutRun.tool_ms}`);
+  assert.ok(cutRun.tool_calls >= 2);
+  await second.stop();
+
+  const events = query('SELECT kind, detail FROM app_events ORDER BY id');
+  assert.deepEqual(events.map((e) => e.kind), ['app_start', 'app_gap', 'app_start', 'app_stop']);
+  assert.deepEqual(JSON.parse(events[1].detail), { from: oldBeat });
+  assert.deepEqual(JSON.parse(events[2].detail), { last_beat: oldBeat });
+});

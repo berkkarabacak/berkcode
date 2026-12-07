@@ -5,7 +5,8 @@
 // (ignores the cancel too), [fake:answer], [fake:continues], [fake:fail] (an error after the first step), [fake:wait]
 // (1.5 s before working) or [fake:wait=<ms>], [fake:echo] <text> (only a reply "Echo <n>: <text>", n counting the
 // echoes of this process), and [fake:chatty] (like the real Kimi: a few words before each step, then the answer, then
-// the progress note).
+// the progress note). Activity log: [fake:activity] with [fake:think-ms=<ms>], [fake:step-ms=<ms>] and [fake:parallel]
+// (see the "activity markers" block).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -116,6 +117,34 @@ async function prompt(params) {
   if (echo) {
     // Replies that tell messages apart, even messages with the same text.
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Echo ${++echoes}: ${echo[1].trim()}` } });
+    return { stopReason: 'end_turn' };
+  }
+  // activity markers: a thinking burst (two thought chunks <ms> apart), a command of <ms>, and with [fake:parallel] two
+  // commands that run at the same time and report their ends in reverse order.
+  if (text.includes('[fake:activity]')) {
+    const think = Number(text.match(/\[fake:think-ms=(\d+)\]/)?.[1] ?? 0);
+    const stepMs = Number(text.match(/\[fake:step-ms=(\d+)\]/)?.[1] ?? 0);
+    if (think) {
+      update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking.' } });
+      await sleep(think);
+      update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Done thinking.' } });
+    }
+    if (text.includes('[fake:parallel]')) {
+      const ids = [`call_${++toolId}`, `call_${++toolId}`];
+      for (const [i, toolCallId] of ids.entries()) {
+        update(sid, { sessionUpdate: 'tool_call', toolCallId, title: 'Shell', kind: 'execute', status: 'in_progress', rawInput: { command: `npm test -- part${i + 1}` } });
+      }
+      await sleep(stepMs);
+      for (const toolCallId of [...ids].reverse()) {
+        update(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] });
+      }
+    } else {
+      await tool(sid, 'Shell', 'execute', { command: 'npm test' }, async () => {
+        await sleep(stepMs);
+        return 'ok';
+      });
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Activity done.' } });
     return { stopReason: 'end_turn' };
   }
   if (/\[fake:chatty\]/.test(text)) {

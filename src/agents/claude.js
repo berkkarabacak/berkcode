@@ -6,6 +6,7 @@ import { redact } from '../redact.js';
 import { createMemoryServer, MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
 import { SYSTEM_APPEND } from '../prompt.js';
 import { formatMessage } from '../logFormat.js';
+import { NO_STEPS, toolStepKind, usageSince } from '../activity.js';
 
 /** Built-in tools that make no sense in an unattended, scheduled session. */
 const DISALLOWED_TOOLS = [
@@ -77,6 +78,14 @@ function agentEnv() {
   };
 }
 
+// feat/activity-log: a result's token counts ({input, output, cached}; the API does not report reasoning tokens apart).
+const claudeUsage = (usage) => {
+  if (!usage || typeof usage.output_tokens !== 'number') return null;
+  const cached = usage.cache_read_input_tokens ?? 0;
+  return { input: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + cached, output: usage.output_tokens, cached };
+};
+const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
+
 const outcomeOf = (result) => {
   if (!result) return 'error';
   if (result.subtype === 'success' && !result.is_error) return 'success';
@@ -89,14 +98,17 @@ const outcomeOf = (result) => {
  * Runs one Claude session. Returns a result in the shape shared by all agents:
  * { sessionId, resumed, resumeFailedReason, outcomes[], summary, turns, error, fatal, costTotal, model }.
  */
-export async function runClaudeConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = SYSTEM_APPEND }) {
+export async function runClaudeConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = SYSTEM_APPEND,
+  steps = NO_STEPS, usageBaseline = null }) {
   const stderrTail = [];
 
   async function converse(resume) {
     const input = promptQueue();
     // A fresh session (also when continuing the old one failed) needs the full first prompt with the memory snapshot.
     input.push(resume ? prompt : freshPrompt);
-    const r = { sessionId: null, results: [], assistantCount: 0, apiError: null, exception: null };
+    const r = { sessionId: null, results: [], assistantCount: 0, apiError: null, exception: null, usage: null };
+    // feat/activity-log: when the agent last heard or said something (the start of its thinking, if it thinks next).
+    let lastEventAt = Date.now();
     const q = query({
       prompt: input,
       options: {
@@ -146,10 +158,27 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
             if (FATAL_API_ERRORS.has(msg.error)) input.close();
           }
         }
-        for (const entry of formatMessage(msg)) log(entry.type, entry.content);
+        const at = Date.now();
+        // The CLI's first message: it has started, and the prompt is with it (what came before was setup).
+        steps.promptSent(at);
+        const main = !msg.parent_tool_use_id;
+        if (main && msg.type === 'assistant' && msg.message?.content?.some((b) => THINKING_BLOCKS.has(b.type))) steps.thinking(lastEventAt, at);
+        for (const entry of formatMessage(msg)) {
+          const logged = log(entry.type, entry.content);
+          const kind = entry.toolUse ? toolStepKind(entry.toolUse.name) : null;
+          if (kind) steps.start({ key: entry.toolUse.id, kind, label: logged?.content, logSeq: logged?.seq });
+          if (entry.toolResult) {
+            steps.end(entry.toolResult.id, { status: entry.toolResult.isError ? 'failed' : 'ok', outputChars: entry.toolResult.chars, resultSeq: logged?.seq });
+          }
+        }
+        if (main && (msg.type === 'assistant' || msg.type === 'user')) lastEventAt = at;
         if (msg.type === 'result') {
           r.results.push(msg);
+          // The session's counters so far: each result carries the running total, so the last one counts.
+          r.usage = claudeUsage(msg.usage) ?? r.usage;
+          steps.closeOpen();
           const next = !ctx.stopReason && outcomeOf(msg) === 'success' ? onTurnEnd() : null;
+          lastEventAt = Date.now();
           if (next) input.push(typeof next === 'string' ? next : next.text);
           else input.close();
         }
@@ -159,12 +188,14 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
     } finally {
       input.close();
       ctx.conversation = null;
+      steps.closeOpen();
     }
     return r;
   }
 
   const out = { sessionId: null, resumed: Boolean(resumeId), resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model };
   let r = await converse(resumeId);
+  let resumedSession = Boolean(resumeId);
 
   const resumeFailed =
     resumeId && !ctx.stopReason && r.assistantCount === 0 && !FATAL_API_ERRORS.has(r.apiError) &&
@@ -174,6 +205,7 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
     out.resumed = false;
     log('warning', `The previous session could not be continued (${redact(out.resumeFailedReason)}). Starting a fresh session instead; memory carries the project state.`);
     r = await converse(null);
+    resumedSession = false;
   }
 
   out.sessionId = r.sessionId;
@@ -181,6 +213,12 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
   out.turns = r.results.reduce((sum, x) => sum + (x.num_turns ?? 0), 0);
   const last = r.results.at(-1);
   if (last && typeof last.total_cost_usd === 'number') out.costTotal = last.total_cost_usd;
+  // feat/activity-log: this run's tokens. A resumed session's counters may include the runs before it.
+  if (r.usage && r.sessionId) {
+    const before = resumedSession && usageBaseline?.session === r.sessionId ? usageBaseline : null;
+    out.usage = usageSince(r.usage, before);
+    out.sessionUsage = { session: r.sessionId, ...r.usage };
+  }
   const main = r.results[0];
   if (main && outcomeOf(main) === 'success') out.summary = main.result || last?.result || null;
 

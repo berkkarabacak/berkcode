@@ -56,6 +56,8 @@ import {
   pickFolder, openPath, showInFolder, diagnostics, documentsDir, desktopDir, uniqueFolder, moveFolder, openPowerShellWindow,
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
+// feat/activity-log: when the app started, stopped or was asleep.
+import { recordAppStart, recordAppStop } from './activity.js';
 
 const EXIT_ALREADY_RUNNING = 3;
 const EXIT_RESTART = 75;
@@ -1421,6 +1423,7 @@ async function shutdown(code = 0) {
     /* ignore */
   }
   try {
+    recordAppStop(); // feat/activity-log
     // Fold the write-ahead log into app.db and close it, so the data folder is complete and safe to copy.
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     db.close();
@@ -1509,6 +1512,8 @@ try {
   console.error('Could not apply copy-settings.json:', err.message);
 }
 
+// feat/activity-log: the heartbeat left before this start dates the downtime and the steps the restart cut off.
+recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
 startScheduler();
 const dailyBackup = () => {
