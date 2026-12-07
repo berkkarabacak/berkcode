@@ -65,7 +65,7 @@ export const SETTINGS_PAGES = {
       row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
       // feat/agent-stand-in
       row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
-      row('monthly-cap', 'Monthly cap', 'Claude schedules pause when spending reaches this amount.', { keywords: 'USD budget spending' }),
+      row('monthly-cap', 'Monthly cap', 'At this amount Claude takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, Claude schedules pause.', { keywords: 'USD budget spending' }),
       row('spending', 'Spent this month', '', { keywords: 'resume schedules cost usage' }),
     ],
   },
@@ -76,7 +76,7 @@ export const SETTINGS_PAGES = {
       row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
       // feat/agent-stand-in
       row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
-      row('monthly-cap', 'Monthly cap', 'Sessions pause when spending reaches this amount.', { keywords: 'USD budget spending' }),
+      row('monthly-cap', 'Monthly cap', 'At this amount OpenRouter takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, its sessions pause.', { keywords: 'USD budget spending' }),
       row('spending', 'Spent this month', '', { keywords: 'cost usage credit' }),
     ],
   },

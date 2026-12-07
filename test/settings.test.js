@@ -498,3 +498,44 @@ test('Task levels lets another agent take over, in an order the owner chooses', 
   const chosenRows = [...chosen.matchAll(/<li class="stand-in-agent( off)?" data-stand-in="(\w+)">/g)].map(([, off, agent]) => [agent, !off]);
   assert.deepEqual(chosenRows, [['openrouter', true], ['kimi', true], ['codex', false], ['antigravity', false], ['claude', false]]);
 });
+
+// feat/agent-stand-in: after "Turn back on now", the agent's page checks again, so its accounts no longer show as resting.
+test('Turn back on now on a ChatGPT, Kimi or Antigravity page checks the agent and its accounts again', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([options.method, url]);
+    return Response.json(url.endsWith('/turn-on') ? { agent: 'kimi', availability: { agent: 'kimi', available: true } } : []);
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.document = { createElement: () => ({ remove() {} }), querySelector: () => ({ append() {} }) };
+  t.after(() => { delete globalThis.document; });
+  // A page of stand-in elements: each selector finds its own element, except the optional install and sign-in buttons.
+  const absent = new Set(['[data-install-agent]', '[data-account-login]']);
+  const element = () => {
+    const found = {};
+    return {
+      isConnected: true, innerHTML: '', dataset: {}, disabled: false,
+      querySelector: (selector) => (absent.has(selector) ? null : (found[selector] ??= element())),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    };
+  };
+  const clicks = [];
+  const root = { ...element(), addEventListener: (type, listener) => { if (type === 'click') clicks.push(listener); } };
+  const checks = [];
+  const loadAgent = async (agent, refresh) => {
+    checks.push([agent, refresh]);
+    return { installed: true, loggedIn: true, version: '1.0.0', models: [] };
+  };
+  wireSettingsPage(root, 'kimi', { ...desktop, loadAgent, onStatus() {}, onRows() {}, refresh: async () => {} });
+  // Wait until the accounts are shown.
+  const accounts = root.querySelector('#kimi-accounts');
+  for (let i = 0; i < 200 && !accounts.innerHTML.includes('agent-account-add'); i++) await new Promise(setImmediate);
+  assert.deepEqual(checks, [['kimi', false]]);
+  const button = { disabled: false, isConnected: true, dataset: { turnOn: 'kimi' } };
+  const click = { target: { closest: (selector) => (selector === '[data-turn-on]' ? button : null) } };
+  for (const listener of clicks) await listener(click);
+  assert.deepEqual(checks, [['kimi', false], ['kimi', true]], 'checked again after Turn back on now');
+  assert.deepEqual(requests.filter(([, url]) => url === '/api/agents/kimi/accounts').length, 2, 'the accounts are read again');
+  assert.ok(requests.some(([method, url]) => method === 'POST' && url === '/api/agents/kimi/turn-on'));
+});

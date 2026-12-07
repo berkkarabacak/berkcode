@@ -454,8 +454,8 @@ export function wireSettingsPage(root, page, context) {
     wireTaskLevelSettings(root, context);
     wireStandInOrder(root, context);
   }
-  if (['chatgpt', 'kimi', 'antigravity'].includes(page)) wireSubscriptionSettings(root, page, context);
-  if (SETTINGS_PAGES[page].agent) wireAvailability(root, context);
+  const checkAgain = ['chatgpt', 'kimi', 'antigravity'].includes(page) ? wireSubscriptionSettings(root, page, context) : null;
+  if (SETTINGS_PAGES[page].agent) wireAvailability(root, { ...context, afterTurnOn: checkAgain });
   if (page === 'claude' || page === 'openrouter') {
     updateSpending(root, page, context);
     if (page === 'claude') {

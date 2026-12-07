@@ -103,8 +103,11 @@ export function updateAvailability(root, page, context) {
   }
 }
 
-/** "Turn back on now": the agent takes new work again at once (its rests and credit hold end). */
-export function wireAvailability(root, { refresh } = {}) {
+/**
+ * "Turn back on now": the agent takes new work again at once (its rests and credit hold end). `refresh` redraws the
+ * app's state; `afterTurnOn(agent)` redraws what else the page shows, such as the accounts that were resting.
+ */
+export function wireAvailability(root, { refresh, afterTurnOn } = {}) {
   root.addEventListener('click', async (event) => {
     const button = event.target.closest?.('[data-turn-on]');
     if (!button || button.disabled) return;
@@ -112,7 +115,9 @@ export function wireAvailability(root, { refresh } = {}) {
     button.disabled = true;
     const done = await attempt(() => api('POST', `/api/agents/${encodeURIComponent(agent)}/turn-on`), `${label(agent)} takes new work again.`);
     if (button.isConnected) button.disabled = false;
-    if (done) await refresh?.();
+    if (!done) return;
+    await refresh?.();
+    if (root.isConnected !== false) await afterTurnOn?.(agent);
   });
 }
 

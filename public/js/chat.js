@@ -8,8 +8,11 @@ import { answeredNote, onStandIn, ownAgent, waitsForAgent } from './availability
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
-/** App notes worth showing in the conversation; the other system lines are bookkeeping. */
-const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|^The app restarted during this run|plan is done|schedule was paused|does this project's new work|takes this project's work back/i;
+/**
+ * App notes worth showing in the conversation; the other system lines are bookkeeping. feat/agent-stand-in: another
+ * agent does the project's new work, or its own agent takes (or took) the work back.
+ */
+export const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|^The app restarted during this run|plan is done|schedule was paused|does this project's new work|t(?:akes|ook) this project's work back/i;
 
 let view = null;
 

@@ -129,4 +129,6 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
 
   button.onclick = () => show(true);
   show(false);
+  // feat/agent-stand-in: after "Turn back on now", check again, so the accounts no longer show as resting.
+  return () => show(true);
 }

@@ -96,7 +96,7 @@ test('the Task levels order row saves each change and puts the saved order back 
   assert.equal(calls.length, 2);
 });
 
-test('"Turn back on now" asks the server and redraws the page', async (t) => {
+test('"Turn back on now" asks the server and redraws the page, also the accounts that were resting', async (t) => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push([options.method, url]);
@@ -110,18 +110,26 @@ test('"Turn back on now" asks the server and redraws the page', async (t) => {
   };
   t.after(() => { delete globalThis.document; });
   let listener;
-  const root = { addEventListener: (event, callback) => { listener = callback; } };
-  let refreshed = 0;
-  wireAvailability(root, { refresh: async () => { refreshed += 1; } });
+  const root = { isConnected: true, addEventListener: (event, callback) => { listener = callback; } };
+  const redrawn = [];
+  wireAvailability(root, {
+    refresh: async () => { redrawn.push('state'); },
+    // The agent's page checks again, so its accounts no longer show as resting.
+    afterTurnOn: async (agent) => { redrawn.push(`accounts of ${agent}`); },
+  });
   const button = { disabled: false, isConnected: true, dataset: { turnOn: 'codex' } };
   await listener({ target: { closest: (selector) => (selector === '[data-turn-on]' ? button : null) } });
   assert.deepEqual(requests, [['POST', '/api/agents/codex/turn-on']]);
   assert.deepEqual(toasts, ['ChatGPT takes new work again.']);
-  assert.equal(refreshed, 1);
+  assert.deepEqual(redrawn, ['state', 'accounts of codex']);
   assert.equal(button.disabled, false);
   // Clicks elsewhere on the page are not for it.
   await listener({ target: { closest: () => null } });
   assert.equal(requests.length, 1);
+  // A page left meanwhile is not redrawn.
+  root.isConnected = false;
+  await listener({ target: { closest: (selector) => (selector === '[data-turn-on]' ? button : null) } });
+  assert.deepEqual(redrawn, ['state', 'accounts of codex', 'state']);
 });
 
 test('banners name the agent that is out, who takes its work, and replace the red cap banner', () => {

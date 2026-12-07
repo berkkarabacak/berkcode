@@ -172,7 +172,8 @@ are slower and use more of the subscription's limits. Antigravity uses the CLI's
   - `list_projects` and `get_project`: `agent` is the agent doing the work now, `home_agent` the project's own agent
     while another one stands in; `get_project` says it in `agent_note`, and shows `task_level` for a project made
     with a `level` (that level's agent and backup take its work first).
-  - A reply from another agent has `agent` and a `note` that says why.
+  - A reply from another agent has `agent` and a `note` that says why; so does `wait_for_reply` with the project when
+    another agent did the last session.
   - `create_project` with an agent that is out says in `note` who does the work until it is back, or that messages
     wait.
 
@@ -200,6 +201,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `run_now` | A session on the standing task (what the schedule would do: continue the plan), waited for like `send_message` | `project`, [`wait_seconds`] |
 | `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
 | `set_limits` | Changes the steps and minutes per session (0: no limit; `"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (0 to 500), `minutes` (0 to 1440)] |
+| `publish` | GitHub projects: saves and pushes the folder's changes to the chat's branch and opens a pull request if needed. Use it after `undo`, a publishing failure, or edits made outside a session | `project`, [`conversation_id` (the chat to use when the folder is clean; default: the checked-out chat)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
 | `delete_project` | Deletes a project: its schedule, sessions, memory and queue. The folder stays unless `delete_files`; even then only a folder the app made itself is deleted (the web version, or `create_project` without `folder`), never one chosen for the project. Answers `files`: `"deleted"` or `"kept at <folder>"`. While its agent works or messages wait in its queue, nothing is deleted: `deleted: false`, with `reason` and `next` | `project`, `confirm_name` (its exact name), [`delete_files` (default false)] |
 
@@ -214,7 +216,10 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 
 ### What a reply looks like
 
-`send_message`, `wait_for_reply` and `run_now` answer with a `status`:
+`send_message`, `wait_for_reply` and `run_now` answer with a `status`. An answer about a message or a session names its
+`ticket`, also when it is final. When the agent runs out in the middle of a request and another agent finishes it, a call
+that is still waiting follows it: its answer is the other agent's reply (or `waiting_for_agent`), not the first
+agent's `limit_reached`.
 
 | `status` | Meaning | What to do |
 |---|---|---|
@@ -226,7 +231,7 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 | `waiting` | (`run_now`) No agent can do a session now. Nothing was started, and it does not start by itself. | Call `run_now` again after `until`. |
 | `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
-| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. | Continue. |
+| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. When another agent did that last session, `agent` and `note` say so, as in a reply. `held_messages` counts messages held after a stop or a failure; `waiting_for_agent` counts messages that wait for an agent to be back (they start by themselves, and `note` says so). | Continue. Never send the waiting ones again. |
 | `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
 
 `send_to_projects` and `wait_for_reply` with `tickets` return a `results` array in input order. Each known ticket
@@ -240,7 +245,7 @@ A finished reply, from a real session:
 
 ```json
 {
-  "project": "MCP Test", "project_id": 3, "status": "done",
+  "project": "MCP Test", "project_id": 3, "ticket": "t_8a41c27e90", "status": "done",
   "reply": "Created `hello.html` with:\n\n<h1>Hello from the sub-agent</h1>\n\nVerified the file contains exactly the requested heading.",
   "tool_calls": 7,
   "session": { "id": 26, "status": "done", "conversation_id": 26, "duration_seconds": 69, "steps": 7,

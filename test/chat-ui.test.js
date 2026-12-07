@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  composerChoicesHtml, wireComposerChoices, githubCardHtml, composerHtml, summarizeSteps,
+  composerChoicesHtml, wireComposerChoices, githubCardHtml, composerHtml, summarizeSteps, SHOWN_SYSTEM,
 } from '../public/js/chat.js';
 
 function choice(value) {
@@ -171,4 +171,16 @@ test('while another agent does the work, the composer names both agents and its 
   const home = { ...kimi, home_agent: null };
   assert.doesNotMatch(composerChoicesHtml(home, kimiInfo), /disabled/);
   assert.match(composerHtml(home, false), />Kimi · 50 steps/);
+});
+
+// feat/agent-stand-in: the notes the app writes when another agent takes the work, or the own agent takes it back.
+test('the chat shows the notes about another agent doing the work and the own agent taking it back', () => {
+  for (const note of [
+    "ChatGPT is out of usage until Wed 10 Dec, 09:00. Kimi does this project's new work until then.",
+    "ChatGPT is out of credit. Kimi does this project's new work until it is back.",
+    "ChatGPT is available again, so it takes this project's work back from Kimi.",
+    "ChatGPT took this project's work back from Kimi.",
+    "Kimi does this project's new work, continuing from ChatGPT.",
+  ]) assert.match(note, SHOWN_SYSTEM);
+  assert.doesNotMatch('Saving a restore point of the project folder…', SHOWN_SYSTEM);
 });
