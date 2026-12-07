@@ -22,6 +22,10 @@ import { runOpenRouterConversation } from './agents/openrouter.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
+// feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
+import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, HELD_WAITING_PREFIX } from './availability.js';
+import { swapProjectAgent, swapProjectHome } from './projects.js';
+import { recordAgentEvent } from './agentEvents.js';
 
 const HARD_STOP_MS = 20_000;
 // A session that has still not ended this long after its agent was killed is let go of (unlessAbandoned).
@@ -85,8 +89,9 @@ export function activeConversationId(projectId) {
 export const HELD_STOPPED = 'Not sent, because you pressed Stop.';
 export const HELD_FAILED = 'Not sent, because the session before it ended with a problem.';
 
-const queueRows = db.prepare('SELECT * FROM chat_queue WHERE project_id = ? ORDER BY id');
-const firstWaiting = db.prepare('SELECT * FROM chat_queue WHERE project_id = ? AND held_reason IS NULL ORDER BY id LIMIT 1');
+// feat/agent-stand-in: a request taken back from an agent that ran out (front = 1) goes before the others.
+const queueRows = db.prepare('SELECT * FROM chat_queue WHERE project_id = ? ORDER BY front DESC, id');
+const firstWaiting = db.prepare('SELECT * FROM chat_queue WHERE project_id = ? AND held_reason IS NULL ORDER BY front DESC, id LIMIT 1');
 const holdWaiting = db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND held_reason IS NULL');
 const deleteQueued = db.prepare('DELETE FROM chat_queue WHERE id = ?');
 const queueItem = (r) => ({
@@ -130,6 +135,67 @@ function holdQueued(projectId, reason, id = null) {
   if (res.changes) queueChanged(projectId);
 }
 
+// ---------- feat/agent-stand-in: messages that wait for an agent to be back ----------
+// Their held_reason starts with HELD_WAITING_PREFIX. They are let go in order as soon as the project's work can run
+// (its own agent is back, or another agent can take it): when a new message comes, when the schedule fires, or by the
+// availability watcher.
+const WAITING_LIKE = `${HELD_WAITING_PREFIX}%`;
+const waitingForAgentRow = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND held_reason LIKE ? LIMIT 1');
+const releaseWaitingRows = db.prepare('UPDATE chat_queue SET held_reason = NULL WHERE project_id = ? AND held_reason LIKE ?');
+const insertQueuedFront = db.prepare(`INSERT INTO chat_queue(project_id, text, created_at, new_conversation, held_reason, started_by_kind, started_by, started_by_id, front)
+  VALUES (?, ?, ?, 0, ?, ?, ?, ?, 1)`);
+const repointByDelivery = db.prepare(`UPDATE mcp_tickets SET queue_id = ?, run_id = NULL
+  WHERE queue_id IN (SELECT queue_id FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?)`);
+const repointByRun = db.prepare("UPDATE mcp_tickets SET queue_id = ?, run_id = NULL WHERE run_id = ? AND kind = 'message'");
+const firstUserSeqOf = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_id = ? AND type = 'user'");
+
+export function hasWaitingForAgent(projectId) {
+  return Boolean(waitingForAgentRow.get(Number(projectId), WAITING_LIKE));
+}
+
+/** Lets the messages that wait for an agent go, if the project's work can run now. Returns whether it did. */
+export function releaseWaitingForAgent(projectId) {
+  projectId = Number(projectId);
+  if (stopping || !hasWaitingForAgent(projectId)) return false;
+  const project = getProject(projectId);
+  if (!project || plannedAgent(project).waiting) return false;
+  if (!releaseWaitingRows.run(projectId, WAITING_LIKE).changes) return false;
+  queueChanged(projectId);
+  sendNextQueued(projectId);
+  return true;
+}
+
+function waitingResult(waiting, item = null) {
+  return {
+    status: 'waiting', queued: Boolean(item), queueId: item?.id ?? null, item, agent: waiting.agent, reason: waiting.reason,
+    until: waiting.until == null ? null : new Date(waiting.until).toISOString(), until_known: Boolean(waiting.until_known), note: waiting.text,
+  };
+}
+
+/**
+ * The tickets of Claude Code that wait for the turn `seq` of run `runId` (a restart turn, seq 0, continues a turn of
+ * the run it restarted) now wait for queue item `queueId` instead, so their caller gets the reply of whichever agent
+ * does that item. Call inside a transaction.
+ */
+function repointTickets(runId, seq, queueId) {
+  for (let guard = 0; runId && guard < 20; guard++) {
+    if (seq > 0) {
+      repointByDelivery.run(queueId, runId, seq);
+      if (firstUserSeqOf.get(runId)?.seq === seq) repointByRun.run(queueId, runId);
+      return;
+    }
+    const source = restartSource.get(runId);
+    runId = source?.restart_from;
+    seq = source?.restart_seq ?? 0;
+  }
+}
+
+/** Puts a request at the front of the queue (held with `heldReason`, if given). Call inside a transaction. */
+function queueAtFront(projectId, text, by, heldReason = null) {
+  const res = insertQueuedFront.run(projectId, redactOpenRouter(text), now(), heldReason, by.started_by_kind ?? null, by.started_by ?? null, by.started_by_id ?? null);
+  return Number(res.lastInsertRowid);
+}
+
 /** Starts a run with the first waiting message if the agent is free. Returns the run, or null. */
 export function sendNextQueued(projectId) {
   projectId = Number(projectId);
@@ -152,6 +218,8 @@ export function sendNextQueued(projectId) {
     holdQueued(projectId, `Not sent: ${r.reason.replace(/^skipped: /, '')}.`, next.id);
     return null;
   }
+  // feat/agent-stand-in: the message waits (held) until its agent is back or another agent can take it.
+  if (r.status === 'waiting') return null;
   queueChanged(projectId, { started: { id: next.id, runId: r.runId, conversationId: r.conversationId, newConversation: Boolean(next.new_conversation) } });
   return r;
 }
@@ -163,6 +231,20 @@ export function sendNextQueued(projectId) {
 export function sendMessage(projectId, text, { newConversation = false, attribution = COMPUTER_ATTRIBUTION } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
+  // feat/agent-stand-in: messages that wait for an agent go first; this one waits behind them.
+  if (hasWaitingForAgent(projectId)) {
+    const project = getProject(projectId);
+    const reason = projectRunBlock(project?.agent);
+    if (reason) throw new Error(reason);
+    const item = queueMessage(projectId, text, { newConversation, attribution });
+    const waiting = project ? plannedAgent(project).waiting : null;
+    if (waiting) {
+      holdQueued(projectId, waiting.text);
+      return waitingResult(waiting, queuedMessages(projectId).find((m) => m.id === item.id) ?? item);
+    }
+    releaseWaitingForAgent(projectId);
+    return { queued: true, item };
+  }
   if (projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
     const reason = projectRunBlock(getProject(projectId)?.agent);
     if (reason) throw new Error(reason);
@@ -264,8 +346,12 @@ function handoffContext(projectId, ctx, requestSeq) {
 }
 
 function accountLimitMessage(agent, account, timezone) {
-  const when = account.reset_known ? sessionStamp(timezone, new Date(account.rest_until)).slice(11) : null;
-  return `${agent.label} account ${account.label} reached its usage limit. ${when ? `It resets at ${when}.` : 'Reset time unknown.'}`;
+  if (!account.reset_known) return `${agent.label} account ${account.label} reached its usage limit. Reset time unknown.`;
+  // feat/agent-stand-in: a reset on another day says which day.
+  const when = localWhen(account.rest_until, timezone);
+  const at = when.day === 'today' ? `at ${when.time}` : when.day === 'tomorrow' ? `tomorrow at ${when.time}`
+    : `on ${when.weekday}${when.days >= 6 ? ` ${when.date},` : ''} ${when.time}`;
+  return `${agent.label} account ${account.label} reached its usage limit. It resets ${at}.`;
 }
 
 function recordSkipped(project, trigger, reason, by) {
@@ -333,12 +419,31 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
  * after this run) when it starts fresh or the current one was deleted. A fresh start whose previous attempt never got
  * a session (for example because Kimi was logged out) stays in that conversation, so retries do not leave empty ones.
  */
-function pickConversation(project, runId, freshReason, forceNew, chat) {
+function pickConversation(project, runId, freshReason, forceNew, chat, agentChanged = false) {
   const current = project.conversation_id;
   if (!current || forceNew || deletedConversation(current)) return runId;
+  // feat/agent-stand-in: another agent continues the same conversation (and GitHub chat branch), with a hand-over.
+  if (agentChanged) return current;
   if (!freshReason || (project.github_repo && chat && (!project.fresh_pending || project.fresh_after_failure))) return current;
   const started = db.prepare('SELECT 1 FROM runs WHERE conversation_id = ? AND session_id IS NOT NULL LIMIT 1').get(current);
   return started ? runId : current;
+}
+
+/**
+ * feat/agent-stand-in: no agent can do the project's work now. Creates no run row: the message (an existing queue item,
+ * or a new one) waits held, with every other waiting message, until its agent is back or another agent can take it.
+ * A run without a message (the schedule, Run now) queues nothing; a restart is queued by recoverInterruptedRuns.
+ */
+function waitForAgent(project, waiting, { message, newConversation, queueId, attribution, restart }) {
+  let id = null;
+  if (!restart) {
+    if (queueId != null) id = Number(queueId);
+    else if (message) id = queueMessage(project.id, message, { newConversation, attribution }).id;
+    holdQueued(project.id, waiting.text);
+  }
+  const item = id == null ? null : queuedMessages(project.id).find((m) => m.id === id) ?? null;
+  console.log(redact(`Project "${project.name}": ${waiting.text}`));
+  return waitingResult(waiting, item);
 }
 
 /**
@@ -357,6 +462,24 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
 
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
   if (folderOperations.has(projectId)) return recordSkipped(project, trigger, 'skipped: project folder is busy', by);
+  // feat/agent-stand-in: while the project's agent is out of usage or credit, another agent does the run, or the
+  // request waits (no run row) until one can.
+  const plan = plannedAgent(project);
+  if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
+  let agentChanged = null;
+  if (plan.swap !== 'none') {
+    const from = project.agent;
+    const note = swapNote(project, plan);
+    project = plan.swap === 'home' ? swapProjectHome(projectId) : swapProjectAgent(projectId, plan);
+    recordAgentEvent(plan.swap === 'home' ? 'back_home' : 'stand_in', project.agent, { projectId, detail: `${AGENTS[from].label} → ${AGENTS[project.agent].label}` });
+    emit('projects-changed', {});
+    agentChanged = { from, to: project.agent, note };
+    if (restart) restart = { ...restart, sessionId: null, accountId: null };
+  }
+  const outOfCredit = agentAvailability(project.agent);
+  if (outOfCredit.reason === 'credit') {
+    return recordSkipped(project, trigger, `skipped: ${AGENTS[project.agent].label} is out of credit until ${untilText(outOfCredit.until, project.timezone)}`, by);
+  }
   if (monthlyCapReached(project.agent)) {
     const reason = project.agent === 'openrouter'
       ? 'OpenRouter reached its monthly budget cap'
@@ -370,12 +493,12 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       setProjectFields(projectId, { fresh_pending: 1 });
       project = getProject(projectId);
     }
-    const freshReason = restart
-      ? (restart.sessionId ? null : 'no saved agent session for the interrupted run')
+    const freshReason = agentChanged ? 'the agent changed'
+      : restart ? (restart.sessionId ? null : 'no saved agent session for the interrupted run')
       : freshSessionReason(project, undefined, { chat: Boolean(message) });
     const res = insertRun.run(projectId, trigger, now(), 'running', null, null, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
     const runId = Number(res.lastInsertRowid);
-    const conversationId = restart?.conversationId ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message));
+    const conversationId = restart?.conversationId ?? pickConversation(project, runId, freshReason, newConversation, Boolean(message), Boolean(agentChanged));
     db.prepare(`UPDATE runs SET conversation_id = ?, user_message = ?, restart_from = ?, restart_seq = ?, restart_count = ?
       WHERE id = ?`).run(conversationId, restart ? null : message, restart?.runId ?? null, restart?.seq ?? null, restart?.count ?? 0, runId);
     if (project.conversation_id !== conversationId) setProjectFields(projectId, { conversation_id: conversationId });
@@ -397,6 +520,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     freshReason,
     message,
     restart,
+    // feat/agent-stand-in: { from, to, note } when another agent took over (or the project's own took its work back).
+    agentChanged,
+    attribution: by,
     abort: new AbortController(),
     stopReason: null,
     conversation: null,
@@ -515,6 +641,10 @@ async function executeRun(project, runId, ctx, initialLog) {
   let before = null;
   let progressBefore = '';
   let quotaMessage = null;
+  // feat/agent-stand-in: why the agent could not go on ('usage', 'credit' or 'cap'), and the steps of the
+  // interrupted request (null: not known).
+  let outage = null;
+  let interruptedSteps = null;
   let githubRun = null;
   let githubError = null;
   const memoryWritten = new Set();
@@ -546,6 +676,8 @@ async function executeRun(project, runId, ctx, initialLog) {
   };
 
   try {
+    // feat/agent-stand-in: say in the chat why another agent answers.
+    if (ctx.agentChanged) log('system', ctx.agentChanged.note);
     if (project.agent === 'claude' && !getSetting('api_key')) throw new RunError('No Claude API key is set. Open Settings and enter your API key.');
     if (project.agent === 'openrouter' && !getSetting('openrouter_key')) throw new RunError(OPENROUTER_NO_KEY);
     let stat = null;
@@ -566,6 +698,8 @@ async function executeRun(project, runId, ctx, initialLog) {
       quotaMessage = `${accountLimitMessage(agent, resting, project.timezone)} All signed-in ${agent.label} accounts are resting.`;
       status = 'limit_reached';
       error = quotaMessage;
+      outage = 'usage';
+      interruptedSteps = 0;
       return;
     }
 
@@ -614,7 +748,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       if (queued && !queued.new_conversation) {
         const entry = log('user', queued.text, queued.id);
         queueChanged(projectId);
-        inFlight = { message: queued.text, seq: entry.seq, limited: true };
+        inFlight = { message: queued.text, seq: entry.seq, limited: true, attribution: attributionFields(attributionFromRow(queued)) };
         return { text: chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
       }
       if (followUpSent || progressWritten()) return null;
@@ -629,7 +763,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     let initialTurnSteps = 0;
     let r;
     do {
-      sessionMode = resumeId ? 'resumed' : accountChanged ? 'fresh (account changed)' : 'fresh';
+      sessionMode = resumeId ? 'resumed' : accountChanged ? 'fresh (account changed)' : ctx.agentChanged ? 'fresh (agent changed)' : 'fresh';
       log('system', resumeId
         ? `Continuing the previous ${agent.label} session (run ${fresh.runs_on_session + 1} on this session).`
         : `Starting a fresh ${agent.label} session (${accountChanged ? `account ${account.label}` : freshReason}). The agent relies on its memory.`);
@@ -649,7 +783,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       const githubNote = githubRun ? githubRun.prompt + '\n\n' : '';
       const buildFreshPrompt = (current) => {
         const restarting = restartTurn();
-        const handoff = accountChanged || restarting ? handoffContext(projectId, ctx, inFlight.seq) : '';
+        const handoff = accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
         const task = request ? buildChatPrompt(current, request) : buildPrompt(current);
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
@@ -729,6 +863,15 @@ async function executeRun(project, runId, ctx, initialLog) {
     } else if (quotaMessage) {
       status = 'limit_reached';
       error = quotaMessage;
+      outage = 'usage';
+      interruptedSteps = r.interruptedSteps ?? null;
+    } else if (r.fatal && r.errorKind === 'credit') {
+      // feat/agent-stand-in: out of credit is not a failure of the project: the agent takes no new work for a while.
+      const hold = setCreditHold(project.agent, { runId, projectId, detail: r.error });
+      status = 'limit_reached';
+      error = `${r.error} ${agent.label} takes no new work until ${untilText(hold.until, project.timezone)}, or until you add credit and turn it back on.`;
+      outage = 'credit';
+      interruptedSteps = r.interruptedSteps ?? null;
     } else if (r.fatal) {
       throw new RunError(r.error);
     } else if (main === 'success') {
@@ -744,6 +887,11 @@ async function executeRun(project, runId, ctx, initialLog) {
       if (main === 'max_turns') error = limits.maxTurns ? `Step limit reached (${limits.maxTurns} steps).` : 'The agent stopped at its own step limit.';
       else if (r.monthlyLimit) error = 'OpenRouter reached its monthly budget cap. Raise it under Settings → OpenRouter or wait until next month.';
       else error = budget.fromCap ? `This month's cap for Claude ($${getSetting('monthly_cap_usd')}) was reached during the run.` : `Budget limit for one run reached ($${limits.budgetUsd}).`;
+      // feat/agent-stand-in: the monthly cap (not a per-run budget) ends the agent's new work for this month.
+      if (main === 'max_budget' && (r.monthlyLimit || budget.fromCap)) {
+        outage = 'cap';
+        interruptedSteps = r.interruptedSteps ?? null;
+      }
     } else {
       status = 'failed';
       error = r.error || 'The agent stopped unexpectedly.';
@@ -837,7 +985,8 @@ async function executeRun(project, runId, ctx, initialLog) {
       const fields = {};
       // A session that did work or replied is continued next time. (Kimi counts only tool calls as steps, so a plain
       // answer has none; its session must still be kept, or the next message would forget the conversation.)
-      if (sessionId && sessionWorked) {
+      // feat/agent-stand-in: not when the project changed agent meanwhile (its session belongs to the other agent).
+      if (sessionId && sessionWorked && latest.agent === project.agent) {
         fields.session_id = sessionId;
         if (sessionAccount) fields.session_account_id = sessionAccount.id;
         fields.session_folder = project.folder;
@@ -866,11 +1015,17 @@ async function executeRun(project, runId, ctx, initialLog) {
       setSetting('budget_paused_month', currentMonthKey());
       emit('budget-paused', { cap });
     }
+    // feat/agent-stand-in: a session that started after the agent's credit hold and worked proves the credit is back.
+    if (status === 'success' && agentHold(project.agent)) clearCreditHold(project.agent, { startedMs });
     emit('run-updated', { projectId, runId, conversationId: ctx.conversationId, status });
     emit('projects-changed', {});
 
+    // feat/agent-stand-in: out of usage, credit or the monthly cap, the request goes back to the front of the queue
+    // for another agent, or waits there until its agent is back.
+    const handedOn = status === 'limit_reached' && !ctx.stopReason &&
+      requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps: interruptedSteps != null ? interruptedSteps > 0 : turns > 0 });
     // Messages still waiting start the next run. Shutdown leaves them waiting for startup.
-    if (status !== 'interrupted' && firstWaiting.get(projectId)) {
+    if (!handedOn && status !== 'interrupted' && firstWaiting.get(projectId)) {
       if (ctx.stopReason === 'stopped') holdQueued(projectId, HELD_STOPPED);
       else if (quotaMessage) holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
       else if (status === 'failed') holdQueued(projectId, HELD_FAILED);
@@ -885,6 +1040,44 @@ async function executeRun(project, runId, ctx, initialLog) {
       }
     }
   }
+}
+
+const OUTAGE_WORDS = { usage: 'ran out of usage', credit: 'ran out of credit', cap: 'reached its monthly cap' };
+
+/**
+ * feat/agent-stand-in: the project's agent could not go on (`outage`). When another agent can take the work, or it
+ * must wait for its agent to be back, the interrupted request goes back to the front of the queue (a continuation if
+ * the agent had already done steps), and the tickets waiting for it follow it. Returns whether it did; otherwise the
+ * queue is handled as before.
+ */
+function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps }) {
+  if (!outage || !getSetting('auto_stand_in')) return false;
+  if (outage === 'cap' && !monthlyCapReached(project.agent)) return false;
+  const latest = getProject(project.id);
+  if (!latest) return false;
+  const plan = plannedAgent(latest);
+  if (plan.swap === 'none' && !plan.waiting) return false;
+  const original = inFlight.limited && inFlight.message ? inFlight.message : null;
+  const text = original && didSteps
+    ? `The previous agent (${AGENTS[project.agent].label}) ${OUTAGE_WORDS[outage]} in the middle of this task. Check the project folder and memory for what it already did, then finish the task:\n\n${original}`
+    : original;
+  transaction(() => {
+    if (text) repointTickets(runId, inFlight.seq, queueAtFront(project.id, text, inFlight.attribution ?? ctx.attribution ?? {}));
+    if (plan.waiting) holdWaiting.run(plan.waiting.text, project.id);
+  });
+  queueChanged(project.id);
+  if (plan.waiting) {
+    console.log(redact(`Project "${project.name}": ${plan.waiting.text}`));
+  } else if (!stopping) {
+    setTimeout(() => {
+      try {
+        sendNextQueued(project.id);
+      } catch (err) {
+        console.error(`The next queued message for project ${project.id} could not be sent:`, err.message);
+      }
+    }, 300);
+  }
+  return true;
 }
 
 /** Resume the last turn of every interrupted run that has no replacement yet. */
@@ -904,7 +1097,8 @@ export function recoverInterruptedRuns() {
     const count = (last ? 0 : run.restart_count) + 1;
     const project = getProject(run.project_id);
     let error = count > MAX_RESTARTS ? 'The app restarted again after two automatic resumes of this request.' : null;
-    if (!error && monthlyCapReached(project.agent)) error = 'The interrupted run could not resume because the monthly budget cap was reached.';
+    // feat/agent-stand-in: with another agent allowed to take the work, startRun decides (it may wait instead).
+    if (!error && !getSetting('auto_stand_in') && monthlyCapReached(project.agent)) error = 'The interrupted run could not resume because the monthly budget cap was reached.';
     if (!error) {
       const message = last?.content ?? run.user_message ?? restartRequest(run);
       try {
@@ -920,6 +1114,10 @@ export function recoverInterruptedRuns() {
           },
         });
         if (started.status === 'running') continue;
+        if (started.status === 'waiting') {
+          waitAfterRestart(run, message, seq, started);
+          continue;
+        }
         error = started.reason;
       } catch (err) {
         error = redact(err.message);
@@ -935,4 +1133,21 @@ export function recoverInterruptedRuns() {
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);
   }
+}
+
+/**
+ * feat/agent-stand-in: an interrupted run whose agent is now out (and no other agent can take it) ends as
+ * limit_reached (not a failure), and its request waits at the front of the queue, held until an agent can continue it.
+ * Marking the run ends its recovery, so it is not resumed again.
+ */
+function waitAfterRestart(run, message, seq, waiting) {
+  transaction(() => {
+    db.prepare("UPDATE runs SET status = 'limit_reached', error = ? WHERE id = ?").run(redact(waiting.note), run.id);
+    if (message) {
+      const id = queueAtFront(run.project_id, `${RESTART_PROMPT}\n\nOriginal request:\n${message}`, attributionFields(attributionFromRow(run)), waiting.note);
+      repointTickets(run.id, seq, id);
+    }
+    holdWaiting.run(waiting.note, run.project_id);
+  });
+  queueChanged(run.project_id);
 }

@@ -5,7 +5,7 @@ import { db, now, transaction } from './db.js';
 import { getSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR, PROJECTS_DIR, isInside, samePath, canonicalPath } from './paths.js';
 import { EFFORTS } from '../public/js/agents.js';
-import { validEffortId } from '../public/js/taskLevels.js';
+import { validEffortId, LEVELS } from '../public/js/taskLevels.js';
 
 /**
  * Folders inside the app folder are stored relative to it, so the app folder can be copied to another
@@ -155,8 +155,8 @@ export function createProject(data, { id = null, restoring = false } = {}) {
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_at)
-       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_at, task_level)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ...(id == null ? [] : [id]),
@@ -181,18 +181,22 @@ export function createProject(data, { id = null, restoring = false } = {}) {
       data.created_by_kind ?? null,
       data.created_by ?? null,
       data.created_by_id ?? null,
-      now()
+      now(),
+      LEVELS.includes(data.task_level) ? data.task_level : null
     );
   return getProject(Number(res.lastInsertRowid));
 }
 
 export function updateProject(id, data) {
-  const agent = 'effort' in data ? getProject(id)?.agent : undefined;
+  const current = 'effort' in data || 'model' in data ? getProject(id) : null;
+  // feat/agent-stand-in: while another agent stands in, the owner's model and effort are for the project's own agent.
+  const away = Boolean(current?.home_agent);
+  const agent = away ? current.home_agent : current?.agent;
   const sets = [];
   const values = [];
   for (const key of COLUMNS) {
     if (key in data) {
-      sets.push(`${key} = ?`);
+      sets.push(`${away && (key === 'model' || key === 'effort') ? `home_${key}` : key} = ?`);
       values.push(serialize(key, data[key], agent));
     }
   }
@@ -212,6 +216,42 @@ export function setProjectFields(id, fields) {
     ...keys.map((k) => (typeof fields[k] === 'boolean' ? (fields[k] ? 1 : 0) : fields[k])),
     Number(id)
   );
+}
+
+// ---------- feat/agent-stand-in: another agent takes a project's new work for a while ----------
+// Only src/availability.js and the runner call these, never the owner's own edits (updateProjectFromBody keeps
+// refusing a change of agent). The project keeps its conversation, memory and limits; only the agent session starts
+// fresh, with a hand-over (runner.js).
+
+/** The thinking effort a project of `agent` stores: `effort` if that agent offers it, else the agent's default. */
+export function effortFor(agent, effort) {
+  if (!EFFORTS[agent]) return null;
+  return serialize('effort', effort || EFFORTS[agent].default, agent) ?? EFFORTS[agent].default;
+}
+
+const sessionReset = { session_id: null, session_account_id: null, runs_on_session: 0 };
+
+/**
+ * Gives the project's new work to `to` ({ agent, model, effort }). The first swap remembers the project's own agent,
+ * model and effort; a second swap while away keeps them. Returns the project as it is now.
+ */
+export function swapProjectAgent(projectId, to) {
+  const p = getProject(projectId);
+  const fields = { agent: to.agent, model: to.model || null, effort: effortFor(to.agent, to.effort), ...sessionReset };
+  if (!p.home_agent) Object.assign(fields, { home_agent: p.agent, home_model: p.model ?? null, home_effort: p.effort ?? null, stand_in_since: now() });
+  setProjectFields(projectId, fields);
+  return getProject(projectId);
+}
+
+/** The project's own agent takes its work back. Returns the project as it is now. */
+export function swapProjectHome(projectId) {
+  const p = getProject(projectId);
+  if (!p?.home_agent) return p;
+  setProjectFields(projectId, {
+    agent: p.home_agent, model: p.home_model ?? null, effort: p.home_effort ?? null, ...sessionReset,
+    home_agent: null, home_model: null, home_effort: null, stand_in_since: null,
+  });
+  return getProject(projectId);
 }
 
 export function deleteProject(id) {

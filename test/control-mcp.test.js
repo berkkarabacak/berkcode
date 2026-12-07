@@ -43,6 +43,9 @@ function startServer(name, extraEnv = {}) {
     RUNNER_PUBLIC_URL: ORIGIN,
     RUNNER_SERVER: '',
     RUNNER_LAUNCHER: '',
+    // feat/agent-stand-in: no other agent takes a project's work unless a test turns it on; never a real Claude CLI.
+    RUNNER_AUTO_STAND_IN: 'off',
+    RUNNER_CLAUDE_CLI: path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs'),
     ...extraEnv,
   };
   const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });

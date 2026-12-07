@@ -41,7 +41,7 @@ export function workingNow() {
            (SELECT COUNT(*) FROM chat_queue q2 WHERE q2.project_id = p.id) AS queued
     FROM projects p
     LEFT JOIN runs r ON r.id = (SELECT r2.id FROM runs r2 WHERE r2.project_id = p.id AND r2.status = 'running' ORDER BY r2.id DESC LIMIT 1)
-    LEFT JOIN chat_queue q ON q.id = (SELECT q3.id FROM chat_queue q3 WHERE q3.project_id = p.id ORDER BY q3.id LIMIT 1)
+    LEFT JOIN chat_queue q ON q.id = (SELECT q3.id FROM chat_queue q3 WHERE q3.project_id = p.id ORDER BY q3.front DESC, q3.id LIMIT 1)
     WHERE (r.id IS NOT NULL OR q.id IS NOT NULL) AND p.agent != 'gemini'
     ORDER BY r.id IS NULL, COALESCE(r.started_at, q.created_at)
   `).all();

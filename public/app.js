@@ -1873,6 +1873,7 @@ async function renderNewProject() {
       api('POST', '/api/projects', {
         name: form.name.value.trim(),
         agent,
+        task_level: picker.selected() || undefined,
         folder: form.folder?.value.trim(),
         repo: githubEnabled.checked ? form.repo.value.trim() : '',
         base: githubEnabled.checked ? form.base.value.trim() : '',

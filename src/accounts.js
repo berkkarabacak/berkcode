@@ -6,6 +6,8 @@ import { SERVER_MODE } from './serverMode.js';
 import { codexHome, codexStatus, invalidateCodexStatus } from './agents/codexInfo.js';
 import { kimiStatus, invalidateKimiStatus } from './agents/kimiInfo.js';
 import { antigravityHome, antigravityLoginCommand, antigravityStatus, invalidateAntigravityStatus } from './agents/antigravityInfo.js';
+// feat/agent-stand-in: the event history (usage_limit).
+import { recordAgentEvent } from './agentEvents.js';
 
 const checks = new Map([
   ['codex', { status: codexStatus, invalidate: invalidateCodexStatus }],
@@ -56,15 +58,31 @@ export function orderAccounts(agent, ids) {
   transaction(() => ids.forEach((id, index) => move.run(index, id)));
 }
 
+// feat/agent-stand-in: a rest with an unknown reset time lasts 60 minutes, doubling (up to 24 hours) while the same
+// account keeps running out soon after its previous unknown rest ended. A known reset time always wins.
+const UNKNOWN_REST_MINUTES = 60;
+const MAX_UNKNOWN_REST_MINUTES = 1440;
+const BACK_OFF_WINDOW_MS = 3 * 60 * 60_000;
+
+function unknownRestMinutes(current, at) {
+  const previous = Number(current?.rest_minutes) || 0;
+  if (!previous || current.reset_known || !current.rest_until) return UNKNOWN_REST_MINUTES;
+  if (current.rest_until > at) return previous; // still resting: no doubling
+  return at - current.rest_until < BACK_OFF_WINDOW_MS ? Math.min(MAX_UNKNOWN_REST_MINUTES, previous * 2) : UNKNOWN_REST_MINUTES;
+}
+
 export function restAccount(account, resetAt, at = Date.now()) {
   const known = Number.isFinite(resetAt) && resetAt > at;
-  const until = known ? resetAt : at + 60 * 60_000;
-  db.prepare(`
-    UPDATE agent_accounts SET rest_until = ?, reset_known = ?
+  const current = getAccount(account.agent, account.id) ?? account;
+  const minutes = known ? null : unknownRestMinutes(current, at);
+  const until = known ? resetAt : at + minutes * 60_000;
+  const res = db.prepare(`
+    UPDATE agent_accounts SET rest_until = ?, reset_known = ?, rest_minutes = ?
     WHERE id = ? AND (rest_until IS NULL OR rest_until <= ?
       OR (reset_known = 0 AND ? = 1) OR (reset_known = ? AND rest_until < ?))
-  `).run(until, Number(known), account.id, at, Number(known), Number(known), until);
-  return getAccount(account.agent, account.id) ?? { ...account, rest_until: until, reset_known: Number(known) };
+  `).run(until, Number(known), minutes, account.id, at, Number(known), Number(known), until);
+  if (res.changes) recordAgentEvent('usage_limit', account.agent, { accountLabel: account.label ?? current.label, until, at, detail: known ? null : `reset time unknown, resting ${minutes} minutes` });
+  return getAccount(account.agent, account.id) ?? { ...account, rest_until: until, reset_known: Number(known), rest_minutes: minutes };
 }
 
 function checkAccount(account, refresh = false) {

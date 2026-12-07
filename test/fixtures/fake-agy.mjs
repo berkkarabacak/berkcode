@@ -177,6 +177,13 @@ async function handle(method, params) {
     say('Continued after restart.');
     return { stopReason: 'end_turn' };
   }
+  // stand-in markers (feat/agent-stand-in): [fake:quota-days=N] or [fake:agy-quota-days=N] (only Antigravity): the
+  // quota of every account resets after N days.
+  const quotaDays = text.match(/\[fake:(?:agy-)?quota-days=(\d+(?:\.\d+)?)\]/);
+  if (quotaDays) {
+    throw error(-32603, `HTTP 429: You have exhausted your quota. Your quota will reset after ${Math.round(Number(quotaDays[1]) * 24 * 60)}m.`);
+  }
+  // end of stand-in markers
   if (text.includes('[fake:quota]') && home === process.env.RUNNER_ANTIGRAVITY_HOME) {
     throw error(-32603, 'HTTP 429: You have exhausted your quota. Your quota will reset after 2h30m.');
   }

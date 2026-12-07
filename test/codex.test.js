@@ -14,6 +14,8 @@ process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 process.env.FAKE_CODEX_STATE = tmp;
 process.env.RUNNER_CODEX_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))]);
 delete process.env.RUNNER_CODEX_HOME;
+// feat/agent-stand-in: these tests are about ChatGPT alone, so no other agent takes the work.
+process.env.RUNNER_AUTO_STAND_IN = 'off';
 // Must never reach Codex: signed in with an API key, it would bill per use instead of using the ChatGPT subscription.
 process.env.OPENAI_API_KEY = 'sk-test-not-for-codex';
 
@@ -383,7 +385,7 @@ test('a lost sign-in, the usage limit and other Codex problems are explained pla
   const limited = newProject('codex-usage', { task: 'Work. [fake:usage-limit]' });
   const run2 = await runAndWait(limited.id);
   assert.equal(run2.status, 'limit_reached');
-  assert.match(run2.error, /ChatGPT account Main reached its usage limit\. (?:It resets at \d\d:\d\d\.|Reset time unknown\.)/);
+  assert.match(run2.error, /ChatGPT account Main reached its usage limit\. (?:It resets (at|tomorrow at|on) [^.]*?\d\d:\d\d\.|Reset time unknown\.)/);
 });
 
 test('the icon next to the clock says when ChatGPT needs the owner', async () => {

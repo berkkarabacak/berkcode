@@ -30,6 +30,8 @@ import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFo
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from './agents/codexInfo.js';
 import { antigravityHome } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
+// feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
+import { plannedAgent } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
@@ -698,13 +700,18 @@ app.get('/api/projects/:id', wrap(async (req) => {
 /** Changes a project's settings (its Setup tab, or Claude Code). Returns its summary. */
 async function updateProjectFromBody(current, input) {
   const body = { ...input };
-  if ('agent' in body && body.agent !== current.agent) {
+  // feat/agent-stand-in: while another agent does the project's work, the settings are for the project's own agent
+  // (updateProject stores its model and effort for when it is back).
+  const own = current.home_agent
+    ? { agent: current.home_agent, model: current.home_model, effort: current.home_effort }
+    : { agent: current.agent, model: current.model, effort: current.effort };
+  if ('agent' in body && body.agent !== current.agent && body.agent !== own.agent) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
   delete body.agent;
   if (body.enabled) checkProjectCanRun(current);
-  await checkAgentOptions(current.agent, body, current.effort);
-  if (current.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, current.model);
+  await checkAgentOptions(own.agent, body, own.effort);
+  if (own.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, own.model);
   checkSchedule({ timezone: current.timezone, ...body });
   if (SERVER_MODE) delete body.folder;
   if (current.github_repo) body.restore_mode = 'zip';
@@ -782,6 +789,10 @@ function checkProjectCanRun(p) {
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
   checkProjectCanRun(p);
+  // feat/agent-stand-in: check the agent that would take the work now. A message that waits for its agent is fine.
+  const plan = plannedAgent(p);
+  if (plan.waiting) return;
+  p = { ...p, agent: plan.agent };
   if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
   if (p.agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
   if (p.agent === 'kimi') {
@@ -811,7 +822,7 @@ app.post('/api/projects/:id/run', wrap(async (req) => {
  * A message from the owner in the chat. It starts the agent in the project's current conversation (or a new
  * conversation), or, while the agent is busy, it waits in the queue for its turn.
  */
-app.post('/api/projects/:id/chat', wrap(async (req) => {
+app.post('/api/projects/:id/chat', wrap(async (req, res) => {
   const p = requireProject(req.params.id);
   const message = String(req.body?.message ?? '').trim();
   if (!message) throw httpError(400, 'Write a message first.');
@@ -820,6 +831,8 @@ app.post('/api/projects/:id/chat', wrap(async (req) => {
   if (!activeRunId(p.id)) await ensureAgentReady(p);
   const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
+  // feat/agent-stand-in: accepted, but it waits until its agent is back (or another agent can take it).
+  if (r.status === 'waiting') res.status(202);
   return r;
 }));
 

@@ -315,6 +315,9 @@ transaction(() => {
   `);
   for (const agent of ['codex', 'kimi', 'antigravity']) seed.run(agent, agent);
 }, 'IMMEDIATE');
+// feat/agent-stand-in: the length of an account's last rest with an unknown reset time, so the next unknown rest
+// backs off (accounts.js restAccount). After the rebuild above, which copies the columns it knows.
+addColumnIfMissing('agent_accounts', 'rest_minutes', 'INTEGER');
 // Who started work stays with it, even if a token is renamed or removed. Null means the row predates this record.
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('runs', column, 'TEXT');
 for (const column of ['started_by_kind', 'started_by', 'started_by_id']) addColumnIfMissing('chat_queue', column, 'TEXT');
@@ -402,6 +405,30 @@ addColumnIfMissing('projects', 'sidebar_folder_id', 'INTEGER');
 // The "Resume schedule" button became the switch under Scheduled tasks.
 db.exec(`UPDATE projects SET paused_reason = REPLACE(paused_reason, 'then press "Resume schedule".', 'then turn the schedule on again under Scheduled tasks.')
   WHERE paused_reason LIKE '%then press "Resume schedule".%'`);
+
+// feat/agent-stand-in: an agent that is out of usage or credit takes no new work, and another agent stands in
+// (src/availability.js). agent_holds: a credit outage of Claude or OpenRouter (one row per agent; a row whose `until`
+// has passed is kept, so a new outage within a day doubles the hold). agent_events: what happened to each agent.
+db.exec(`
+CREATE TABLE IF NOT EXISTS agent_holds (
+  agent TEXT PRIMARY KEY, reason TEXT NOT NULL, until INTEGER, until_known INTEGER NOT NULL DEFAULT 0,
+  set_at TEXT NOT NULL, hold_minutes INTEGER, run_id INTEGER, detail TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, agent TEXT NOT NULL,
+  account_label TEXT, kind TEXT NOT NULL, until TEXT, run_id INTEGER, project_id INTEGER, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_events_at ON agent_events(at);
+`);
+// The level a project was made for (create_project with a level, or the New project form), so a stand-in can follow
+// that level's choices. home_*: the project's own agent while another one stands in (all empty otherwise).
+addColumnIfMissing('projects', 'task_level', 'TEXT');
+addColumnIfMissing('projects', 'home_agent', 'TEXT');
+addColumnIfMissing('projects', 'home_model', 'TEXT');
+addColumnIfMissing('projects', 'home_effort', 'TEXT');
+addColumnIfMissing('projects', 'stand_in_since', 'TEXT');
+// 1: a request put back at the head of the queue (it was cut short when its agent ran out of usage or credit).
+addColumnIfMissing('chat_queue', 'front', 'INTEGER NOT NULL DEFAULT 0');
 
 // Shown to the owner by the browser UI until they acknowledge it.
 if (opened.recovered) {

@@ -29,6 +29,8 @@ import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
 import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
+// feat/agent-stand-in: messages that wait until an agent is back.
+import { HELD_WAITING_PREFIX } from './availability.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
@@ -307,6 +309,17 @@ function checkTicket(t, helpers) {
     if (t.queueId != null) {
       const queue = queuedMessages(p.id);
       const item = queue.find((m) => m.id === t.queueId);
+      // feat/agent-stand-in: a message that waits for its agent to be back is not final: it starts by itself.
+      if (item?.held_reason?.startsWith(HELD_WAITING_PREFIX)) {
+        const agentName = item.held_reason.slice(HELD_WAITING_PREFIX.length).split(':')[0];
+        const who = agentName === 'credit' ? 'its agent has credit again' : `${agentName} is back`;
+        return waiting({
+          status: 'waiting_for_agent',
+          queue_item_id: item.id,
+          reason: item.held_reason,
+          note: `It starts by itself when ${who}, or when another agent can take it. Do not send it again.`,
+        });
+      }
       if (item?.held_reason) {
         return final({
           status: 'held',
@@ -550,7 +563,7 @@ function buildServer(helpers, viewOnly) {
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
       let created = await helpers.createProjectFromBody(
-        { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on) },
+        { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
         { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
       if (steps !== undefined || minutes !== undefined) {
@@ -737,6 +750,13 @@ function buildServer(helpers, viewOnly) {
       await helpers.ensureAgentReady(p);
       const r = startRun(p.id, 'manual', { attribution: helpers.attribution });
       if (r.status === 'skipped') throw new Error(`Not started: ${r.reason.replace(/^skipped: /, '')}.`);
+      // feat/agent-stand-in: no agent can take the work now; a session without a message is not queued.
+      if (r.status === 'waiting') {
+        return drop({
+          project: p.name, status: 'waiting', until: r.until ?? undefined, reason: r.note,
+          note: 'No session was started, and this one does not start by itself. Call run_now again when the agent is back.',
+        });
+      }
       console.log(`Claude Code started a session on the project "${p.name}".`);
       return waitFor(newTicket({ kind: 'run', projectId: p.id, runId: r.runId }), wait_seconds, extra, helpers);
     }

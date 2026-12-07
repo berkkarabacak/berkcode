@@ -151,6 +151,14 @@ async function completeWithRetry({ key, body, signal, touch, log, recordCost, bu
   }
 }
 
+/** feat/agent-stand-in: 'credit' (402), 'auth' (401, 403), 'model' (a model or tool-call problem) or 'other'. */
+export function openRouterErrorKind(error) {
+  if (error?.status === 402) return 'credit';
+  if (error?.status === 401 || error?.status === 403) return 'auth';
+  if (error?.status === 404 || /tool.capable model|model is (?:no longer|un)available/i.test(error?.message ?? '')) return 'model';
+  return 'other';
+}
+
 export async function runOpenRouterConversation({ ctx, projectId, runId, folder, limits, prompt, freshPrompt = prompt,
   freshPromptForTurn, resumeId, log, memoryWritten, systemAppend, onTurnEnd, onCost }) {
   const out = { sessionId: null, resumed: Boolean(resumeId), outcomes: [], summary: null, turns: 0,
@@ -211,6 +219,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
     let next = { text: out.resumed ? prompt : freshPrompt, limited: true };
     while (next && !signal.aborted) {
       let steps = 0;
+      out.interruptedSteps = 0;
       let contextReset = false;
       history.push({ role: 'user', content: safe(next.text) });
       persist();
@@ -270,6 +279,7 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
             history.push({ role: 'tool', tool_call_id: call.id, content });
           } else {
             steps++;
+            out.interruptedSteps = steps;
             out.turns++;
             history.push(await tools.execute(call));
           }
@@ -297,6 +307,8 @@ export async function runOpenRouterConversation({ ctx, projectId, runId, folder,
       out.outcomes.push('error');
       out.error = error instanceof SyntaxError ? 'OpenRouter sent a reply the app could not read. Try again.' : safe(error.message);
       out.fatal = true;
+      // feat/agent-stand-in: out of credit (402) takes OpenRouter off new work for a while (src/availability.js).
+      out.errorKind = openRouterErrorKind(error);
     }
   } finally {
     if (signal.aborted) out.outcomes.push('cancelled');

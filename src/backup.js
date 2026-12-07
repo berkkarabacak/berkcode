@@ -28,6 +28,7 @@ import { previewSchedule } from './scheduler.js';
 import { STORED_EXTENSIONS } from './restorePoints.js';
 import { DEFAULT_TASK_PROMPT } from './templates.js';
 import { LEVELS, LEVEL_LABELS, parseTaskLevels, validEffortId } from '../public/js/taskLevels.js';
+import { parseStandInOrder } from '../public/js/availability.js';
 
 export const BACKUP_APP = 'claude-agent-runner';
 export const BACKUP_FORMAT = 1;
@@ -46,6 +47,9 @@ export const PORTABLE_SETTINGS = {
   loop_repeats: 'Stop a run that does the same thing (times in a row)',
   catch_up_missed: 'Run once at startup if a scheduled run was missed',
   backup_size_limit_mb: 'Backup size limit for restore points (MB)',
+  // feat/agent-stand-in
+  auto_stand_in: 'When an agent runs out of usage or credit, let another agent take its new work',
+  stand_in_order: 'Agents that may take over, in order',
 };
 /** Secrets: never in a backup. The manifest names them, so that a restore can say what to set again. */
 export const SECRET_SETTINGS = {
@@ -211,9 +215,12 @@ export function backupInfo({ withFiles = false } = {}) {
  * sidebar folder it is in (folderNames: their names by number), or null.
  */
 function projectRecord(p, folderNames) {
-  const { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder } = p;
+  const { id, name, task_prompt, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder } = p;
+  // feat/agent-stand-in: while another agent stands in, the project is still set up for its own agent.
+  const { agent, model, effort } = p.home_agent ? { agent: p.home_agent, model: p.home_model, effort: p.home_effort } : p;
+  const task_level = LEVELS.includes(p.task_level) ? p.task_level : null;
   const sidebar_folder = folderNames.get(p.sidebar_folder_id) ?? null;
-  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder };
+  return { id, name, agent, task_prompt, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, created_at, folder, sidebar_folder, task_level };
 }
 
 export const backupFileName = () => `Claude Agent Runner backup ${now().slice(0, 10)}.zip`;
@@ -241,7 +248,7 @@ export function makeBackup({ withFiles = false } = {}) {
     made_by: SERVER_MODE ? 'web' : 'desktop',
     includes_files: withFiles,
     projects: projects.map((p) => {
-      const line = { id: p.id, name: p.name, agent: p.agent, memory_entries: memory.get(p.id).length };
+      const line = { id: p.id, name: p.name, agent: p.home_agent || p.agent, memory_entries: memory.get(p.id).length };
       const files = listed.get(p.id);
       if (!files) return line;
       Object.assign(line, { folder_found: files.found, files: files.files.length, file_bytes: files.bytes });
@@ -549,6 +556,7 @@ function cleanRecord(raw) {
       // The sidebar folder it was in (backups made before folders existed have none): one with that name here, or a new one.
       sidebar_folder: typeof raw.sidebar_folder === 'string' && cleanFolderName(raw.sidebar_folder) ? cleanFolderName(raw.sidebar_folder) : null,
       schedule_was_on: Boolean(raw.enabled),
+      task_level: LEVELS.includes(raw.task_level) ? raw.task_level : null,
     },
   };
 }
@@ -762,6 +770,10 @@ function settingText(key, value) {
       const options = [model || 'default model', effort && `${effort} effort`, backup ? `${AGENTS[backup].label} backup` : 'no backup'];
       return `${LEVEL_LABELS[level]} → ${AGENTS[agent].label} (${options.filter(Boolean).join(', ')})`;
     }).join(' · ');
+  }
+  if (key === 'stand_in_order') {
+    const order = parseStandInOrder(value);
+    return order.length ? order.map((agent) => AGENTS[agent].label).join(', ') : 'none';
   }
   if (typeof value === 'boolean') return value ? 'on' : 'off';
   if (['default_turn_limit', 'default_budget_usd', 'openrouter_default_budget_usd', 'default_max_minutes'].includes(key) && Number(value) === 0) return 'no limit';
