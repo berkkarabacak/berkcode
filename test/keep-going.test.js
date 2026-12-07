@@ -654,3 +654,19 @@ test('the pages: the Setup toggle with its note, and the Usage page\'s idle proj
   assert.match(html, /Off: Turned off because you pressed Stop\./);
   assert.match(html, /Old &lt;b&gt;/);
 });
+
+test('Continue the plan sends the chat\'s standard continue message, and the toast says what happened', async () => {
+  const { CONTINUE_PLAN_MESSAGE, continuePlan } = await import('../public/js/idle.js');
+  assert.equal(CONTINUE_PLAN_MESSAGE, 'Continue with the next step of the plan.');
+  const chatJs = fs.readFileSync(path.join(ROOT, 'public', 'js', 'chat.js'), 'utf8');
+  assert.match(chatJs, /\['Continue the plan', CONTINUE_PLAN_MESSAGE\]/, 'the chat suggestion sends the same message');
+  const sent = [];
+  const reply = (r) => async (...args) => {
+    sent.push(args);
+    return r;
+  };
+  assert.equal(await continuePlan(4, reply({ status: 'running', runId: 9 })), 'Sent: the agent continues the plan.');
+  assert.deepEqual(sent[0], ['POST', '/api/projects/4/chat', { message: CONTINUE_PLAN_MESSAGE }]);
+  assert.equal(await continuePlan(4, reply({ queued: true, item: { id: 3 } })), 'Sent: it waits in the queue.');
+  assert.equal(await continuePlan(4, reply({ status: 'waiting', note: 'Waiting for Kimi to be back (until today 17:30).' })), 'Waiting for Kimi to be back (until today 17:30).');
+});

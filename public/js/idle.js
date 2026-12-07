@@ -5,6 +5,8 @@ import { instantRow, settingsSection } from './settingsUi.js';
 import { AGENTS } from './agents.js';
 
 const MINUTE = 60_000;
+/** The standard "Continue the plan" message: the chat's suggestion and the Usage page's button send it. */
+export const CONTINUE_PLAN_MESSAGE = 'Continue with the next step of the plan.';
 const plural = (n, word, words = `${word}s`) => `${n} ${n === 1 ? word : words}`;
 const agentName = (agent) => AGENTS.find(({ id }) => id === agent)?.label ?? agent;
 
@@ -94,7 +96,7 @@ const sinceHtml = (row, now) => {
   return Number.isFinite(since) ? `<span title="${esc(fmtTime(row.idle_since))}">${esc(idleDuration(now - since))}</span>` : '—';
 };
 const continueButton = (row) => row.run_blocked_reason ? '' :
-  `<button type="button" class="small" data-continue="${esc(row.id)}" title="Starts a session that does the next step of the plan (like Run now)">Continue the plan</button>`;
+  `<button type="button" class="small" data-continue="${esc(row.id)}" title="Sends “${esc(CONTINUE_PLAN_MESSAGE)}” in the project’s chat">Continue the plan</button>`;
 
 /** The "Idle projects" section: projects that worked lately and have nothing to do, the longest idle first. */
 export function idleProjectsHtml(rows = [], now = Date.now()) {
@@ -118,16 +120,24 @@ export function idleProjectsHtml(rows = [], now = Date.now()) {
     </div>`).join('')}</div></section>`;
 }
 
-/** "Continue the plan" starts a session like Run now; `onChange` redraws the page afterwards. */
+/**
+ * "Continue the plan": sends the standard continue message in the project's chat (as the chat's suggestion does).
+ * Returns the words for the toast. `request` is the page's api() (a test gives its own).
+ */
+export async function continuePlan(projectId, request = api) {
+  const r = await request('POST', `/api/projects/${encodeURIComponent(projectId)}/chat`, { message: CONTINUE_PLAN_MESSAGE });
+  if (r?.status === 'waiting') return r.note || 'Sent: it starts when the agent is back.';
+  if (r?.queued) return 'Sent: it waits in the queue.';
+  return 'Sent: the agent continues the plan.';
+}
+
+/** The "Continue the plan" buttons; `onChange` redraws the page afterwards. */
 export function wireIdleProjects(root, { onChange = null } = {}) {
   for (const button of $$('[data-continue]', root)) {
     button.addEventListener('click', async () => {
       button.disabled = true;
       try {
-        const r = await api('POST', `/api/projects/${encodeURIComponent(button.dataset.continue)}/run`);
-        if (r?.status === 'waiting') toast(r.note || 'It starts when the agent is back.');
-        else if (r?.status === 'skipped') toast(String(r.reason ?? 'Not started.').replace(/^skipped: /, 'Not started: '), 'error');
-        else toast('Started: the agent continues the plan.');
+        toast(await continuePlan(button.dataset.continue));
         await onChange?.();
       } catch (err) {
         toast(err.message, 'error');

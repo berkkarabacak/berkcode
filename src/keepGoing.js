@@ -230,7 +230,7 @@ export function keepGoingSweep({ now = Date.now() } = {}) {
         console.log(redact(`Keep going started session #${r.runId} of project "${p.name}".`));
       } else if (r.status === 'waiting') {
         result.blocked.push({ id: p.id, check: 'waiting', text: r.note });
-        changed = setNote(p, `Waiting for ${label(r.agent)} to be back${backText({ until: Date.parse(r.until), until_known: r.until_known }, p.timezone, now)}.`) || changed;
+        changed = setNote(p, `Waiting for ${label(r.agent)} to be back${backText({ until: r.until ? Date.parse(r.until) : null, until_known: r.until_known }, p.timezone, now)}.`) || changed;
       } else {
         // Skipped (for example a credit outage while no other agent may take the work): its row says why.
         const text = String(r.reason ?? 'skipped').replace(/^skipped: /, '');

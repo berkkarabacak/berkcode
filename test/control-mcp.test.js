@@ -48,12 +48,35 @@ function startServer(name, extraEnv = {}) {
     RUNNER_CLAUDE_CLI: path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs'),
     ...extraEnv,
   };
-  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '';
-  child.stdout.on('data', (d) => (output += d));
-  child.stderr.on('data', (d) => (output += d));
-  children.push(child);
-  return { port, dir, output: () => output };
+  const server = { port, dir, output: () => '' };
+  // The port the app says it runs on: a port in use moves it to the next one, and another app already there makes it
+  // stop ("already running"; the tests' random ports can meet), so it starts again on another port.
+  server.ready = (async () => {
+    for (let attempt = 0; ; attempt++) {
+      const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${server.port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      children.push(child);
+      let output = '';
+      server.output = () => output;
+      const up = await new Promise((resolve) => {
+        child.stdout.on('data', (d) => {
+          output += d;
+          const m = output.match(/is running at http:\/\/127\.0\.0\.1:(\d+)/);
+          if (m) resolve(Number(m[1]));
+        });
+        child.stderr.on('data', (d) => (output += d));
+        child.once('exit', () => resolve(null));
+        setTimeout(() => resolve(null), 30_000).unref();
+      });
+      if (up) {
+        server.port = up;
+        return;
+      }
+      child.kill();
+      if (attempt >= 2) return;
+      server.port = 41000 + Math.floor(Math.random() * 8000);
+    }
+  })();
+  return server;
 }
 
 function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cookie } = {}) {
@@ -96,6 +119,7 @@ function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cook
 }
 
 async function waitUp(server) {
+  await server.ready;
   for (let i = 0; i < 100; i++) {
     try {
       if ((await call(server, 'GET', '/api/ping', { host: '127.0.0.1' })).status === 200) return;

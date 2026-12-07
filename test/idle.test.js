@@ -316,16 +316,32 @@ test('project-idle: once a session ends with nothing left to do, not while messa
 
 // ---------- wait_for_idle (the real server, spoken to like Claude Code does) ----------
 
-function startServer(name) {
-  const port = 41000 + Math.floor(Math.random() * 8000);
+/**
+ * Starts the app and answers the port it says it runs on: a port in use moves it to the next one, and another app
+ * already there makes it stop ("already running"; the tests' random ports can meet), so it starts again elsewhere.
+ */
+async function startServer(name) {
   const dir = path.join(tmp, name);
   const env = { ...baseEnv, ...fakeAgents, ...agentHomes(dir), RUNNER_KIMI_QUIET_MS: '800', RUNNER_PUBLIC_URL: '' };
-  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '';
-  child.stdout.on('data', (d) => (output += d));
-  child.stderr.on('data', (d) => (output += d));
-  children.push(child);
-  return { port, dir, output: () => output };
+  for (let attempt = 0; ; attempt++) {
+    const port = 41000 + Math.floor(Math.random() * 8000);
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    children.push(child);
+    let output = '';
+    const up = await new Promise((resolve) => {
+      child.stdout.on('data', (d) => {
+        output += d;
+        const m = output.match(/is running at http:\/\/127\.0\.0\.1:(\d+)/);
+        if (m) resolve(Number(m[1]));
+      });
+      child.stderr.on('data', (d) => (output += d));
+      child.once('exit', () => resolve(null));
+      setTimeout(() => resolve(null), 30_000).unref();
+    });
+    if (up) return { port: up, dir, output: () => output };
+    child.kill();
+    if (attempt >= 2) throw new Error(`The server did not start:\n${output}`);
+  }
 }
 
 function ping(server) {
@@ -338,7 +354,7 @@ function ping(server) {
   });
 }
 
-const server = startServer('server');
+const server = await startServer('server');
 for (let i = 0; i < 150 && !(await ping(server)); i++) await sleep(150);
 assert.ok(await ping(server), `The server did not start:\n${server.output()}`);
 const base = `http://127.0.0.1:${server.port}`;
