@@ -148,7 +148,10 @@ const repointByDelivery = db.prepare(`UPDATE mcp_tickets SET queue_id = ?, run_i
   WHERE queue_id IN (SELECT queue_id FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?)`);
 const repointByRun = db.prepare("UPDATE mcp_tickets SET queue_id = ?, run_id = NULL WHERE run_id = ? AND kind = 'message'");
 const firstUserSeqOf = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_id = ? AND type = 'user'");
-const lastConversationAgent = db.prepare("SELECT agent FROM runs WHERE conversation_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1");
+// The agent of the conversation's last session that did work (it has a session, and steps or a reply). A session that
+// saved nothing (stopped at once, failed before its first step) does not count: the next one still needs the hand-over.
+const lastWorkingAgent = db.prepare(`SELECT agent FROM runs WHERE conversation_id = ? AND session_id IS NOT NULL
+  AND (turns > 0 OR status = 'success') ORDER BY id DESC LIMIT 1`);
 
 /**
  * An idle project that another agent works on goes back to its own agent as soon as plannedAgent says so (its own
@@ -501,11 +504,17 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     agentChanged = { from, to: project.agent, note };
     if (restart) restart = { ...restart, sessionId: null, accountId: null };
   } else if (!restart && !project.session_id && project.conversation_id) {
-    // The availability watcher gave this idle project back to its own agent (swapHomeIfIdle): its first session after
-    // that continues the same conversation with a hand-over, as a swap at session start does.
-    const last = lastConversationAgent.get(project.conversation_id)?.agent;
+    // The project's agent has no session of its own in this conversation yet, and another agent did its last work:
+    // the availability watcher gave this idle project back to its own agent (swapHomeIfIdle), or the first session
+    // after a swap saved nothing (stopped at once, failed before its first step). This session continues the same
+    // conversation with a hand-over, as a swap at session start does.
+    const last = lastWorkingAgent.get(project.conversation_id)?.agent;
     if (last && last !== project.agent && AGENTS[last] && AGENTS[project.agent]) {
-      agentChanged = { from: last, to: project.agent, note: `${AGENTS[project.agent].label} took this project's work back from ${AGENTS[last].label}.` };
+      const onStandIn = project.home_agent && project.home_agent !== project.agent;
+      const note = onStandIn
+        ? `${AGENTS[project.agent].label} does this project's new work, continuing from ${AGENTS[last].label}.`
+        : `${AGENTS[project.agent].label} took this project's work back from ${AGENTS[last].label}.`;
+      agentChanged = { from: last, to: project.agent, note };
     }
   }
   const outOfCredit = agentAvailability(project.agent);

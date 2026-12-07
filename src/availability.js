@@ -374,11 +374,9 @@ export function projectsOnStandIn() {
 // refreshes the sign-in status of agents that may stand in, and lets messages that waited for an agent go.
 
 const OPENROUTER_RECHECK_MS = 30 * MINUTE;
-const WAITING_HEADS = db.prepare(`
-  SELECT q.project_id AS projectId FROM chat_queue q
-  WHERE q.id = (SELECT q2.id FROM chat_queue q2 WHERE q2.project_id = q.project_id ORDER BY q2.front DESC, q2.id LIMIT 1)
-    AND q.held_reason LIKE ?
-  ORDER BY q.project_id`);
+// Every project with a message that waits for an agent, also when a message held for another reason (Stop, a failed
+// session, "Not sent: …") is ahead of it in the queue. Those other messages stay held: only the owner sends them.
+const WAITING_PROJECTS = db.prepare('SELECT DISTINCT project_id AS projectId FROM chat_queue WHERE held_reason LIKE ? ORDER BY project_id');
 const anyWaitingRow = db.prepare('SELECT 1 FROM chat_queue WHERE held_reason LIKE ? LIMIT 1');
 const anyStandIn = db.prepare('SELECT 1 FROM projects WHERE home_agent IS NOT NULL LIMIT 1');
 const deleteExpiredHolds = db.prepare('DELETE FROM agent_holds WHERE until IS NOT NULL AND until <= ?');
@@ -436,7 +434,7 @@ export async function availabilityTick({ now = Date.now(), hooks = watcherHooks 
     if (refreshing.length && watcherTimer) Promise.allSettled(refreshing).then(() => tickSoon());
   }
   const released = [];
-  for (const { projectId } of WAITING_HEADS.all(`${HELD_WAITING_PREFIX}%`)) {
+  for (const { projectId } of WAITING_PROJECTS.all(`${HELD_WAITING_PREFIX}%`)) {
     try {
       if (hooks.releaseWaiting?.(projectId)) released.push(projectId);
     } catch (err) {

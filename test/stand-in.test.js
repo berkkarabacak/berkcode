@@ -299,6 +299,58 @@ test('another agent takes the work at session start, in the same conversation, w
   assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'stand_in' AND project_id = ? AND agent = 'kimi'").get(p.id));
 });
 
+test("after a swap, a first session of the other agent that saved nothing does not lose the chat's hand-over", async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const kimiCommand = process.env.RUNNER_KIMI_COMMAND;
+  for (const [how, cutShort, broken] of [
+    ['stopped at once', async (p) => {
+      for (let i = 0; i < 100 && !activeRunId(p.id); i++) await sleep(20);
+      await sleep(150);
+      runner.stopRun(p.id);
+    }],
+    // Kimi's program ends at once: the session fails before it has started.
+    ['failed before any step', async () => {}, JSON.stringify([process.execPath, '-e', 'process.exit(3)'])],
+  ]) {
+    rest('codex', null);
+    const p = project('codex');
+    sendMessage(p.id, `Remember the red roof (${how}). [fake:echo] noted`);
+    const [own] = await settle(p);
+    assert.equal(own.agent, 'codex');
+    rest('codex', Date.now() + 2 * 86_400_000, true);
+    if (broken) process.env.RUNNER_KIMI_COMMAND = broken;
+    let cut;
+    try {
+      sendMessage(p.id, 'Paint it. [fake:wait=5000] [fake:echo] painted');
+      await cutShort(p);
+      cut = (await settle(p)).at(-1);
+    } finally {
+      process.env.RUNNER_KIMI_COMMAND = kimiCommand;
+    }
+    assert.equal(cut.agent, 'kimi', how);
+    assert.notEqual(cut.status, 'success', `${how}: ${cut.status}`);
+    assert.equal(cut.conversation_id, own.conversation_id, how);
+    assert.equal(getProject(p.id).session_id, null, `${how}: Kimi has no session to continue`);
+    runner.clearQueue(p.id);
+
+    sendMessage(p.id, `Which roof was it (${how})? [fake:echo] red`);
+    const next = (await settle(p)).at(-1);
+    assert.equal(next.agent, 'kimi', how);
+    assert.equal(next.status, 'success', `${how}: ${next.error}`);
+    assert.equal(next.conversation_id, own.conversation_id, `${how}: the same conversation`);
+    assert.equal(next.session_mode, 'fresh (agent changed)', how);
+    assert.ok(logsOf(next).some((l) => l.type === 'system' && l.content === "Kimi does this project's new work, continuing from ChatGPT."), how);
+    const prompt = kimiPrompts().filter((row) => row.text.includes(`Which roof was it (${how})?`)).at(-1).text;
+    assert.match(prompt, /# Continuing with a new agent session/, how);
+    assert.match(prompt, /Remember the red roof/, `${how}: the hand-over has ChatGPT's part of the chat`);
+    // Once Kimi's own session worked, its next session continues it as usual.
+    sendMessage(p.id, `Thanks (${how}). [fake:echo] welcome`);
+    const later = (await settle(p)).at(-1);
+    assert.equal(later.conversation_id, own.conversation_id, how);
+    assert.equal(later.session_mode, 'resumed', how);
+  }
+});
+
 test("the project's own agent takes its work back after 10 + 30 minutes, or at once when turned back on", async () => {
   await ready('kimi');
   const p = project('codex');
@@ -692,7 +744,7 @@ test('the watcher notes agents that are back, clears ended credit holds, and let
   await availabilityTick({ hooks });
 });
 
-test('the watcher only lets waiting messages go at the head of an idle queue, in order', async () => {
+test('the watcher lets waiting messages go in order, also behind a message held for another reason', async () => {
   setSetting('stand_in_order', []);
   const p = project('kimi');
   own.add(p.id);
@@ -700,14 +752,37 @@ test('the watcher only lets waiting messages go at the head of an idle queue, in
   await availabilityTick({ hooks });
   sendMessage(p.id, 'First [fake:echo] one');
   sendMessage(p.id, 'Second [fake:echo] two');
-  // A message held for another reason (Stop) at the head is not let go by the watcher.
+  sendMessage(p.id, 'Third [fake:echo] three');
+  // A message held for another reason (Stop) is ahead of the waiting ones: it stays held, they go.
   db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND text LIKE ?').run(runner.HELD_STOPPED, p.id, 'First%');
+  assert.deepEqual((await availabilityTick({ hooks })).released, [], 'Kimi is still out: nothing goes');
   rest('kimi', null);
-  assert.deepEqual((await availabilityTick({ hooks })).released, []);
-  db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND text LIKE ?').run(`${HELD_WAITING_PREFIX}Kimi: out of usage.`, p.id, 'First%');
   assert.deepEqual((await availabilityTick({ hooks })).released, [p.id]);
   const runs = await settle(p);
-  assert.deepEqual(userTexts(runs), ['First [fake:echo] one', 'Second [fake:echo] two']);
+  assert.deepEqual(userTexts(runs), ['Second [fake:echo] two', 'Third [fake:echo] three']);
+  assert.ok(runs.every((r) => r.status === 'success' && r.agent === 'kimi'), JSON.stringify(runs.map((r) => [r.agent, r.status, r.error])));
+  assert.deepEqual(queuedMessages(p.id).map((m) => [m.text, m.held_reason]), [['First [fake:echo] one', runner.HELD_STOPPED]], 'the stopped message stays held');
+  assert.deepEqual((await availabilityTick({ hooks })).released, [], 'a message held for another reason is never let go by the watcher');
+  runner.clearQueue(p.id);
+});
+
+test('a message held after Stop at the head of the queue does not keep a waiting message from going', async () => {
+  setSetting('stand_in_order', []);
+  const p = project('kimi');
+  own.add(p.id);
+  // Held after Stop first; then Kimi runs out and a new message waits behind it.
+  db.prepare("INSERT INTO chat_queue(project_id, text, created_at, new_conversation, held_reason) VALUES (?, 'Old held [fake:echo] old', ?, 0, ?)")
+    .run(p.id, new Date().toISOString(), runner.HELD_STOPPED);
+  rest('kimi', Date.now() + 2 * 86_400_000, true);
+  await availabilityTick({ hooks });
+  const waiting = sendMessage(p.id, 'New task [fake:echo] new');
+  assert.equal(waiting.status, 'waiting');
+  rest('kimi', null);
+  assert.deepEqual((await availabilityTick({ hooks })).released, [p.id]);
+  const runs = await settle(p);
+  assert.deepEqual(runs.map((r) => [r.agent, r.status, r.user_message]), [['kimi', 'success', 'New task [fake:echo] new']]);
+  assert.deepEqual(queuedMessages(p.id).map((m) => [m.text, m.held_reason]), [['Old held [fake:echo] old', runner.HELD_STOPPED]]);
+  runner.clearQueue(p.id);
 });
 
 test('an idle project goes back to its own agent by the watcher, and its next session continues the chat with a hand-over', async () => {
@@ -892,14 +967,18 @@ test('words for an agent that is out, for a new project, and for a project on an
   assert.equal(projectsOnStandIn().some((row) => row.id === p.id), false);
 });
 
-test('the app: a waiting message is accepted with 202, run_now waits, and a ticket waits for the agent', async (t) => {
+/**
+ * Starts the app itself (src/server.js) with the fake agents, its own data folder and a random port (never 4280).
+ * Returns { base, dir, call(method, route, body, status = 200), tool(name, args) }, tool calling over MCP.
+ */
+async function startApp(t, name, env = {}) {
   const port = 41000 + Math.floor(Math.random() * 8000);
-  const dir = path.join(tmp, 'server');
+  const dir = path.join(tmp, name);
   const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
     cwd: ROOT,
     env: {
       ...process.env, ...fakeAgents, RUNNER_DATA_DIR: path.join(dir, 'data'), RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
-      RUNNER_SERVER: '', RUNNER_LAUNCHER: '', FAKE_CODEX_STATE: dir, FAKE_KIMI_STATE: dir, FAKE_AGY_STATE: dir,
+      RUNNER_SERVER: '', RUNNER_LAUNCHER: '', FAKE_CODEX_STATE: dir, FAKE_KIMI_STATE: dir, FAKE_AGY_STATE: dir, ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -924,6 +1003,19 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
     assert.equal(res.status, status, JSON.stringify(json));
     return json;
   };
+  const mcp = new Client({ name: 'stand-in-test', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), { requestInit: { headers: await desktopScriptAuth(base) } }));
+  t.after(() => mcp.close());
+  const tool = async (toolName, args) => {
+    const result = await mcp.callTool({ name: toolName, arguments: args });
+    assert.equal(result.isError, undefined, result.content[0]?.text);
+    return JSON.parse(result.content[0].text);
+  };
+  return { base, dir, call, tool };
+}
+
+test('the app: a waiting message is accepted with 202, run_now waits, and a ticket waits for the agent', async (t) => {
+  const { base, dir, call, tool } = await startApp(t, 'server');
   await call('PUT', '/api/settings', { stand_in_order: [] });
   const p = await call('POST', '/api/projects', { name: 'Waiting app', agent: 'codex', folder: path.join(dir, 'projects', 'waiting') });
   const database = new DatabaseSync(path.join(dir, 'data', 'app.db'));
@@ -938,14 +1030,6 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
   const run = await call('POST', `/api/projects/${p.id}/run`);
   assert.equal(run.status, 'waiting');
 
-  const mcp = new Client({ name: 'stand-in-test', version: '1' });
-  await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), { requestInit: { headers: await desktopScriptAuth(base) } }));
-  t.after(() => mcp.close());
-  const tool = async (name, args) => {
-    const result = await mcp.callTool({ name, arguments: args });
-    assert.equal(result.isError, undefined, result.content[0]?.text);
-    return JSON.parse(result.content[0].text);
-  };
   const now = await tool('run_now', { project: p.id, wait_seconds: 0 });
   assert.equal(now.status, 'waiting');
   assert.match(now.note, /does not start by itself/);
@@ -989,6 +1073,7 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
   assert.equal(on.availability.available, true);
   const done = await tool('wait_for_reply', { ticket: sent.ticket, wait_seconds: 60 });
   assert.equal(done.status, 'done', JSON.stringify(done));
+  assert.equal(done.ticket, sent.ticket, 'a final answer names its ticket');
   assert.equal(done.agent, undefined, "ChatGPT, the project's own agent, answered");
   const history = await call('GET', `/api/projects/${p.id}/runs`);
   const ran = (Array.isArray(history) ? history : history.runs).map((run) => run.user_message).filter(Boolean).reverse();
@@ -1045,4 +1130,81 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
   assert.equal(shown.agent_note, detail.agent_note);
   assert.equal(shown.home_agent_long, 'ChatGPT (Codex CLI, your ChatGPT subscription)');
   assert.equal((await call('GET', `/api/projects/${made.id}`)).agent_note, undefined);
+});
+
+test('the app: a caller already waiting on a request that its agent could not finish gets the reply of the agent that did', async (t) => {
+  // The watcher looks every 300 ms here, so a message waiting for an agent goes soon after one can take it.
+  const { dir, call, tool } = await startApp(t, 'in-flight', { RUNNER_AVAILABILITY_TICK_MS: '300' });
+  await call('PUT', '/api/settings', { stand_in_order: ['kimi'] });
+  await call('GET', '/api/agents?agent=kimi');
+  let n = 0;
+  const codexProject = (name) => call('POST', '/api/projects', { name, agent: 'codex', folder: path.join(dir, 'projects', `in-flight-${++n}`) });
+  // ChatGPT works for a moment, then runs out of usage (all accounts, for 2 days) before its first step.
+  const cutOff = (words) => `Build the page. [fake:wait=800] [fake:codex-quota-days=2] [fake:echo] ${words}`;
+  const byKimi = /^Kimi answered because ChatGPT, the project's own agent, is out of usage\. ChatGPT takes the work back by itself\.$/;
+
+  // send_message that is still waiting when ChatGPT runs out: Kimi's reply, with the ticket.
+  const a = await codexProject('Sent and waiting');
+  const sent = await tool('send_message', { project: a.id, message: cutOff('built by kimi'), wait_seconds: 60 });
+  assert.equal(sent.status, 'done', JSON.stringify(sent));
+  assert.equal(sent.reply, 'Echo 1: built by kimi');
+  assert.equal(sent.agent, 'kimi');
+  assert.match(sent.note, byKimi);
+  assert.equal(sent.session.status, 'done');
+  assert.match(sent.ticket, /^t_[0-9a-f]{32}$/, 'a final answer names its ticket');
+  assert.deepEqual(await tool('wait_for_reply', { ticket: sent.ticket, wait_seconds: 0 }), sent, 'the ticket gives the same answer later');
+  // Waiting for the project: its last session was Kimi's, and the answer says so.
+  const idle = await tool('wait_for_reply', { project: a.id, wait_seconds: 5 });
+  assert.equal(idle.status, 'idle', JSON.stringify(idle));
+  assert.equal(idle.last_reply, 'Echo 1: built by kimi');
+  assert.equal(idle.agent, 'kimi');
+  assert.match(idle.note, byKimi);
+  const runsA = (await call('GET', `/api/projects/${a.id}/runs`)).map((run) => [run.agent, run.status]).reverse();
+  assert.deepEqual(runsA, [['codex', 'limit_reached'], ['kimi', 'success']]);
+
+  // wait_for_reply with a ticket, already waiting when ChatGPT runs out.
+  await call('POST', '/api/agents/codex/turn-on');
+  const b = await codexProject('Ticket and waiting');
+  const quick = await tool('send_message', { project: b.id, message: cutOff('finished by kimi'), wait_seconds: 0 });
+  assert.equal(quick.status, 'working');
+  const followed = await tool('wait_for_reply', { ticket: quick.ticket, wait_seconds: 60 });
+  assert.equal(followed.status, 'done', JSON.stringify(followed));
+  assert.match(followed.reply, /finished by kimi$/);
+  assert.equal(followed.agent, 'kimi');
+  assert.equal(followed.ticket, quick.ticket);
+
+  // send_to_projects waiting for any: the request ChatGPT could not finish is not done until Kimi has finished it, and
+  // stays in still_waiting until then.
+  await call('POST', '/api/agents/codex/turn-on');
+  const c = await codexProject('Batch and waiting');
+  const slow = await call('POST', '/api/projects', { name: 'Slow Kimi', agent: 'kimi', folder: path.join(dir, 'projects', 'slow-kimi') });
+  const batch = await tool('send_to_projects', {
+    messages: [{ project: c.id, message: cutOff('batch by kimi') }, { project: slow.id, message: '[fake:wait=6000] [fake:echo] slow' }],
+    wait_seconds: 60, wait_for: 'any',
+  });
+  assert.equal(batch.results[0].status, 'done', JSON.stringify(batch));
+  assert.match(batch.results[0].reply, /batch by kimi$/);
+  assert.equal(batch.results[0].agent, 'kimi');
+  assert.equal(batch.results[1].status, 'working', JSON.stringify(batch));
+  assert.deepEqual(batch.still_waiting, [batch.results[1].ticket]);
+  const rest = await tool('wait_for_reply', { tickets: batch.still_waiting, wait_seconds: 60, wait_for: 'all' });
+  assert.equal(rest.results[0].status, 'done', JSON.stringify(rest));
+
+  // No agent can take it now: the waiting caller hears that it waits for an agent (not ChatGPT's limit), with its
+  // ticket; the same ticket gets Kimi's reply once Kimi may take ChatGPT's work.
+  await call('PUT', '/api/settings', { stand_in_order: [] });
+  await call('POST', '/api/agents/codex/turn-on');
+  const d = await codexProject('Waiting for an agent');
+  const parked = await tool('send_message', { project: d.id, message: cutOff('done after the wait'), wait_seconds: 60 });
+  assert.equal(parked.status, 'waiting_for_agent', JSON.stringify(parked));
+  assert.ok(parked.ticket);
+  assert.match(parked.reason, /^Waiting for ChatGPT: out of usage until /);
+  const later = tool('wait_for_reply', { ticket: parked.ticket, wait_seconds: 60 });
+  await sleep(500);
+  await call('PUT', '/api/settings', { stand_in_order: ['kimi'] });
+  const finished = await later;
+  assert.equal(finished.status, 'done', JSON.stringify(finished));
+  assert.match(finished.reply, /done after the wait$/);
+  assert.equal(finished.agent, 'kimi');
+  assert.equal(finished.ticket, parked.ticket);
 });

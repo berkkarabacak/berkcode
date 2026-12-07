@@ -236,7 +236,8 @@ function standInFacts(p, run, note) {
   if (!run?.agent || run.agent === own || !AGENTS[run.agent] || !AGENTS[own]) return note ? { note } : {};
   const state = agentAvailability(own);
   const why = state.available ? 'was out of usage or credit' : OUT_WORDS[state.reason] ?? `is ${reasonWords(state.reason)}`;
-  const text = `${AGENTS[run.agent].label} answered because ${AGENTS[own].label}, the project's own agent, ${why}. ${AGENTS[own].label} takes the work back by itself.`;
+  const back = p.home_agent ? 'takes the work back by itself' : 'has taken the work back';
+  const text = `${AGENTS[run.agent].label} answered because ${AGENTS[own].label}, the project's own agent, ${why}. ${AGENTS[own].label} ${back}.`;
   return { agent: run.agent, note: note ? `${note} ${text}` : text };
 }
 
@@ -286,9 +287,12 @@ function ticketTurn(runId, seq) {
  * "settling": the reply is complete, but the session is still finishing; "waiting": the agent is not done yet.
  */
 function checkTicket(t, helpers) {
+  // feat/agent-stand-in: a request cut off by a usage limit moves to a new queue item (runner.js requeueAfterOutage
+  // points its tickets there), also while a call waits on it: read where the ticket points now, every time.
+  if (t.id) t = getTicket.get(t.id) ?? t;
   const p = getProject(t.projectId);
-  if (!p) return { state: 'final', data: { status: 'gone', note: 'The project was deleted.' } };
-  const base = { project: p.name, project_id: p.id };
+  if (!p) return { state: 'final', data: drop({ ticket: t.id, status: 'gone', note: 'The project was deleted.' }) };
+  const base = { project: p.name, project_id: p.id, ticket: t.id };
   const final = (data) => ({ state: 'final', data: drop({ ...base, ...data }) });
   const follow = t.id ? `Call wait_for_reply with ticket "${t.id}".` : `Call wait_for_reply with project ${p.id} again.`;
   const waiting = (data) => ({
@@ -389,14 +393,20 @@ function checkTicket(t, helpers) {
   const logs = runLogs.all(last.id);
   const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
   const { reply, earlier } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
+  // As in a reply: the last session done by another agent says so (agent, note); the notes add up.
+  const earlierNote = earlierMessages('last_reply', earlier);
+  const byOther = standInFacts(p, last, earlierNote.note);
+  const forLater = waitingForAgentCount(p, forAgent);
   return final({
     status: 'idle',
     last_message: clip(lastMessage?.content ?? restartRequest(last), 2000),
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
-    ...earlierMessages('last_reply', earlier),
+    ...earlierNote,
+    ...byOther,
     session: sessionFacts(last, helpers),
     held_messages: queue.filter((m) => m.held_reason && !m.held_reason.startsWith(HELD_WAITING_PREFIX)).length || undefined,
-    ...waitingForAgentCount(p, forAgent),
+    ...forLater,
+    note: [byOther.note, forLater.note].filter(Boolean).join(' ') || undefined,
   });
 }
 
