@@ -170,6 +170,9 @@ checks (the "CI" workflow) is brought to this server by itself.
   - Go back: `git -C /opt/agent-runner checkout <commit> && /opt/agent-runner/deploy/run.sh`.
   - Back to the newest: `git -C /opt/agent-runner checkout main && git -C /opt/agent-runner pull && /opt/agent-runner/deploy/run.sh`.
   - Newer versions only add database tables and columns, so going back is safe.
+  - Going back to a version without the activity log (before December 2026) is safe as well: its tables and the
+    triggers that time the queue stay in the database and the older version ignores them. When the newer version runs
+    again, it fills in the daily history of the last 35 days; the days in between have no step times.
 - **Changing a setting:** run `deploy/run.sh` with it, for example `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`;
   it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).

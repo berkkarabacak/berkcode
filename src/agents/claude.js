@@ -165,9 +165,10 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
         if (main && msg.type === 'assistant' && msg.message?.content?.some((b) => THINKING_BLOCKS.has(b.type))) steps.thinking(lastEventAt, at);
         for (const entry of formatMessage(msg)) {
           const logged = log(entry.type, entry.content);
-          const kind = entry.toolUse ? toolStepKind(entry.toolUse.name) : null;
+          // A subagent's own tool calls (parent_tool_use_id) run inside its Task step: they are not steps of their own.
+          const kind = entry.toolUse && main ? toolStepKind(entry.toolUse.name) : null;
           if (kind) steps.start({ key: entry.toolUse.id, kind, label: logged?.content, logSeq: logged?.seq });
-          if (entry.toolResult) {
+          if (entry.toolResult && main) {
             steps.end(entry.toolResult.id, { status: entry.toolResult.isError ? 'failed' : 'ok', outputChars: entry.toolResult.chars, resultSeq: logged?.seq });
           }
         }

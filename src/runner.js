@@ -681,7 +681,10 @@ async function executeRun(project, runId, ctx, initialLog) {
           });
           if (!wasPaused && budgetPaused('openrouter')) emit('budget-paused', { agent: 'openrouter' });
         },
-      }), ctx);
+      }), ctx).catch((err) => {
+        steps.agentEnd(); // feat/activity-log: an adapter that threw ends its agent time now, not in the finally block
+        throw err;
+      });
       steps.agentEnd(r); // feat/activity-log: steps still open end now
       if (!r) {
         log('warning', 'The agent had still not ended a minute after it was stopped, so the app let go of it.');

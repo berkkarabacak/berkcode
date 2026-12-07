@@ -348,6 +348,53 @@ test('OpenRouter: a tool call is a step, and every request\'s tokens are added u
   assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [120, 15, 3, 5]);
 });
 
+test("Claude: a subagent's own tool calls are not steps of their own", async () => {
+  setSetting('api_key', 'sk-ant-fixture-only');
+  const project = newProject('claude-subagent', 'claude');
+  const started = sendMessage(project.id, '[fake:activity] [fake:subagent] [fake:step-ms=200]');
+  await waitIdle(project.id);
+  const r = run(started.runId);
+  assert.equal(r.status, 'success', r.error);
+  // The Task is one step; the command its subagent ran inside it (not in the log either) is not counted a second time.
+  assert.deepEqual(stepsOf(r.id).map((s) => [s.call_key, s.kind, s.label, s.status]), [['toolu_task', 'other', 'Sub-agent: Look around', 'ok']]);
+  assert.equal(logsOf(r.id).some((l) => l.content === '$ ls'), false);
+  assert.equal(r.tool_calls, 1);
+  assert.ok(r.tool_ms >= 150, `tool ${r.tool_ms}`);
+});
+
+// ---------- How the times nest ----------
+
+test('thinking during a tool is not thinking, the quiet wait is not model time, and times are clipped to the agent', () => {
+  const project = newProject('timing-math', 'kimi');
+  const t0 = Date.parse('2026-01-05T10:00:00.000Z');
+  const at = (s) => new Date(t0 + s * 1000).toISOString();
+  const runId = Number(db.prepare(`INSERT INTO runs (project_id, trigger, started_at, status, ended_at, agent)
+    VALUES (?, 'manual', ?, 'success', ?, 'kimi')`).run(project.id, at(0), at(70)).lastInsertRowid);
+  const step = db.prepare(`INSERT INTO run_steps (run_id, project_id, kind, is_test, started_at, ended_at, duration_ms, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  step.run(runId, project.id, 'command', 1, at(10), at(30), 20_000, 'ok'); // a test, 10-30 s
+  step.run(runId, project.id, 'read', 0, at(20), at(40), 20_000, 'failed'); // in parallel, 20-40 s: tools 10-40 s
+  // The agent worked from 5 s (its prompt) to 65 s; it thought 2-8 s and 25-45 s, and the last 60-70 s were a quiet wait.
+  const steps = {
+    ...activity.NO_STEPS,
+    facts: () => ({ windows: [[t0 + 5_000, t0 + 65_000]], thinking: [[t0 + 2_000, t0 + 8_000], [t0 + 25_000, t0 + 45_000]],
+      idle: [[t0 + 60_000, t0 + 70_000]], usage: {}, sessionUsage: undefined }),
+  };
+  activity.finishRunActivity(runId, { steps, startedMs: t0, projectId: project.id, agent: 'kimi', endReason: 'success' });
+  const r = run(runId);
+  assert.equal(r.agent_started_at, at(5));
+  assert.equal(r.agent_ended_at, at(65));
+  assert.equal(r.setup_ms, 5_000);
+  assert.equal(r.tool_ms, 30_000, 'parallel steps count once');
+  assert.equal(r.test_ms, 20_000, 'tests are part of the tool time');
+  // Agent time 60 s, less 5 s of quiet wait inside it, less 30 s of tools.
+  assert.equal(r.model_ms, 25_000);
+  // Thinking 5-8 s (clipped to the agent's start) and 40-45 s; 25-40 s was during the tools.
+  assert.equal(r.thinking_ms, 8_000);
+  assert.ok(r.thinking_ms <= r.model_ms);
+  assert.deepEqual([r.tool_calls, r.tool_errors, r.end_reason], [2, 1, 'success']);
+});
+
 // ---------- End reasons and queue wait ----------
 
 test('end reasons: auth, skipped and step limit', async () => {

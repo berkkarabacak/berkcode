@@ -124,12 +124,13 @@ export function openRouterTools({ projectId, runId, folder, signal, log, memoryW
     command: z.string().min(1),
   }, ({ command }) => runShell(command, folder, signal));
 
+  let unnamedCalls = 0; // feat/activity-log
   return {
     definitions: [...tools.values()].map(({ definition }) => definition),
     async execute(call) {
       let result;
-      // feat/activity-log: each tool call is a step, from here until its result is logged.
-      const key = call.id ?? null;
+      // feat/activity-log: each tool call is a step, from here until its result is logged (a call without an id gets one).
+      const key = call.id ?? `call-${++unnamedCalls}`;
       steps.start({ key, kind: toolStepKind(call.function?.name) ?? 'other' });
       try {
         signal.throwIfAborted();
@@ -139,7 +140,7 @@ export function openRouterTools({ projectId, runId, folder, signal, log, memoryW
         const input = tool.schema.parse(JSON.parse(call.function.arguments));
         const entry = describeToolUse(name === 'Shell' ? 'Bash' : name, input);
         const logged = log(entry.type, entry.content);
-        if (key != null) steps.describe(key, { label: logged?.content, logSeq: logged?.seq });
+        steps.describe(key, { label: logged?.content, logSeq: logged?.seq });
         signal.throwIfAborted();
         result = await tool.handler(input);
       } catch (error) {
@@ -147,7 +148,7 @@ export function openRouterTools({ projectId, runId, folder, signal, log, memoryW
       }
       const text = clip(safe(result.text || '(No output)'), OUTPUT_LIMIT);
       const logged = log(result.isError ? 'tool_error' : 'tool_result', clip(text, 1500));
-      if (key != null) steps.end(key, { status: result.isError ? 'failed' : 'ok', outputChars: String(result.text ?? '').length, resultSeq: logged?.seq });
+      steps.end(key, { status: result.isError ? 'failed' : 'ok', outputChars: String(result.text ?? '').length, resultSeq: logged?.seq });
       return { role: 'tool', tool_call_id: call.id, content: text };
     },
   };

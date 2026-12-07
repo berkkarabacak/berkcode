@@ -1,5 +1,5 @@
 // Minimal Claude Code stream-json process for testing the real SDK's resume and interrupt paths.
-// Activity log: a message with [fake:activity] (and [fake:think-ms=<ms>], [fake:tools], [fake:step-ms=<ms>]) gets an
+// Activity log: a message with [fake:activity] (and [fake:think-ms=<ms>], [fake:tools], [fake:subagent], [fake:step-ms=<ms>]) gets an
 // answer; so does every later message of that process (see the "activity markers" block).
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -39,6 +39,14 @@ async function activityTurn(text) {
     result('toolu_2', 'readme');
     result('toolu_1', 'failed', true);
     result('toolu_3', 'ok');
+  }
+  // [fake:subagent]: a Task whose subagent runs its own command (messages with parent_tool_use_id) inside it.
+  if (text.includes('[fake:subagent]')) {
+    send({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_task', name: 'Task', input: { description: 'Look around', prompt: 'List the files.' } }] }, parent_tool_use_id: null });
+    send({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_sub', name: 'Bash', input: { command: 'ls' } }] }, parent_tool_use_id: 'toolu_task' });
+    await sleep(stepMs);
+    send({ type: 'user', parent_tool_use_id: 'toolu_task', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_sub', content: 'README.md' }] } });
+    send({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'Found README.md' }] } });
   }
   const saved = fs.readFileSync(state, 'utf8');
   const before = saved ? JSON.parse(saved) : {};
