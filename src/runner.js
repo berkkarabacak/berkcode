@@ -508,8 +508,10 @@ function waitForAgent(project, waiting, { message, newConversation, queueId, att
  * Starts a run unless one is already active for the project. Returns immediately.
  * `message` (chat): the owner's message for the agent. `newConversation`: start a new conversation with it.
  * `queueId`: the queue item the message comes from. `attribution`: who originally asked for it (kept by queued messages).
+ * `onlyAgent` (keep going): start only on this agent. When another agent would do the session now, nothing starts and
+ * no row is written: { status: 'agent_changed', agent, note }.
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null, onlyAgent = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   let project = getProject(projectId);
@@ -523,6 +525,12 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   // feat/agent-stand-in: while the project's agent is out of usage or credit, another agent does the run, or the
   // request waits (no run row) until one can.
   const plan = plannedAgent(project);
+  // feat/idle-projects: keep going checked its rules (paid agents) for one agent; another one now is not approved.
+  if (onlyAgent && !plan.waiting && plan.agent !== onlyAgent) {
+    const note = `${AGENTS[plan.agent]?.label ?? plan.agent} would do this session instead of ${AGENTS[onlyAgent]?.label ?? onlyAgent}; keep going looks again at its next check.`;
+    console.log(redact(`Project "${project.name}": ${note}`));
+    return { status: 'agent_changed', agent: plan.agent, note };
+  }
   if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
   let agentChanged = null;
   if (plan.swap !== 'none') {
@@ -1172,11 +1180,18 @@ export function recoverInterruptedRuns() {
     // A queued user message logged in a resumed run starts its own restart allowance.
     const count = (last ? 0 : run.restart_count) + 1;
     const project = getProject(run.project_id);
+    const message = last?.content ?? run.user_message ?? restartRequest(run);
+    // feat/idle-projects: an automatic keep going session (no one's message in it) is not resumed: a resume would skip
+    // keep going's checks (it may be off now, or the agent that would resume it may be a paid one it must not use).
+    // It ends, and keep going's next look starts a fresh session if it may. A message handed to it meanwhile is resumed.
+    if (run.trigger === 'continue' && !message) {
+      endAutomaticRun(run, project);
+      continue;
+    }
     let error = count > MAX_RESTARTS ? 'The app restarted again after two automatic resumes of this request.' : null;
     // feat/agent-stand-in: with another agent allowed to take the work, startRun decides (it may wait instead).
     if (!error && !getSetting('auto_stand_in') && monthlyCapReached(project.agent)) error = 'The interrupted run could not resume because the monthly budget cap was reached.';
     if (!error) {
-      const message = last?.content ?? run.user_message ?? restartRequest(run);
       try {
         const started = startRun(run.project_id, run.trigger, {
           message,
@@ -1211,6 +1226,19 @@ export function recoverInterruptedRuns() {
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);
   }
+}
+
+/** feat/idle-projects: why an automatic session that the app's restart interrupted was not resumed. */
+export const KEEP_GOING_RESTARTED = 'The app restarted during this automatic session, so it was not resumed. Keep going starts a fresh session when it may.';
+
+/**
+ * feat/idle-projects: an interrupted keep going session ends as limit_reached (not a failure, and not a session that
+ * says anything about progress). Marking it ends its recovery, so it is not resumed later either.
+ */
+function endAutomaticRun(run, project) {
+  db.prepare("UPDATE runs SET status = 'limit_reached', ended_at = COALESCE(ended_at, ?), error = ? WHERE id = ?").run(now(), KEEP_GOING_RESTARTED, run.id);
+  console.log(redact(`Keep going session #${run.id} of project "${project?.name ?? run.project_id}" was interrupted by the restart and is not resumed.`));
+  noteIfIdle(run.project_id);
 }
 
 /**

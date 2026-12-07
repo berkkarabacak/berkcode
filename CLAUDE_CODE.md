@@ -366,12 +366,14 @@ idle its next job. Pass the previous reply's `checked_at` as `since`.
   at once every time.
 - **Keep going** (`set_schedule` with `keep_going: true`, off by default; ask the user first): when nothing waits, the
   app starts the next session itself (`trigger` "continue", started by "Keep going"), and the agent does the next open
-  plan step. It starts at most `keep_going_sessions_per_day` sessions per project a day, waits
-  `keep_going_gap_minutes` after a session, and runs at most `keep_going_max_parallel` at once (Settings → Runs and
-  limits). It turns itself off after Stop, an undo, `keep_going_max_failures` failed sessions in a row, a session that
-  seemed stuck or reached its budget, or 3 automatic sessions that changed nothing. Claude and OpenRouter keep going
-  only when the owner allows paid agents and the project has a budget per session. `list_projects`, `get_project`
-  and `status` (`keep_going`) show `keep_going_note`: why a project does not continue now, or why it was turned off.
+  plan step. It starts at most `keep_going_sessions_per_day` sessions per project a day (from midnight in the
+  project's time zone), waits `keep_going_gap_minutes` after a session, and runs at most `keep_going_max_parallel` at
+  once (Settings → Runs and limits). It turns itself off after Stop, an undo, `keep_going_max_failures` failed
+  sessions in a row, a session that seemed stuck or reached its budget, or 3 automatic sessions that changed nothing.
+  Claude and OpenRouter keep going only when the owner allows paid agents and the project has a budget per session.
+  An automatic session that the app's restart interrupts is not resumed: keep going starts a fresh one when it may.
+  `list_projects`, `get_project` and `status` (`keep_going`) show `keep_going_note`: why a project does not continue
+  now, or why it was turned off.
 
 ```js
 const projects = firstJobs.map((job) => job.project);

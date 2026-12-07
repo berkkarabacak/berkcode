@@ -7,7 +7,7 @@ import { db } from './db.js';
 import { bus, emit } from './events.js';
 import { getSetting } from './settings.js';
 import { AGENTS, getProject, setProjectFields, effectiveLimits, monthlyCapReached, projectRunBlock } from './projects.js';
-import { projectFolderBusy, startRun, LIMIT_STUCK_OR_LOOP, LIMIT_BUDGET } from './runner.js';
+import { projectFolderBusy, startRun, LIMIT_CONTINUABLE, LIMIT_STUCK_OR_LOOP, LIMIT_BUDGET } from './runner.js';
 import { agentAvailability, plannedAgent, untilText } from './availability.js';
 import { planCounts } from './idle.js';
 import { redact } from './redact.js';
@@ -33,19 +33,41 @@ const runsSince = db.prepare(`SELECT id, trigger, status, error, changed_files, 
   FROM runs WHERE project_id = ? AND status != 'skipped' AND started_at > ? ORDER BY id DESC LIMIT 50`);
 const lastEnd = db.prepare("SELECT MAX(ended_at) AS at FROM runs WHERE project_id = ? AND status NOT IN ('running', 'skipped') AND ended_at IS NOT NULL");
 const anyQueued = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? LIMIT 1');
+// Automatic sessions since the start of the day, also those from before keep going was last turned on (switching it
+// off and on does not start a new day).
 const automaticToday = db.prepare(`SELECT COUNT(*) AS n FROM runs WHERE project_id = ? AND trigger = 'continue' AND status != 'skipped'
-  AND restart_from IS NULL AND started_at > ? AND started_at >= ?`);
+  AND restart_from IS NULL AND started_at >= ?`);
 const automaticRunning = db.prepare("SELECT COUNT(*) AS n FROM runs WHERE trigger = 'continue' AND status = 'running'");
 // Longest without a session first, so that the parallel cap does not always favour the same projects.
 const keepGoingProjects = db.prepare(`SELECT p.id FROM projects p
   LEFT JOIN (SELECT project_id, MAX(ended_at) AS ended FROM runs WHERE status != 'skipped' GROUP BY project_id) r ON r.project_id = p.id
   WHERE p.keep_going = 1 ORDER BY COALESCE(r.ended, ''), p.id`);
 
-/** Midnight of the server's day (as the Usage page counts "today"). */
-function localMidnight(now) {
-  const day = new Date(now);
-  day.setHours(0, 0, 0, 0);
-  return day.toISOString();
+/**
+ * The start of the day of `now` in the time zone `tz` (the project's: its schedule and the times in its notes, such as
+ * "until tomorrow 09:00", use it too), as an ISO time. An unknown time zone: the server's day.
+ */
+export function dayStart(now, tz) {
+  try {
+    const format = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz || undefined, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+    });
+    const parts = (ms) => Object.fromEntries(format.formatToParts(new Date(ms)).map(({ type, value }) => [type, Number(value)]));
+    // How far the zone's clock is ahead of UTC at `ms`.
+    const offset = (ms) => {
+      const p = parts(ms);
+      return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+    };
+    const today = parts(now);
+    const midnight = Date.UTC(today.year, today.month - 1, today.day);
+    // The zone's midnight, with the offset of that moment (a change of summer time during the day is allowed for).
+    const guess = midnight - offset(now);
+    return new Date(midnight - offset(guess)).toISOString();
+  } catch {
+    const day = new Date(now);
+    day.setHours(0, 0, 0, 0);
+    return day.toISOString();
+  }
 }
 
 const parseList = (text) => {
@@ -71,6 +93,16 @@ function changedNothing(run) {
 
 const isAutomatic = (run) => run.trigger === 'continue' && run.restart_from == null;
 
+/**
+ * Whether an automatic session tells anything about progress. Not one that the app's restart interrupted, nor one that
+ * ended at a usage or credit limit (or another limit than steps or time): its agent may not have had a chance to work.
+ */
+const showsProgress = (run) => {
+  if (run.status === 'interrupted') return false;
+  if (run.status === 'limit_reached') return LIMIT_CONTINUABLE.test(run.error ?? '');
+  return true;
+};
+
 /** "(until today 17:30)", or "(the app tries again …)" when the time is a guess. */
 function backText(state, tz, now) {
   if (state?.until == null) return '';
@@ -83,9 +115,16 @@ const block = (check, text, { off = false, lasting = true } = {}) => ({ check, t
  * Why keep going does not start a session of `p` now, or null when it may. Returns { check, text, off, lasting }:
  * `text` is the plain reason (the note), `off`: keep going is switched off for it, `lasting`: the note is kept (the
  * short waits, such as a session working or the gap between sessions, leave the note as it is).
- * Only sessions started after keep going was last turned on count for the checks that look at earlier sessions.
+ * Only sessions started after keep going was last turned on count for the checks that look at earlier sessions (the
+ * sessions per day count from midnight).
  */
 export function keepGoingBlock(p, now = Date.now()) {
+  const result = keepGoingCheck(p, now);
+  return result.check ? result : null;
+}
+
+/** keepGoingBlock's checks. When it may start: { check: null, agent }, the agent the checks approved (paid rules). */
+function keepGoingCheck(p, now) {
   // 1. Busy: a session works, a folder operation runs, or a message is in the queue (held ones too).
   if (projectFolderBusy(p.id)) return block('busy', 'A session is working.', { lasting: false });
   if (anyQueued.get(p.id)) return block('queued', 'Messages are in the queue.', { lasting: false });
@@ -94,7 +133,7 @@ export function keepGoingBlock(p, now = Date.now()) {
   const last = runs[0];
   // 2. The owner pressed Stop.
   if (last?.status === 'stopped') return block('stopped', KEEP_GOING_NOTES.stopped, { off: true });
-  // 3. Failed sessions in a row (an interrupted one, which the restart continues, neither counts nor breaks the row).
+  // 3. Failed sessions in a row (an interrupted one neither counts nor breaks the row).
   const maxFailures = getSetting('keep_going_max_failures');
   let failures = 0;
   for (const run of runs) {
@@ -115,7 +154,7 @@ export function keepGoingBlock(p, now = Date.now()) {
     return block('budget', 'Turned off because the last session reached its budget.', { off: true });
   }
   // 12. No progress (checked here, with the other reasons that switch it off).
-  const automatic = runs.filter(isAutomatic).slice(0, NO_PROGRESS_RUNS);
+  const automatic = runs.filter((run) => isAutomatic(run) && showsProgress(run)).slice(0, NO_PROGRESS_RUNS);
   if (automatic.length === NO_PROGRESS_RUNS && automatic.every(changedNothing)) return block('no_progress', KEEP_GOING_NOTES.noProgress, { off: true });
 
   // 5. The plan has no open step.
@@ -148,7 +187,7 @@ export function keepGoingBlock(p, now = Date.now()) {
   if (monthlyCapReached(planned.agent)) return block('cap', `${label(planned.agent)} reached its monthly cap; it continues when the cap allows.`);
   // 9. Automatic sessions today.
   const perDay = getSetting('keep_going_sessions_per_day');
-  const today = automaticToday.get(p.id, p.keep_going_since ?? '', localMidnight(now)).n;
+  const today = automaticToday.get(p.id, dayStart(now, p.timezone)).n;
   if (today >= perDay) return block('per_day', `It did ${today} automatic session${today === 1 ? '' : 's'} today, the most for one day; it continues tomorrow.`);
   // 10. The gap after the project's last session (any session: the owner or Claude Code may want to send a message).
   const gapMs = getSetting('keep_going_gap_minutes') * MINUTE;
@@ -159,7 +198,7 @@ export function keepGoingBlock(p, now = Date.now()) {
   // 11. Automatic sessions working at once, in the whole app.
   const parallel = getSetting('keep_going_max_parallel');
   if (automaticRunning.get().n >= parallel) return block('parallel', `Other projects keep going now (at most ${parallel} at once).`, { lasting: false });
-  return null;
+  return { check: null, agent: planned.agent };
 }
 
 function setNote(p, note) {
@@ -196,8 +235,11 @@ export function keepGoingSweep({ now = Date.now() } = {}) {
       const p = getProject(id);
       if (!p?.keep_going) continue;
       let why;
+      let approved = null;
       try {
-        why = projectRunBlock(p.agent) ? block('retired', projectRunBlock(p.agent)) : keepGoingBlock(p, now);
+        const checked = projectRunBlock(p.agent) ? block('retired', projectRunBlock(p.agent)) : keepGoingCheck(p, now);
+        why = checked.check ? checked : null;
+        approved = checked.agent ?? null;
       } catch (err) {
         console.error(redact(`Keep going could not check project "${p.name}": ${err.message}`));
         continue;
@@ -216,7 +258,8 @@ export function keepGoingSweep({ now = Date.now() } = {}) {
       }
       let r;
       try {
-        r = startRun(p.id, 'continue', { attribution: KEEP_GOING_ATTRIBUTION });
+        // Only on the agent the checks approved: if another one would do it now, the next look decides again.
+        r = startRun(p.id, 'continue', { attribution: KEEP_GOING_ATTRIBUTION, onlyAgent: approved });
       } catch (err) {
         // The app is shutting down: nothing to note.
         if (err.status === 503) break;
@@ -228,6 +271,9 @@ export function keepGoingSweep({ now = Date.now() } = {}) {
         result.started.push(p.id);
         changed = setNote(p, null) || changed;
         console.log(redact(`Keep going started session #${r.runId} of project "${p.name}".`));
+      } else if (r.status === 'agent_changed') {
+        // A short wait: no note.
+        result.blocked.push({ id: p.id, check: 'agent_changed', text: r.note });
       } else if (r.status === 'waiting') {
         result.blocked.push({ id: p.id, check: 'waiting', text: r.note });
         changed = setNote(p, `Waiting for ${label(r.agent)} to be back${backText({ until: r.until ? Date.parse(r.until) : null, until_known: r.until_known }, p.timezone, now)}.`) || changed;

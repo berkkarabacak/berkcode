@@ -42,7 +42,7 @@ Object.assign(process.env, {
 const { db, now: dbNow } = await import('../src/db.js');
 const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
 const { createProject, currentMonthKey, getProject, setProjectFields, updateProject } = await import('../src/projects.js');
-const { activeRunId, stopRun, sendMessage, withIdleProject } = await import('../src/runner.js');
+const { activeRunId, stopRun, sendMessage, withIdleProject, recoverInterruptedRuns, startRun, KEEP_GOING_RESTARTED } = await import('../src/runner.js');
 const { getSetting, setSetting } = await import('../src/settings.js');
 const { memoryStore } = await import('../src/memory.js');
 const { PLAN_TEMPLATE } = await import('../src/templates.js');
@@ -52,7 +52,7 @@ const { bus } = await import('../src/events.js');
 const { idleProjects } = await import('../src/idle.js');
 const { quietError, loopError } = await import('../src/stuck.js');
 const keepGoing = await import('../src/keepGoing.js');
-const { KEEP_GOING_ATTRIBUTION, KEEP_GOING_NOTES, keepGoingBlock, keepGoingOff, keepGoingSweep, startKeepGoing, stopKeepGoing } = keepGoing;
+const { KEEP_GOING_ATTRIBUTION, KEEP_GOING_NOTES, dayStart, keepGoingBlock, keepGoingOff, keepGoingSweep, startKeepGoing, stopKeepGoing } = keepGoing;
 
 const app = express();
 app.use(express.json());
@@ -303,6 +303,32 @@ test('no progress: 3 automatic sessions in a row that changed nothing turn it of
   assert.equal(why(p), null);
 });
 
+test('no progress: sessions cut short by a usage limit, a credit outage or a restart do not count', () => {
+  const now = Date.now();
+  // Three automatic sessions that ran into the agent's usage limit (or credit) at once: the agent never worked.
+  let p = keeping();
+  nothing(p, now - 4 * HOUR, { status: 'limit_reached', error: 'Kimi account Main reached its usage limit. It resets in about 5 hours.' });
+  nothing(p, now - 3 * HOUR, { status: 'limit_reached', error: 'OpenRouter is out of credit. OpenRouter takes no new work until today 23:00.' });
+  nothing(p, now - 2 * HOUR, { status: 'limit_reached', error: 'Kimi account Main reached its usage limit. It resets in about 3 hours.' });
+  assert.equal(why(p), null, 'usage and credit limits wait for the agent, they are no sign of "no progress"');
+  // They do not break a row either: with 3 that changed nothing around them, it stops.
+  nothing(p, now - 90 * MINUTE);
+  nothing(p, now - 80 * MINUTE);
+  assert.equal(why(p), null, 'only 2 that count');
+  nothing(p, now - 70 * MINUTE, { status: 'limit_reached', error: 'Step limit reached (20 steps).' });
+  assert.equal(why(p).check, 'no_progress', 'a step limit counts: the agent worked until it');
+
+  // Interrupted by the app's restart (an old one, resumed by the restart; or one keep going did not resume).
+  p = keeping();
+  for (let i = 0; i < 3; i++) {
+    const at = now - (6 - i) * HOUR;
+    const interrupted = nothing(p, at, { status: 'interrupted', error: 'Interrupted by restart.' });
+    addRun(p, { trigger: 'continue', startedAt: iso(at + 2 * MINUTE), endedAt: iso(at + 3 * MINUTE), changed: ['src/a.js'], memory: ['/memories/progress.md'], restartFrom: interrupted });
+  }
+  nothing(p, now - 2 * HOUR, { status: 'limit_reached', error: KEEP_GOING_RESTARTED });
+  assert.equal(why(p), null, 'interrupted sessions are no sign of "no progress"');
+});
+
 test('the agent is out: it waits for the agent and says until when (keep going stays on)', () => {
   const now = Date.now();
   const p = keeping('codex');
@@ -357,9 +383,9 @@ test('paid agents: only when the owner allows it, only the project\'s own agent,
 });
 
 test('sessions per day, the minutes between sessions and sessions at the same time', () => {
-  const noon = new Date();
-  noon.setHours(12, 0, 0, 0);
-  const now = noon.getTime();
+  // Noon of today in the project's time zone (UTC).
+  const today0 = new Date();
+  const now = Date.UTC(today0.getUTCFullYear(), today0.getUTCMonth(), today0.getUTCDate(), 12);
   const p = keeping('kimi', { sinceMs: now - 30 * HOUR });
   setSetting('keep_going_sessions_per_day', 2);
   // Yesterday's, a restart and a skipped one do not count; neither do sessions the owner started.
@@ -373,6 +399,12 @@ test('sessions per day, the minutes between sessions and sessions at the same ti
   assert.deepEqual(why(p, now), {
     check: 'per_day', text: 'It did 2 automatic sessions today, the most for one day; it continues tomorrow.', off: false, lasting: true,
   });
+  // Switching keep going off and on again does not start a new day.
+  updateProject(p.id, { keep_going: false });
+  updateProject(p.id, { keep_going: true });
+  setProjectFields(p.id, { keep_going_since: iso(now - MINUTE) });
+  assert.equal(why(p, now)?.check, 'per_day', 'the day counts from midnight, not from when keep going was turned on');
+  assert.equal(why(p, now + 12 * HOUR + MINUTE), null, 'the next day');
   setSetting('keep_going_sessions_per_day', 8);
 
   // The gap after the last session (any session), a short wait without a note.
@@ -396,6 +428,28 @@ test('sessions per day, the minutes between sessions and sessions at the same ti
   } finally {
     db.prepare("UPDATE runs SET status = 'success', ended_at = ? WHERE id = ?").run(dbNow(), running);
   }
+});
+
+test('the day starts at midnight in the project\'s time zone', () => {
+  assert.equal(dayStart(Date.parse('2026-12-08T10:00:00Z'), 'UTC'), '2026-12-08T00:00:00.000Z');
+  assert.equal(dayStart(Date.parse('2026-12-08T10:00:00Z'), 'Europe/Istanbul'), '2026-12-07T21:00:00.000Z');
+  assert.equal(dayStart(Date.parse('2026-12-07T22:30:00Z'), 'Europe/Istanbul'), '2026-12-07T21:00:00.000Z', 'already the next day in Istanbul');
+  assert.equal(dayStart(Date.parse('2026-12-08T03:00:00Z'), 'America/New_York'), '2026-12-07T05:00:00.000Z', 'still the day before in New York');
+  // The day summer time starts: midnight was still winter time.
+  assert.equal(dayStart(Date.parse('2026-03-29T12:00:00Z'), 'Europe/Amsterdam'), '2026-03-28T23:00:00.000Z');
+  const server = new Date(Date.parse('2026-12-08T10:00:00Z'));
+  server.setHours(0, 0, 0, 0);
+  assert.equal(dayStart(Date.parse('2026-12-08T10:00:00Z'), 'Not/AZone'), server.toISOString(), 'an unknown time zone: the server\'s day');
+
+  // A session at 22:30 UTC is today's for a project in Istanbul, yesterday's for one in UTC.
+  setSetting('keep_going_sessions_per_day', 1);
+  setSetting('keep_going_gap_minutes', 0);
+  const now = Date.parse('2026-12-08T06:00:00Z');
+  const istanbul = keeping('kimi', { sinceMs: now - 30 * HOUR, data: { timezone: 'Europe/Istanbul' } });
+  const utc = keeping('kimi', { sinceMs: now - 30 * HOUR });
+  for (const p of [istanbul, utc]) addRun(p, { trigger: 'continue', startedAt: '2026-12-07T22:30:00.000Z', endedAt: '2026-12-07T22:40:00.000Z', changed: ['a'] });
+  assert.equal(why(istanbul, now)?.check, 'per_day');
+  assert.equal(why(utc, now), null);
 });
 
 test('the sweep writes the note only when it changes, never for a short wait, and switches it off when it must', () => {
@@ -622,6 +676,94 @@ test('while a keep going session works, a scheduled session does not start and w
     stopRun(p.id);
     await settle(p);
   }
+});
+
+test('after a restart, an interrupted keep going session is not resumed: the next look decides, with every check', async () => {
+  // The probe of the review: Kimi is out, Claude would take over, but keep going must not use paid agents.
+  setSetting('auto_stand_in', true);
+  setSetting('stand_in_order', ['claude']);
+  setSetting('api_key', 'sk-ant-test-keep-going');
+  setSetting('keep_going_paid', false);
+  setSetting('keep_going_gap_minutes', 0);
+  // Other tests left interrupted sessions of their own projects: the restart would resume those too.
+  db.prepare("UPDATE runs SET status = 'failed' WHERE status = 'interrupted'").run();
+  const t0 = Date.now() - MINUTE;
+  const on = keeping('kimi', { sinceMs: t0 - HOUR });
+  const off = keeping('kimi', { sinceMs: t0 - HOUR });
+  setProjectFields(off.id, { keep_going: 0 });
+  const interrupted = (p) => addRun(p, { trigger: 'continue', status: 'interrupted', error: 'Interrupted by restart.', startedAt: iso(t0), endedAt: iso(t0 + 30_000) });
+  const runOn = interrupted(on);
+  const runOff = interrupted(off);
+  db.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'kimi'").run(Date.now() + 5 * HOUR);
+  assert.equal(why(on).text, KEEP_GOING_NOTES.paid, 'keep going itself would not start Claude');
+
+  recoverInterruptedRuns();
+  for (const [p, id] of [[on, runOn], [off, runOff]]) {
+    assert.equal(activeRunId(p.id), null, 'nothing resumed');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE restart_from = ?').get(id).n, 0);
+    const row = db.prepare('SELECT status, error FROM runs WHERE id = ?').get(id);
+    assert.deepEqual([row.status, row.error], ['limit_reached', KEEP_GOING_RESTARTED]);
+    assert.deepEqual(runsOf(p).map((r) => r.id), [id], 'no other session');
+  }
+  // A second restart leaves it as it is.
+  recoverInterruptedRuns();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id IN (?, ?)').get(on.id, off.id).n, 2);
+  // The next look: the paid rule holds it back; the ended session does not count as a failure or as "no progress".
+  const result = keepGoingSweep();
+  assert.deepEqual(result.started, []);
+  assert.deepEqual(result.blocked.find((b) => b.id === on.id), { id: on.id, check: 'paid', text: KEEP_GOING_NOTES.paid });
+  assert.equal(getProject(on.id).keep_going, true);
+  assert.equal(result.blocked.find((b) => b.id === off.id), undefined, 'keep going is off there');
+
+  // Kimi is back: the next look starts a fresh session, on Kimi.
+  db.prepare("UPDATE agent_accounts SET rest_until = NULL, reset_known = 0 WHERE agent = 'kimi'").run();
+  brief(on, 'A small page.');
+  assert.deepEqual(keepGoingSweep().started, [on.id]);
+  await settle(on);
+  const runs = runsOf(on);
+  assert.deepEqual(runs.map((r) => [r.agent, r.trigger, r.status, r.restart_from]), [['kimi', 'continue', 'limit_reached', null], ['kimi', 'continue', 'success', null]]);
+});
+
+test('after a restart, a message handed to a keep going session is resumed as before', async () => {
+  db.prepare("UPDATE runs SET status = 'failed' WHERE status = 'interrupted'").run();
+  const p = keeping();
+  brief(p, 'A small page.');
+  const t0 = Date.now() - MINUTE;
+  const id = addRun(p, { trigger: 'continue', status: 'interrupted', error: 'Interrupted by restart.', startedAt: iso(t0), endedAt: iso(t0 + 30_000) });
+  db.prepare("INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, 1, ?, 'user', ?)").run(id, iso(t0 + 10_000), 'Also add a footer.');
+  recoverInterruptedRuns();
+  const resumed = await until(() => db.prepare('SELECT * FROM runs WHERE restart_from = ?').get(id), 'the message to be resumed');
+  assert.equal(resumed.trigger, 'continue');
+  await settle(p);
+  assert.equal(db.prepare('SELECT status FROM runs WHERE id = ?').get(id).status, 'interrupted', 'its resume replaces it');
+});
+
+test('a session starts only on the agent the checks approved: when another one would do it now, nothing starts', async () => {
+  // Kimi rests for another hour. At the look's time (two hours on) the checks see Kimi; at the real start Claude
+  // would take over, which the paid rule forbids.
+  setSetting('auto_stand_in', true);
+  setSetting('stand_in_order', ['claude']);
+  setSetting('api_key', 'sk-ant-test-keep-going');
+  setSetting('keep_going_gap_minutes', 0);
+  const p = keeping();
+  brief(p, 'A small page.');
+  db.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'kimi'").run(Date.now() + HOUR);
+  const later = Date.now() + 2 * HOUR;
+  assert.equal(why(p, later), null, 'Kimi is back by then');
+  const result = keepGoingSweep({ now: later });
+  assert.deepEqual(result.started, []);
+  const changed = result.blocked.find((b) => b.id === p.id);
+  assert.equal(changed.check, 'agent_changed');
+  assert.equal(changed.text, 'Claude would do this session instead of Kimi; keep going looks again at its next check.');
+  assert.deepEqual(runsOf(p), [], 'no session, no skipped row');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id = ?').get(p.id).n, 0);
+  assert.equal(getProject(p.id).keep_going_note, null, 'a short wait: no note');
+  assert.equal(getProject(p.id).agent, 'kimi', 'no swap to Claude');
+  // startRun itself: the same agent starts as usual.
+  db.prepare("UPDATE agent_accounts SET rest_until = NULL, reset_known = 0 WHERE agent = 'kimi'").run();
+  const r = startRun(p.id, 'continue', { attribution: KEEP_GOING_ATTRIBUTION, onlyAgent: 'kimi' });
+  assert.equal(r.status, 'running');
+  await settle(p);
 });
 
 // ---------- The pages ----------
