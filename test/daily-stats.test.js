@@ -149,10 +149,17 @@ test('end reasons of older sessions come from their status and error', () => {
     [{ status: 'limit_reached', error: 'Budget limit for one run reached ($2).' }, 'budget'],
     [{ status: 'limit_reached', error: 'Your credit balance is too low. Claude takes no new work until today 17:30, or until you add credit and turn it back on.' }, 'credit'],
     [{ status: 'limit_reached', error: 'The agent was stopping when the app restarted.' }, 'interrupted'],
+    // Integration: ended by a restart while the agent was out (stand-ins), or a keep going session the restart ended.
+    [{ status: 'limit_reached', error: 'Waiting for Claude: monthly cap reached until 1 Jan, 00:00.' }, 'interrupted'],
+    [{ status: 'limit_reached', error: 'The app restarted during this automatic session, so it was not resumed. Keep going starts a fresh session when it may.' }, 'interrupted'],
     [{ status: 'running' }, null],
     [{ status: 'failed', end_reason: 'usage_limit' }, 'usage_limit'],
   ];
   for (const [run, reason] of cases) assert.equal(ds.endReasonOf(run), reason, JSON.stringify(run));
+  // Such a session is busy until its last sign of life, not until the restart that ended it.
+  const cut = { status: 'limit_reached', error: 'Waiting for ChatGPT: out of usage until tomorrow 09:00.', started_at: '2026-12-07T10:00:00.000Z',
+    agent_ended_at: '2026-12-07T10:20:00.000Z', ended_at: '2026-12-07T13:00:00.000Z', duration_ms: null };
+  assert.deepEqual(ds.runSpan(cut, Date.parse('2026-12-07T14:00:00Z')), [Date.parse(cut.started_at), Date.parse(cut.agent_ended_at)]);
 });
 
 test('step labels that leave the app lose credentials, secrets and long opaque strings', () => {

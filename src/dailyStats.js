@@ -166,6 +166,9 @@ export function endReasonOf(run) {
       if (/^Time limit/.test(error)) return 'time_limit';
       if (/stuck in a loop/.test(error)) return 'loop';
       if (/seemed stuck/.test(error)) return 'stuck';
+      // Integration: the app restarted while the session's agent was out and nothing could take it (feat/agent-stand-in,
+      // "Waiting for …"), or during an automatic keep going session (feat/idle-projects). Before the cap and usage words.
+      if (/^Waiting for |^The app restarted during this automatic session/.test(error)) return 'interrupted';
       // feat/agent-stand-in: a credit outage (sessions of a version without the activity log have no end_reason).
       if (/or until you add credit and turn it back on\.$/.test(error)) return 'credit';
       if (/usage limit/i.test(error)) return 'usage_limit';
@@ -213,7 +216,7 @@ export function runSpan(run, nowMs = Date.now()) {
   let end;
   if (run.status === 'running') end = nowMs;
   else if (run.duration_ms != null) end = start + Number(run.duration_ms);
-  else if (run.status === 'interrupted' || run.end_reason === 'interrupted') {
+  else if (run.status === 'interrupted' || endReasonOf(run) === 'interrupted') {
     end = ms(run.agent_ended_at) ?? ms(lastLog.get(run.id)?.ts) ?? start;
     const ended = ms(run.ended_at);
     if (ended != null) end = Math.min(end, ended);
