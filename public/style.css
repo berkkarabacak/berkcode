@@ -509,6 +509,38 @@ tr.clickable:hover td { background: var(--side-hover); }
 .usage-working-title a:hover { text-decoration: underline; }
 .usage-working-facts { display: flex; flex-wrap: wrap; gap: 3px 16px; margin-top: 6px; color: var(--muted); font-size: 13px; }
 .usage-working-facts > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* feat/activity-log: How the work went, Day by day and Slowest steps on Usage; a session's timing header. */
+.activity-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.activity-fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.activity-fact b { font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.activity-fact span { color: var(--muted); font-size: 12.5px; }
+.activity-split { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--side); }
+.activity-split-part { min-width: 2px; }
+.activity-split-part.tools, .activity-swatch.tools { background: var(--blue); }
+.activity-split-part.tests, .activity-swatch.tests { background: var(--green); }
+.activity-split-part.thinking, .activity-swatch.thinking { background: var(--purple); }
+.activity-split-part.model, .activity-swatch.model { background: var(--amber); }
+.activity-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.activity-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.activity-swatch { flex-shrink: 0; width: 10px; height: 10px; border-radius: 3px; }
+.activity-failures { margin: 12px 0 4px; font-size: 13.5px; }
+.activity-note { margin: 4px 0 0; }
+.activity-days-table tr.muted td { color: var(--muted); }
+.activity-day-time { display: flex; align-items: center; gap: 8px; min-width: 0; font-variant-numeric: tabular-nums; }
+.run-card .activity-day-time { margin-top: 6px; }
+.activity-bar { flex: 1; min-width: 60px; max-width: 220px; height: 8px; border-radius: 4px; background: var(--side); overflow: hidden; }
+.activity-bar > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.activity-step { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.run-timing { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.run-timing-facts { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; }
+.run-timing-facts dt { color: var(--muted); font-size: 12px; }
+.run-timing-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.run-timing-facts + .run-longest { margin-top: 10px; }
+.run-longest ol { margin: 4px 0 0; padding-left: 20px; }
+.run-longest li { margin: 2px 0; }
+.run-longest-label { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.run-longest-time { margin: 0 8px; font-variant-numeric: tabular-nums; }
 .kv { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 6px 16px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -609,11 +641,14 @@ details.steps > summary .ic-chevron { transition: transform .15s; }
 details.steps[open] > summary .ic-chevron { transform: rotate(90deg); }
 details.steps > summary:hover { color: var(--text); }
 .steps-list { border-left: 1px solid var(--border); margin: 4px 0 4px 6px; padding: 4px 0 6px 12px; max-height: 420px; overflow-y: auto; }
-.step { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 6px; padding: 3px 12px; font-family: var(--mono); font-size: 12.5px; color: var(--text); }
+.step { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; padding: 3px 12px; font-family: var(--mono); font-size: 12.5px; color: var(--text); }
 .step-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); margin-top: 7px; }
 .step.memory .step-dot { background: var(--purple); }
 .step-text { overflow-wrap: anywhere; }
-.step-more { grid-column: 2; margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+/* feat/activity-log: how long the step took, at the end of its line. */
+.step-time { color: var(--faint); font-size: 11.5px; line-height: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.step-more { grid-column: 2 / -1; margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.step > .step-out { grid-column: 2 / -1; margin: 2px 0 4px; }
 .step-out { margin: 0 12px 4px 32px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .step-out pre { margin: 2px 0; max-height: 240px; overflow: auto; background: var(--side); border-radius: 6px; padding: 6px 8px; }
 .step-out summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -631,6 +666,9 @@ details.steps > summary:hover { color: var(--text); }
 .end-files { margin-top: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
 .working { display: flex; align-items: center; gap: 10px; margin: 18px 0 6px 42px; color: var(--muted); font-size: 14px; }
 .working-time { color: var(--faint); font-variant-numeric: tabular-nums; }
+/* feat/activity-log: "Running a command · 45s" or "Working · 12s since the last step". */
+.working { flex-wrap: wrap; row-gap: 2px; }
+.working-step { color: var(--muted); font-variant-numeric: tabular-nums; }
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

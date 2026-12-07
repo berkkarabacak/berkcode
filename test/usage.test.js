@@ -20,6 +20,12 @@ const { updateConversation } = await import('../src/conversations.js');
 const { usageReport, usageRange } = await import('../src/usage.js');
 const { browserLabel, attributionText } = await import('../src/attribution.js');
 const { listAccessTokens, revokeAccessToken } = await import('../src/auth.js');
+// feat/activity-log: the activity report and the web app's activity sections.
+const { activityReport, dayKey } = await import('../src/dailyStats.js');
+const {
+  usageTime, workHtml, daysHtml, slowestHtml, dayLabel, failuresText, historyDaysFor, activityProblemHtml,
+  runTimingHtml, runLogLineHtml, runWaited, runTools, stepTimesOf, clockTime,
+} = await import('../public/js/activity.js');
 
 function make(name, agent, model) {
   const folder = path.join(tmp, 'projects', name);
@@ -249,4 +255,154 @@ test('browser labels stay short and legacy or web attribution has a useful displ
   assert.equal(browserLabel('Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0'), 'Firefox on Linux');
   assert.equal(attributionText({}), 'Not recorded');
   assert.equal(attributionText({ started_by_kind: 'web', started_by: 'Web page · Chrome on Windows', started_by_id: '1234abcd' }), 'Web page · Chrome on Windows · #1234abcd');
+});
+
+// ---------- feat/activity-log: the Usage page's activity sections and a session page's timing ----------
+
+const addLog = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, ?, ?, ?, ?)');
+const addStep = db.prepare(`INSERT INTO run_steps(run_id, project_id, kind, label, is_test, log_seq, started_at, ended_at, duration_ms, status)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+
+/** Gamma: one timed session (4 min of tools with a 1 min test, 3 min of model time with 1 min thinking) and one failed. */
+function seedGamma() {
+  const gamma = make('Gamma', 'kimi', 'kimi-current');
+  const start = Date.now() - 600_000;
+  const at = (offset) => new Date(start + offset).toISOString();
+  const timed = addRun(gamma, at(0), { duration: 420_000, kind: 'computer', name: 'This computer', message: 'Build it' });
+  db.prepare(`UPDATE runs SET agent_started_at = ?, agent_ended_at = ?, setup_ms = 2000, tool_ms = 240000, test_ms = 60000,
+    thinking_ms = 60000, model_ms = 180000, queue_wait_ms = 4000, end_reason = 'success' WHERE id = ?`).run(at(2000), at(420_000), timed);
+  const failed = addRun(gamma, at(1000), { status: 'failed', duration: 30_000, kind: 'computer', name: 'This computer' });
+  db.prepare("UPDATE runs SET end_reason = 'error' WHERE id = ?").run(failed);
+  addLog.run(timed, 1, at(2000), 'text', 'Starting <now>');
+  addLog.run(timed, 2, at(10_000), 'tool', '$ npm test');
+  addLog.run(timed, 3, at(80_000), 'tool', 'Edit src/app.js');
+  addLog.run(timed, 4, at(90_000), 'tool', '$ npm run build');
+  addLog.run(timed, 5, at(220_000), 'tool', 'Read README.md');
+  addStep.run(timed, gamma.id, 'command', 'npm test', 1, 2, at(10_000), at(70_000), 60_000, 'ok');
+  addStep.run(timed, gamma.id, 'edit', 'Edit src/app.js', 0, 3, at(80_000), at(81_500), 1500, 'ok');
+  addStep.run(timed, gamma.id, 'command', 'npm run build', 0, 4, at(90_000), at(210_000), 120_000, 'failed');
+  addStep.run(timed, gamma.id, 'read', 'Read README.md', 0, 5, at(220_000), at(400_000), 180_000, 'interrupted');
+  return { gamma, timed, failed, start };
+}
+
+test('the Usage page shows how the work went, day by day and the slowest steps', () => {
+  const { gamma, start } = seedGamma();
+  const report = activityReport({ period: '7d', projectId: gamma.id, labels: 'owner', historyDays: 14 });
+  assert.deepEqual([report.totals.sessions, report.totals.timed_sessions, report.days.length], [2, 1, 14]);
+
+  const work = workHtml(report);
+  assert.match(work, /<h2>How the work went<\/h2>/);
+  assert.match(work, /<b>2<\/b><span>Sessions<\/span>/);
+  assert.match(work, /<b>4 min<\/b><span>Average session<\/span>/);
+  assert.ok(work.includes(`<b>${usageTime(report.totals.agent_hours * 3_600_000)}</b><span>Agents worked</span>`));
+  assert.match(work, /Busy while the app was on/);
+  // The bar: tools without tests 3 min, tests 1 min, thinking 1 min, other model time 2 min (7 min in all).
+  for (const part of ['Tools <b>3 min</b> <span class="muted">43%', 'Tests <b>1 min</b> <span class="muted">14%',
+    'Thinking <b>1 min</b> <span class="muted">14%', 'Other model time <b>2 min</b> <span class="muted">29%']) {
+    assert.ok(work.includes(part), part);
+  }
+  assert.match(work, /aria-label="Where the agents&#39; time went: Tools 43%, Tests 14%, Thinking 14%, Other model time 29%"/);
+  assert.match(work, /<p class="activity-failures">Did not finish: Error 1<\/p>/);
+  assert.match(work, /Step times cover 1 of 2 sessions; older sessions have none\./);
+  assert.match(work, /Tests ran 1 time: 1 min in all, 1 min each on average\./);
+
+  const days = daysHtml(report);
+  assert.match(days, /<h2>Day by day · the last 14 days<\/h2>/);
+  const rows = days.match(/<tbody>[\s\S]*<\/tbody>/)[0];
+  assert.equal(rows.match(/<tr/g).length, 14, 'every day has a row');
+  assert.equal(rows.match(/<tr class="muted">/g).length, 13, 'days without sessions are greyed');
+  assert.equal(days.match(/class="run-card"/g).length, 1, 'narrow screens show only the days with sessions');
+  const runDay = dayLabel(dayKey(start), report.days.at(-1).day);
+  assert.match(rows, new RegExp(`<tr><td>${runDay}</td><td>2</td>[\\s\\S]*?<td>1</td></tr>`), 'the failed session is a problem');
+  assert.equal(dayLabel(report.days.at(-1).day, report.days.at(-1).day), 'Today');
+  assert.ok(rows.indexOf('Today') < rows.indexOf(dayLabel(report.days[0].day)), 'newest first');
+
+  const slowest = slowestHtml(report);
+  assert.match(slowest, /<h2>Slowest steps<\/h2>/);
+  const build = slowest.indexOf('npm run build');
+  const npmTest = slowest.indexOf('npm test');
+  assert.ok(build > 0 && build < npmTest && npmTest < slowest.indexOf('Edit src/app.js'), 'longest first');
+  assert.doesNotMatch(slowest, /README/, 'a step a restart cut off is left out');
+  assert.match(slowest, /Command · failed<\/div><\/td><td>Gamma<\/td><td>2m 0s<\/td>/);
+  assert.match(slowest, /Command · test<\/div><\/td><td>Gamma<\/td><td>1m 0s<\/td>/);
+});
+
+test('the activity sections say so when there is nothing, and name queue waits and failures plainly', () => {
+  assert.match(workHtml({ totals: { sessions: 0 } }), /No sessions in this period\./);
+  assert.match(daysHtml({ days: [{ day: '2026-12-06', sessions: 0 }, { day: '2026-12-07', sessions: 0 }] }), /No sessions on these days\./);
+  assert.match(slowestHtml({ slowest_steps: [] }), /No steps were timed in this period\./);
+  assert.match(activityProblemHtml('<offline>'), /Step times could not be loaded: &lt;offline&gt;/);
+
+  const work = workHtml({
+    totals: { sessions: 3, timed_sessions: 0, agent_hours: 1.5, average_session_min: 30, busy_share: 0.25 },
+    uptime_known_since: 'not recorded yet',
+    queue_wait: { count: 2, average_s: 30, max_s: 120 },
+    end_reasons: { success: 1, usage_limit: 2, stuck: 1, skipped: 4 },
+  });
+  assert.match(work, /<b>1 h 30 min<\/b><span>Agents worked<\/span>/);
+  assert.match(work, /<b>25%<\/b><span>Busy while the app was on<\/span>/);
+  assert.match(work, /<b>30 min<\/b><span>Average session<\/span>/);
+  assert.match(work, /These sessions have no step times yet\./);
+  assert.match(work, /2 messages waited in the queue: 30 s on average, 2 min at most\./);
+  assert.match(work, /No step times were recorded in this period\./);
+  assert.doesNotMatch(work, /known since/);
+  assert.equal(failuresText({ success: 1, usage_limit: 2, stuck: 1, skipped: 4 }), 'Did not finish: Usage limit 2 · Seemed stuck 1');
+  assert.equal(failuresText({ success: 3 }), 'No failures.');
+  assert.equal(failuresText({ new_reason: 1 }), 'Did not finish: New reason 1');
+  assert.match(workHtml({ totals: { sessions: 1, busy_share: null }, uptime_known_since: 'not recorded yet' }), /title="Not recorded yet"><b>—<\/b>/);
+  assert.deepEqual([historyDaysFor('today'), historyDaysFor('7days'), historyDaysFor('30days')], [14, 14, 30]);
+});
+
+test('a session page has a timing header, clock times and step durations; the Runs tab has Waited and Tools', async () => {
+  const gamma = db.prepare("SELECT id FROM projects WHERE name = 'Gamma'").get();
+  const timed = db.prepare("SELECT id FROM runs WHERE project_id = ? AND user_message = 'Build it'").get(gamma.id).id;
+  const response = await call(`/api/runs/${timed}`);
+  assert.equal(response.status, 200);
+  const run = response.json;
+  assert.deepEqual(run.steps.map((s) => [s.log_seq, s.kind, s.is_test, s.duration_ms, s.status]), [
+    [2, 'command', true, 60_000, 'ok'], [3, 'edit', false, 1500, 'ok'], [4, 'command', false, 120_000, 'failed'], [5, 'read', false, 180_000, 'interrupted'],
+  ]);
+  assert.equal(run.steps[0].label, 'npm test');
+
+  const header = runTimingHtml(run);
+  for (const fact of ['<dt>Total</dt><dd>7m 0s</dd>', '<dt>Waited in the queue</dt><dd>4s</dd>', '<dt>Setup</dt><dd>2s</dd>',
+    '<dt>Tools</dt><dd>4m 0s</dd>', '<dt>Tests</dt><dd>1m 0s</dd>', '<dt>Thinking</dt><dd>1m 0s</dd>']) {
+    assert.ok(header.includes(fact), fact);
+  }
+  const longest = header.match(/<ol>([\s\S]*)<\/ol>/)[1];
+  assert.equal(longest.match(/<li>/g).length, 3);
+  assert.ok(longest.indexOf('npm run build') < longest.indexOf('npm test') && longest.indexOf('npm test') < longest.indexOf('Edit src/app.js'));
+  assert.doesNotMatch(longest, /README/, 'a step a restart cut off is not a longest step');
+  assert.match(runTimingHtml({ status: 'running', steps: [] }), /<dt>Total<\/dt><dd>Still working<\/dd>/);
+  assert.equal(runTimingHtml({ status: 'success', duration_ms: null, steps: [] }), '');
+
+  const steps = stepTimesOf(run);
+  const line = runLogLineHtml(run.logs[1], steps.get(2));
+  assert.ok(line.includes(`<time datetime="${run.logs[1].ts}"`));
+  assert.ok(line.includes(`>${clockTime(run.logs[1].ts)}</time> · tool · 1m 0s</div><pre>$ npm test</pre>`), line);
+  assert.match(clockTime(run.logs[1].ts), /\d{1,2}.\d{2}.\d{2}/, 'clock times have seconds');
+  assert.match(runLogLineHtml(run.logs[0], steps.get(1)), /· text<\/div><pre>Starting &lt;now&gt;<\/pre>/, 'a line without a step has no duration');
+
+  assert.deepEqual([runWaited(run), runTools(run), runWaited({}), runTools(null)], ['4s', '4m 0s', '—', '—']);
+
+  const chat = await call(`/api/projects/${gamma.id}/conversations/${timed}`);
+  assert.equal(chat.status, 200, JSON.stringify(chat.json));
+  assert.deepEqual(chat.json.runs.find((r) => r.id === timed).steps.map((s) => s.log_seq), [2, 3, 4, 5]);
+});
+
+test('the activity route gives the owner a day-by-day history and owner labels, and checks the days', async () => {
+  const today = await call('/api/activity?period=today&days=14');
+  assert.equal(today.status, 200, JSON.stringify(today.json));
+  assert.equal(today.json.days.length, 14);
+  assert.equal(today.json.days.at(-1).day, dayKey());
+  assert.equal(today.json.totals.sessions, today.json.days.at(-1).sessions, 'the totals stay the period’s');
+  assert.ok(today.json.days.find((d) => d.day === dayKey(Date.parse(earlier(10)))).sessions >= 1, 'older days come with the history');
+  assert.equal((await call('/api/activity?period=30days&days=30')).json.days.length, 30);
+  assert.equal((await call('/api/activity?period=7days')).json.days.length, 7, 'without days: the period’s days');
+  const week = (await call('/api/activity?period=7d')).json;
+  assert.ok(week.slowest_steps.some((s) => s.label === 'npm run build' && s.project === 'Gamma'), 'the owner sees step labels');
+  for (const days of ['0', '91', '2.5', 'abc']) {
+    const bad = await call(`/api/activity?period=today&days=${days}`);
+    assert.equal(bad.status, 400, days);
+  }
 });

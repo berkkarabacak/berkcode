@@ -472,8 +472,11 @@ export function snapshotProjectDays(projectId, nowMs = Date.now()) {
 export const ACTIVITY_PERIODS = { today: 'today', '7d': '7days', '30d': '30days', '90d': '90days' };
 const PERIOD_NAMES = { '7days': '7d', '30days': '30d', '90days': '90d' };
 
-/** The period, project id and agent of a REST query (?period=7d&project=3&agent=kimi). Bad values: a 400 error. */
-export function activityQuery(query = {}) {
+/**
+ * The period, project id and agent of a REST query (?period=7d&project=3&agent=kimi). Bad values: a 400 error.
+ * history: also read ?days=N (1-90), the number of days the report's `days` list covers (the owner's Usage page).
+ */
+export function activityQuery(query = {}, { history = false } = {}) {
   const raw = String(query.period ?? '7d');
   const period = PERIOD_NAMES[raw] ?? raw;
   if (!Object.hasOwn(ACTIVITY_PERIODS, period)) throw httpError(400, 'The period must be today, 7d, 30d or 90d.');
@@ -487,7 +490,10 @@ export function activityQuery(query = {}) {
     agent = String(query.agent);
     if (!AGENT_IDS.includes(agent)) throw httpError(400, `The agent must be one of ${AGENT_IDS.join(', ')}.`);
   }
-  return { period, projectId, agent };
+  if (!history || query.days == null || query.days === '') return { period, projectId, agent };
+  const historyDays = Number(query.days);
+  if (!/^\d+$/.test(String(query.days)) || historyDays < 1 || historyDays > 90) throw httpError(400, 'The days must be a whole number from 1 to 90.');
+  return { period, projectId, agent, historyDays };
 }
 
 const LABEL_MAX = 120;
@@ -651,21 +657,29 @@ function idleBetweenSessions(range, projectId, agent, nowMs) {
  * How the agents spent their time in a period: totals, by agent, by project, why sessions ended, day by day (the
  * stored history plus today, worked out live), the slowest steps, tests, queue waits and the idle time between
  * sessions. labels: 'owner' (the web app: step labels), 'mcp' (labels scrubbed and clipped) or 'none' (v1: steps
- * are only kind and duration). Filters: projectId, agent.
+ * are only kind and duration). Filters: projectId, agent. historyDays: `days` covers that many days (up to today)
+ * when it is more than the period has; everything else stays the period's.
  */
-export function activityReport({ period = '7d', projectId = null, agent = null, labels = 'none', nowMs = Date.now() } = {}) {
+export function activityReport({ period = '7d', projectId = null, agent = null, labels = 'none', nowMs = Date.now(), historyDays = null } = {}) {
   if (!Object.hasOwn(ACTIVITY_PERIODS, period)) throw httpError(400, 'The period must be today, 7d, 30d or 90d.');
   const range = usageRange(ACTIVITY_PERIODS[period], new Date(nowMs));
   const fromMs = Date.parse(range.start);
   const today = dayKey(nowMs);
-  const days = daysBetween(fromMs, nowMs);
+  const periodDays = daysBetween(fromMs, nowMs);
+  let days = periodDays;
+  if (historyDays > periodDays.length) {
+    const first = new Date(nowMs);
+    first.setHours(0, 0, 0, 0);
+    first.setDate(first.getDate() - (Math.min(90, historyDays) - 1));
+    days = daysBetween(first.getTime(), nowMs);
+  }
   const stored = new Map();
   for (const row of storedRows.all(days[0], days.at(-1))) {
     if (!stored.has(row.day)) stored.set(row.day, []);
     stored.get(row.day).push(row);
   }
   // Today, and any day not in the history yet, is worked out live (nothing is written).
-  const perDay = days.map((day) => {
+  const history = days.map((day) => {
     let rows = stored.get(day);
     if (day === today || !rows?.some(isAppRow)) {
       const live = computeDay(day, nowMs);
@@ -673,6 +687,7 @@ export function activityReport({ period = '7d', projectId = null, agent = null, 
     }
     return { day, rows };
   });
+  const perDay = history.filter(({ day }) => day >= periodDays[0]);
 
   const wanted = (row) => isDetail(row) && (projectId == null || Number(row.project_id) === projectId) && (agent == null || row.agent === agent);
   const projectRow = (rows, id) => rows.find((row) => isProjectRow(row) && Number(row.project_id) === id) ?? null;
@@ -718,7 +733,7 @@ export function activityReport({ period = '7d', projectId = null, agent = null, 
     by_agent: byAgent,
     by_project: byProject,
     end_reasons: sum.end_reasons,
-    days: perDay.map(({ day, rows }) => {
+    days: history.map(({ day, rows }) => {
       const s = sumRows(rows.filter(wanted));
       const timeRow = timeRowOf(rows);
       return compact({

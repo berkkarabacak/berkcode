@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   composerChoicesHtml, wireComposerChoices, githubCardHtml, composerHtml, summarizeSteps,
 } from '../public/js/chat.js';
+// feat/activity-log: step times in the chat.
+import {
+  logStepKind, stepDuration, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, unionMs, workingStepText,
+} from '../public/js/activity.js';
 
 function choice(value) {
   return {
@@ -158,4 +162,75 @@ test('the composer links its session limits to Setup and tool groups summarise t
     { type: 'tool', content: '$ node --check app.js' },
     { type: 'tool', content: 'PS> git status' },
   ]), 'Edited 2 files, ran 3 commands');
+});
+
+// feat/activity-log: step times in the chat.
+test('the folded summary keeps its counts and the step kinds follow the same rules', () => {
+  assert.equal(summarizeSteps([
+    { type: 'tool', content: 'Read README.md' },
+    { type: 'tool', content: 'Web search: node sqlite' },
+    { type: 'tool', content: 'Grep TODO' },
+    { type: 'memory', content: 'Saved a note' },
+    { type: 'tool', content: 'Something else' },
+  ]), summarizeSteps([
+    { type: 'tool', content: 'Read README.md' },
+    { type: 'tool', content: 'Fetch https://example.com' },
+    { type: 'tool', content: 'Search files' },
+    { type: 'memory', content: 'Saved a note' },
+    { type: 'tool', content: 'Another tool' },
+  ]));
+  const kinds = [
+    ['Edit index.html', 'edit'], ['Write style.css', 'edit'], ['$ npm test', 'command'], ['PS> git status', 'command'],
+    ['Bash: ls', 'command'], ['Read app.js', 'read'], ['Web search: x', 'web'], ['Fetch https://a.b', 'web'],
+    ['Grep TODO', 'search'], ['Find files *.js', 'search'], ['Memory: plan', 'memory'], ['todo_write', 'other'],
+  ];
+  for (const [content, kind] of kinds) assert.equal(logStepKind({ type: 'tool', content }), kind, content);
+  assert.equal(logStepKind({ type: 'memory', content: 'Saved' }), 'memory');
+  assert.equal(logStepKind({ type: 'tool', content: '$ npm test\nmore output' }), 'command', 'only the first line counts');
+});
+
+test('a step shows its exact time, or an estimate up to the next line, and short steps say <1s', () => {
+  assert.deepEqual(stepTimeText({ ms: 45_000, exact: true }), { text: '45s', title: 'Took 45s' });
+  assert.deepEqual(stepTimeText({ ms: 130_000, exact: true }), { text: '2m 10s', title: 'Took 2m 10s' });
+  assert.deepEqual(stepTimeText({ ms: 300, exact: true }), { text: '<1s', title: 'Took <1s' });
+  assert.deepEqual(stepTimeText({ ms: 12_000, exact: false }), { text: '~12s', title: 'About 12s: the time until the next line' });
+  assert.deepEqual(stepTimeText({ ms: null }), { text: '', title: '' });
+  assert.equal(stepDuration(null), '');
+
+  const record = stepTime({ log_seq: 4, kind: 'command', is_test: 1, started_at: '2026-12-07T10:00:00.000Z', ended_at: '2026-12-07T10:00:45.000Z', duration_ms: 45_000, status: 'ok' });
+  assert.deepEqual(record, { kind: 'command', startMs: Date.parse('2026-12-07T10:00:00.000Z'), endMs: Date.parse('2026-12-07T10:00:45.000Z'), ms: 45_000, status: 'ok', isTest: true, label: null });
+  assert.equal(stepTime({ kind: 'edit', started_at: '2026-12-07T10:00:00.000Z', ended_at: null }).ms, null, 'a step that has not ended has no time');
+  assert.equal(stepTime({ kind: 'edit', started_at: '2026-12-07T10:00:00.000Z', ended_at: '2026-12-07T10:00:03.000Z' }).ms, 3000);
+  const byLine = stepTimesOf({ steps: [{ log_seq: 2, kind: 'read', started_at: '2026-12-07T10:00:00Z', ended_at: '2026-12-07T10:00:01Z', duration_ms: 1000 }, { log_seq: null, kind: 'other' }] });
+  assert.deepEqual([...byLine.keys()], [2]);
+  assert.equal(stepTimesOf({}).size, 0);
+});
+
+test('a folded group adds the time its steps took, counting parallel steps once', () => {
+  const t0 = Date.parse('2026-12-07T10:00:00Z');
+  assert.equal(unionMs([[t0, t0 + 10_000], [t0 + 5000, t0 + 20_000], [t0 + 30_000, t0 + 40_000]]), 30_000);
+  assert.equal(unionMs([]), 0);
+  const parallel = [
+    { startMs: t0, ms: 60_000, exact: true },
+    { startMs: t0 + 1000, ms: 60_000, exact: true },
+    { startMs: t0 + 70_000, ms: 70_000, exact: true },
+  ];
+  assert.equal(stepsTimeSuffix(parallel), ' · 2m 11s');
+  assert.equal(stepsTimeSuffix([{ startMs: t0, ms: 40_000, exact: false }]), ' · about 40s', 'an estimate says about');
+  assert.equal(stepsTimeSuffix([{ startMs: t0, ms: 400, exact: true }]), '', 'under a second adds nothing');
+  assert.equal(stepsTimeSuffix([{ startMs: t0, ms: null }]), '');
+  assert.equal(summarizeSteps([{ type: 'tool', content: '$ npm test' }]) + stepsTimeSuffix(parallel), 'Ran 1 command · 2m 11s');
+});
+
+test('the working line says what the newest step is doing, or how long since it ended', () => {
+  const now = Date.parse('2026-12-07T10:01:00Z');
+  const started = now - 45_000;
+  assert.equal(workingStepText({ kind: 'command', startMs: started, endMs: null }, now), 'Running a command · 45s');
+  assert.equal(workingStepText({ kind: 'edit', startMs: started, endMs: null }, now), 'Editing a file · 45s');
+  assert.equal(workingStepText({ kind: 'read', startMs: started, endMs: null }, now), 'Reading a file · 45s');
+  assert.equal(workingStepText({ kind: 'web', startMs: started, endMs: null }, now), 'Looking on the web · 45s');
+  assert.equal(workingStepText({ kind: 'mystery', startMs: started, endMs: null }, now), 'Using a tool · 45s');
+  assert.equal(workingStepText({ kind: 'command', startMs: started, endMs: now - 12_000 }, now), 'Working · 12s since the last step');
+  assert.equal(workingStepText(null, now), '', 'nothing before the first step');
+  assert.equal(workingStepText({ kind: 'command', startMs: null }, now), '');
 });

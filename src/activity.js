@@ -6,6 +6,7 @@ import { db, now, transaction } from './db.js';
 import { redact } from './redact.js';
 import { getSetting } from './settings.js';
 import { MEMORY_SERVER } from './memoryTools.js';
+import { emit } from './events.js';
 
 export const STEP_KINDS = ['command', 'edit', 'read', 'search', 'memory', 'web', 'mcp', 'other'];
 const LABEL_MAX = 200;
@@ -200,9 +201,31 @@ export function createSteps({ runId, projectId, ctx = null }) {
   let unkeyed = 0;
   let promptedWindow = -1;
 
+  // A step that ended is announced to the app's pages (SSE 'step'), once it has its log line, so the chat can show
+  // how long it took and whether the agent is still running it. One event per step: never per chunk, never thinking.
+  const announce = (entry) => {
+    if (!entry.ended || entry.logSeq == null || entry.announced) return;
+    entry.announced = true;
+    emit('step', {
+      runId,
+      projectId,
+      conversationId: ctx?.conversationId ?? null,
+      step: {
+        log_seq: entry.logSeq,
+        kind: entry.kind,
+        is_test: entry.kind === 'command' && isTestCommand(entry.label),
+        started_at: iso(entry.startedMs),
+        ended_at: iso(entry.ended.at),
+        duration_ms: Math.max(0, entry.ended.at - entry.startedMs),
+        status: entry.ended.status,
+      },
+    });
+  };
   const finish = (entry, { status = 'ok', exitCode = null, outputChars = null, resultSeq = null } = {}, at = Date.now()) => {
     endStep.run(iso(at), Math.max(0, at - entry.startedMs), status, Number.isFinite(exitCode) ? exitCode : null,
       Number.isFinite(outputChars) ? outputChars : null, resultSeq ?? null, entry.id);
+    entry.ended = { at, status };
+    announce(entry);
   };
 
   const steps = {
@@ -225,7 +248,7 @@ export function createSteps({ runId, projectId, ctx = null }) {
         if (previous) finish(previous, { status: 'unknown' }, at);
         const text = stepLabel(label);
         const res = insertStep.run(runId, projectId, turn, callKey, kind, text, kind === 'command' && isTestCommand(text) ? 1 : 0, logSeq ?? null, iso(at));
-        const entry = { id: Number(res.lastInsertRowid), startedMs: at, kind, label: text };
+        const entry = { id: Number(res.lastInsertRowid), startedMs: at, kind, label: text, logSeq: logSeq ?? null };
         open.set(callKey, entry);
         latest.set(callKey, entry);
         return entry.id;
@@ -237,7 +260,9 @@ export function createSteps({ runId, projectId, ctx = null }) {
         if (!entry) return;
         if (kind) entry.kind = kind;
         if (label != null) entry.label = stepLabel(label);
+        if (logSeq != null) entry.logSeq = logSeq;
         describeStep.run(entry.kind, entry.label, entry.kind === 'command' && isTestCommand(entry.label) ? 1 : 0, logSeq ?? null, entry.id);
+        announce(entry); // a step that ended before its log line was written
       });
     },
     end(key, fields = {}) {
@@ -456,6 +481,16 @@ export function sessionTiming(run) {
     queue_wait_s: seconds(run?.queue_wait_ms),
   }).filter(([, v]) => v !== undefined));
   return Object.keys(timing).length ? timing : undefined;
+}
+
+const stepTimes = db.prepare(`SELECT log_seq, kind, label, is_test, started_at, ended_at, duration_ms, status FROM run_steps
+  WHERE run_id = ? ORDER BY id`);
+/**
+ * A run's steps for the owner's own pages (the chat and the session page): the log line each belongs to (log_seq),
+ * its kind, label, start, end, duration and status. Not for Claude Code or scripts: labels are conversation text.
+ */
+export function runStepTimes(runId) {
+  return stepTimes.all(runId).map((step) => ({ ...step, is_test: Boolean(step.is_test) }));
 }
 
 /** The saved token counters of a project's agent session ({session, input, output, reasoning, cached}) or null. */

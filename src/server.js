@@ -59,7 +59,7 @@ import {
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
 // feat/activity-log: when the app started, stopped or was asleep.
-import { recordAppStart, recordAppStop } from './activity.js';
+import { recordAppStart, recordAppStop, runStepTimes } from './activity.js';
 
 const EXIT_ALREADY_RUNNING = 3;
 const EXIT_RESTART = 75;
@@ -597,7 +597,8 @@ app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 
 app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
 // feat/activity-log: the activity report for the app's own pages, with step labels.
-app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query), labels: 'owner' })));
+// ?days=14 (1-90): the Usage page's "Day by day" covers that many days, whatever the period.
+app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner' })));
 
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 
@@ -988,7 +989,8 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
     current: p.conversation_id === cid,
     pinned: conversation.pinned,
     deleted: conversation.deleted,
-    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id) })),
+    // feat/activity-log: steps (by log line) give the chat each step's duration.
+    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id), steps: runStepTimes(r.id) })),
   };
 }));
 
@@ -1148,7 +1150,7 @@ app.get('/api/runs/:id', wrap((req) => {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
   if (!run) throw httpError(404, 'Run not found');
   const logs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(run.id);
-  return { ...runRow(run), logs };
+  return { ...runRow(run), logs, steps: runStepTimes(run.id) }; // feat/activity-log: steps
 }));
 
 /** Puts a project's folder back to how it was before run `runId` (the run's "Undo", or Claude Code). */
