@@ -85,6 +85,11 @@ export function restAccount(account, resetAt, at = Date.now()) {
   return getAccount(account.agent, account.id) ?? { ...account, rest_until: until, reset_known: Number(known), rest_minutes: minutes };
 }
 
+/** feat/agent-stand-in: a session that worked on the account ends its back-off: the next unknown rest is an hour again. */
+export function endRestBackOff(accountId, at = Date.now()) {
+  db.prepare('UPDATE agent_accounts SET rest_minutes = NULL WHERE id = ? AND rest_minutes IS NOT NULL AND (rest_until IS NULL OR rest_until <= ?)').run(accountId, at);
+}
+
 function checkAccount(account, refresh = false) {
   return checks.get(account.agent).status({ refresh, home: extraAccountHome(account) });
 }

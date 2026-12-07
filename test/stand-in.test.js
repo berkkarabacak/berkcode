@@ -1,0 +1,647 @@
+// feat/agent-stand-in: when a project's agent is out of usage or credit, another agent takes its new work, or the work
+// waits until an agent can do it. Fake agents only (test/fixtures); no real CLI and no real OpenRouter.
+import { after, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import yauzl from 'yauzl';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const fixture = (name) => path.join(ROOT, 'test', 'fixtures', name);
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-stand-in-'));
+const agyHome = path.join(tmp, 'agy');
+fs.mkdirSync(path.join(agyHome, 'antigravity-cli'), { recursive: true });
+fs.writeFileSync(path.join(agyHome, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
+const fakeAgents = {
+  RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, fixture('fake-codex.mjs')]),
+  RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, fixture('fake-kimi.mjs')]),
+  RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, fixture('fake-agy.mjs')]),
+  RUNNER_CLAUDE_CLI: fixture('fake-claude.mjs'),
+  // Nothing listens there: OpenRouter is never reached for real.
+  RUNNER_OPENROUTER_BASE_URL: 'http://127.0.0.1:9/api/v1',
+};
+Object.assign(process.env, fakeAgents, {
+  RUNNER_DATA_DIR: path.join(tmp, 'data'),
+  RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'),
+  RUNNER_SERVER: '',
+  RUNNER_CODEX_HOME: path.join(tmp, 'main-codex'),
+  KIMI_CODE_HOME: path.join(tmp, 'main-kimi'),
+  RUNNER_ANTIGRAVITY_HOME: agyHome,
+  HOME: path.join(tmp, 'home'),
+  FAKE_CODEX_STATE: tmp,
+  FAKE_KIMI_STATE: tmp,
+  FAKE_AGY_STATE: tmp,
+  RUNNER_KIMI_QUIET_MS: '100',
+});
+delete process.env.RUNNER_AUTO_STAND_IN;
+
+const { accountsFor, addAccount, removeAccount, restAccount, subscriptionStatus } = await import('../src/accounts.js');
+const { db } = await import('../src/db.js');
+const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
+const { createProject, getProject, setProjectFields, swapProjectAgent, swapProjectHome, updateProject, currentMonthKey } = await import('../src/projects.js');
+const runner = await import('../src/runner.js');
+const { activeRunId, queuedMessages, queueDelivery, recoverInterruptedRuns, releaseWaitingForAgent, sendMessage, startRun } = runner;
+const { getSetting, setSetting } = await import('../src/settings.js');
+const availability = await import('../src/availability.js');
+const {
+  HELD_WAITING_PREFIX, agentAvailability, agentCandidateReady, agentHold, availabilityFacts, clearCreditHold, pickStandIn,
+  plannedAgent, setCreditHold, turnAgentBackOn, untilText,
+} = availability;
+const { invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
+const { invalidateAntigravityStatus } = await import('../src/agents/antigravityInfo.js');
+const { makeBackup } = await import('../src/backup.js');
+
+const app = express();
+app.use(express.json());
+mountMemoryMcp(app);
+const memoryServer = await new Promise((resolve) => {
+  const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+});
+setServerPort(memoryServer.address().port);
+
+const HOUR = 3_600_000;
+const MINUTE = 60_000;
+let projectCount = 0;
+
+after(async () => {
+  for (let i = 0; i < 200 && db.prepare("SELECT 1 FROM runs WHERE status = 'running'").get(); i++) await sleep(50);
+  await new Promise((resolve) => memoryServer.close(resolve));
+  db.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  setSetting('auto_stand_in', true);
+  setSetting('stand_in_order', ['codex', 'antigravity', 'kimi']);
+  setSetting('switch_accounts_on_limit', false);
+  setSetting('budget_paused_month', '');
+  db.exec('DELETE FROM agent_holds');
+  db.exec('UPDATE agent_accounts SET rest_until = NULL, reset_known = 0, rest_minutes = NULL');
+});
+
+function project(agent, data = {}) {
+  const name = `${agent}-${++projectCount}`;
+  const folder = path.join(tmp, 'projects', name);
+  fs.mkdirSync(folder, { recursive: true });
+  return createProject({ agent, name, folder, timezone: 'UTC', schedule: { type: 'interval', minutes: 30 }, ...data });
+}
+
+/** Every account of `agent` rests until `until` (epoch ms). */
+function rest(agent, until, known = true) {
+  db.prepare('UPDATE agent_accounts SET rest_until = ?, reset_known = ? WHERE agent = ?').run(until, Number(known), agent);
+}
+
+/** Known installed and signed in: what the status pages and the watcher leave in the cache. */
+async function ready(...agents) {
+  for (const agent of agents) {
+    const status = await subscriptionStatus(agent, { refresh: true });
+    assert.ok(status.installed && status.loggedIn, `${agent} fixture should be ready: ${status.message}`);
+  }
+}
+
+const runsOf = (p) => db.prepare('SELECT * FROM runs WHERE project_id = ? ORDER BY id').all(p.id);
+const logsOf = (run) => db.prepare('SELECT type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(run.id);
+/** What the owner's side said in these sessions, in order. */
+const userTexts = (runs) => runs.flatMap((r) => logsOf(r).filter((l) => l.type === 'user').map((l) => l.content));
+const kimiPrompts = () => {
+  const file = path.join(tmp, 'prompts.jsonl');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
+};
+
+/** Waits until the project has had no session for a while (queued messages start 300 ms after a run ends). */
+async function settle(p, quietMs = 900) {
+  const deadline = Date.now() + 45_000;
+  let quietSince = null;
+  while (Date.now() < deadline) {
+    if (activeRunId(p.id)) quietSince = null;
+    else if (quietSince == null) quietSince = Date.now();
+    else if (Date.now() - quietSince >= quietMs) return runsOf(p);
+    await sleep(40);
+  }
+  throw new Error(`project ${p.name} did not settle`);
+}
+
+test('availability: each reason, an empty status cache, credit holds that double, and the time words', async () => {
+  const now = Date.now();
+  // Nothing known about Kimi yet: an empty cache never takes an agent off work.
+  invalidateKimiStatus(undefined);
+  assert.equal(agentAvailability('kimi', now).available, true);
+  assert.equal(agentCandidateReady('kimi', now), false, 'no cached status: not a stand-in yet');
+
+  rest('codex', now + 2 * HOUR, true);
+  assert.deepEqual(agentAvailability('codex', now), { available: false, reason: 'usage', until: now + 2 * HOUR, until_known: true, detail: null });
+  rest('codex', now + HOUR, false);
+  assert.equal(agentAvailability('codex', now).until_known, false);
+  assert.equal(agentAvailability('codex', now + HOUR + 1).available, true, 'a rest ends by itself');
+
+  setSetting('budget_paused_month', currentMonthKey());
+  const cap = agentAvailability('claude', now);
+  assert.equal(cap.reason, 'cap');
+  assert.equal(new Date(cap.until).getDate(), 1);
+  assert.ok(cap.until > now && cap.until_known);
+  setSetting('budget_paused_month', '');
+  assert.equal(agentAvailability('claude', now).available, true, 'no key is not an availability reason');
+
+  const first = setCreditHold('openrouter', { detail: 'No credit' }, now);
+  assert.equal(first.hold_minutes, 360);
+  assert.deepEqual(
+    { ...agentAvailability('openrouter', now), detail: undefined },
+    { available: false, reason: 'credit', until: now + 360 * MINUTE, until_known: false, detail: undefined }
+  );
+  assert.equal(setCreditHold('openrouter', {}, now + MINUTE).hold_minutes, 360, 'a hold that is on is kept');
+  assert.equal(agentAvailability('openrouter', now + 361 * MINUTE).available, true, 'a hold ends by itself');
+  assert.equal(clearCreditHold('openrouter'), true);
+  assert.equal(setCreditHold('openrouter', {}, now + 2 * HOUR).hold_minutes, 720, 'a new hold within a day doubles');
+  clearCreditHold('openrouter');
+  assert.equal(setCreditHold('openrouter', {}, now + 3 * HOUR).hold_minutes, 1440);
+  clearCreditHold('openrouter');
+  assert.equal(setCreditHold('openrouter', {}, now + 4 * HOUR).hold_minutes, 1440, 'at most a day');
+  clearCreditHold('openrouter');
+  const events = db.prepare("SELECT * FROM agent_events WHERE agent = 'openrouter' AND kind = 'credit_out'").all();
+  assert.equal(events.length, 4);
+  assert.ok(events.every((e) => !Number.isNaN(Date.parse(e.at)) && e.at.endsWith('Z')));
+
+  const facts = availabilityFacts(now);
+  assert.deepEqual(facts.map((f) => f.agent), ['codex', 'antigravity', 'kimi', 'claude', 'openrouter']);
+  assert.deepEqual(Object.keys(facts[0]).sort(), ['agent', 'available', 'reason', 'takes_new_work_instead', 'until', 'until_known']);
+
+  const at = Date.UTC(2026, 11, 10, 9, 0);
+  assert.equal(untilText(at, 'UTC', Date.UTC(2026, 11, 10, 7, 0)), 'today 09:00');
+  assert.equal(untilText(at, 'UTC', Date.UTC(2026, 11, 9, 20, 0)), 'tomorrow 09:00');
+  assert.equal(untilText(at, 'UTC', Date.UTC(2026, 11, 7, 20, 0)), 'Thu 10 Dec, 09:00');
+  assert.equal(availability.waitingText('codex', { reason: 'usage', until: at, until_known: true }, 'UTC', Date.UTC(2026, 11, 7)),
+    'Waiting for ChatGPT: out of usage until Thu 10 Dec, 09:00.');
+  assert.ok(availability.waitingText('openrouter', { reason: 'credit', until: at }, 'UTC').startsWith(`${HELD_WAITING_PREFIX}credit: OpenRouter is out of credit`));
+});
+
+test('a rest that ends within 5 minutes waits; a longer one goes to another agent', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const p = project('codex');
+  const now = Date.now();
+  rest('codex', now + 3 * MINUTE);
+  const short = plannedAgent(getProject(p.id), now);
+  assert.equal(short.swap, 'none');
+  assert.equal(short.waiting.agent, 'codex');
+  assert.match(short.waiting.text, /^Waiting for ChatGPT: out of usage until today /);
+  rest('codex', now + 30 * MINUTE);
+  const long = plannedAgent(getProject(p.id), now);
+  assert.equal(long.swap, 'stand_in');
+  assert.equal(long.agent, 'kimi');
+  assert.equal(long.effort, 'max', "the stand-in's default effort");
+  assert.equal(long.waiting, null);
+  setSetting('auto_stand_in', false);
+  assert.deepEqual(plannedAgent(getProject(p.id), now), { agent: 'codex', model: null, effort: 'high', swap: 'none', waiting: null }, 'turned off: as before');
+});
+
+test('pickStandIn follows the task level, then the order; paid agents only when added', async () => {
+  await ready('codex', 'kimi', 'antigravity');
+  const now = Date.now();
+  rest('codex', now + 2 * HOUR);
+  const plain = project('codex');
+  assert.equal(pickStandIn(getProject(plain.id), now).agent, 'antigravity', 'the order: ChatGPT (its own), Antigravity, Kimi');
+  const easy = project('codex', { task_level: 'easy' });
+  assert.equal(getProject(easy.id).task_level, 'easy');
+  assert.equal(pickStandIn(getProject(easy.id), now).agent, 'kimi', "easy work's agent comes first");
+  rest('codex', null);
+  const hard = project('antigravity', { task_level: 'hard' });
+  assert.deepEqual(pickStandIn(getProject(hard.id), now), { agent: 'codex', model: null, effort: 'high' }, "the level's model and effort");
+
+  setSetting('api_key', 'sk-ant-fixture-never-used');
+  try {
+    setSetting('stand_in_order', ['kimi']);
+    rest('codex', now + 2 * HOUR);
+    rest('kimi', now + 2 * HOUR);
+    assert.equal(pickStandIn(getProject(plain.id), now), null, 'Claude costs money: not without the owner adding it');
+    setSetting('stand_in_order', ['kimi', 'claude']);
+    assert.equal(pickStandIn(getProject(plain.id), now).agent, 'claude');
+    setSetting('stand_in_order', []);
+    assert.equal(pickStandIn(getProject(plain.id), now), null);
+  } finally {
+    setSetting('api_key', '');
+  }
+});
+
+test('another agent takes the work at session start, in the same conversation, with a hand-over', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const p = project('codex');
+  const first = sendMessage(p.id, 'Remember the blue door. [fake:echo] noted');
+  const [own] = await settle(p);
+  assert.equal(own.id, first.runId);
+  assert.equal(own.agent, 'codex');
+  assert.equal(own.status, 'success');
+
+  rest('codex', Date.now() + 2 * 86_400_000, true);
+  const second = sendMessage(p.id, 'Continue the work.');
+  assert.equal(second.status, 'running');
+  const runs = await settle(p);
+  const stand = runs.at(-1);
+  assert.equal(stand.id, second.runId);
+  assert.equal(stand.agent, 'kimi');
+  assert.equal(stand.status, 'success', stand.error);
+  assert.equal(stand.conversation_id, own.conversation_id, 'same conversation');
+  assert.equal(stand.session_mode, 'fresh (agent changed)');
+  const note = logsOf(stand).find((l) => l.type === 'system' && /out of usage/.test(l.content));
+  assert.match(note.content, /^ChatGPT is out of usage until .+\. Kimi does this project's new work until then\.$/);
+  const prompt = kimiPrompts().filter((row) => row.text.includes('Continue the work.')).at(-1).text;
+  assert.match(prompt, /# Continuing with a new agent session/);
+  assert.match(prompt, /Remember the blue door/);
+  const now = getProject(p.id);
+  assert.equal(now.agent, 'kimi');
+  assert.equal(now.home_agent, 'codex');
+  assert.equal(now.home_effort, 'high');
+  assert.ok(now.stand_in_since);
+  assert.equal(now.fresh_pending, false);
+  assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'stand_in' AND project_id = ? AND agent = 'kimi'").get(p.id));
+});
+
+test("the project's own agent takes its work back after 10 + 30 minutes, or at once when turned back on", async () => {
+  await ready('kimi');
+  const p = project('codex');
+  swapProjectAgent(p.id, { agent: 'kimi' });
+  const away = getProject(p.id);
+  const since = Date.parse(away.stand_in_since);
+  const restEnd = since + HOUR;
+  rest('codex', restEnd, true);
+  assert.equal(plannedAgent(away, restEnd - MINUTE).swap, 'none', 'still out: Kimi keeps the work');
+  assert.equal(plannedAgent(away, restEnd + 5 * MINUTE).swap, 'none', 'back for only 5 minutes');
+  const home = plannedAgent(away, restEnd + 11 * MINUTE);
+  assert.deepEqual(home, { agent: 'codex', model: null, effort: 'high', swap: 'home', waiting: null });
+  rest('codex', since + 5 * MINUTE, true);
+  assert.equal(plannedAgent(away, since + 20 * MINUTE).swap, 'none', 'the other agent had it for less than 30 minutes');
+
+  rest('codex', Date.now() + 2 * HOUR, true);
+  setProjectFields(p.id, { stand_in_since: new Date(Date.now() - 1000).toISOString() });
+  assert.equal(plannedAgent(getProject(p.id)).swap, 'none');
+  turnAgentBackOn('codex');
+  assert.equal(accountsFor('codex').every((a) => a.rest_until == null), true);
+  assert.equal(plannedAgent(getProject(p.id)).swap, 'home', 'Turn back on now skips the waits');
+  const r = sendMessage(p.id, 'Back to you. [fake:echo] hi');
+  assert.equal(r.status, 'running');
+  const [run] = await settle(p);
+  assert.equal(run.agent, 'codex');
+  assert.equal(run.status, 'success', run.error);
+  assert.ok(logsOf(run).some((l) => l.type === 'system' && /ChatGPT is available again, so it takes this project's work back from Kimi/.test(l.content)));
+  const back = getProject(p.id);
+  assert.equal(back.agent, 'codex');
+  assert.equal(back.home_agent, null);
+  assert.equal(back.stand_in_since, null);
+  assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'back_home' AND project_id = ?").get(p.id));
+  assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'turned_on' AND agent = 'codex'").get());
+});
+
+test('a round trip keeps the budget, provider choice, model and effort; edits while away are for the own agent', () => {
+  const p = project('codex', { model: 'gpt-fixture', effort: 'medium', fresh_every: 4 });
+  setProjectFields(p.id, { session_id: 'thread-1', runs_on_session: 2 });
+  swapProjectAgent(p.id, { agent: 'kimi', model: null, effort: null });
+  let now = getProject(p.id);
+  assert.deepEqual([now.agent, now.model, now.effort, now.session_id, now.runs_on_session], ['kimi', null, 'max', null, 0]);
+  assert.deepEqual([now.home_agent, now.home_model, now.home_effort], ['codex', 'gpt-fixture', 'medium']);
+  swapProjectAgent(p.id, { agent: 'antigravity' });
+  assert.equal(getProject(p.id).home_agent, 'codex', 'a second stand-in keeps the own agent');
+  updateProject(p.id, { model: 'gpt-other', effort: 'low' });
+  now = getProject(p.id);
+  assert.deepEqual([now.model, now.home_model, now.home_effort], [null, 'gpt-other', 'low']);
+  swapProjectHome(p.id);
+  now = getProject(p.id);
+  assert.deepEqual(
+    [now.agent, now.model, now.effort, now.fresh_every, now.home_agent, now.home_model, now.home_effort, now.stand_in_since],
+    ['codex', 'gpt-other', 'low', 4, null, null, null, null]
+  );
+
+  // The budget and the provider choice belong to OpenRouter: they stay on the project while Kimi stands in.
+  const paid = project('openrouter', { model: 'vendor/model-fixture', budget_usd: 3, provider_sort: 'price' });
+  swapProjectAgent(paid.id, { agent: 'kimi' });
+  now = getProject(paid.id);
+  assert.deepEqual([now.agent, now.budget_usd, now.provider_sort, now.home_agent, now.home_model], ['kimi', 3, 'price', 'openrouter', 'vendor/model-fixture']);
+  swapProjectHome(paid.id);
+  now = getProject(paid.id);
+  assert.deepEqual([now.agent, now.model, now.budget_usd, now.provider_sort, now.home_agent], ['openrouter', 'vendor/model-fixture', 3, 'price', null]);
+});
+
+test('with no agent free, messages wait without a session row, in order, and go when the agent is back', async () => {
+  setSetting('stand_in_order', []);
+  const p = project('kimi');
+  rest('kimi', Date.now() + 2 * 86_400_000, true);
+  const one = sendMessage(p.id, 'First waiting task [fake:echo] one');
+  assert.equal(one.status, 'waiting');
+  assert.equal(one.queued, true);
+  assert.equal(one.agent, 'kimi');
+  assert.equal(one.reason, 'usage');
+  assert.match(one.note, /^Waiting for Kimi: out of usage until /);
+  const two = sendMessage(p.id, 'Second waiting task [fake:echo] two');
+  assert.equal(two.status, 'waiting');
+  const scheduled = startRun(p.id, 'schedule');
+  assert.equal(scheduled.status, 'waiting');
+  assert.equal(scheduled.queued, false, 'a scheduled session queues nothing');
+  assert.equal(runsOf(p).length, 0, 'no session rows while waiting');
+  const queue = queuedMessages(p.id);
+  assert.deepEqual(queue.map((m) => m.text), ['First waiting task [fake:echo] one', 'Second waiting task [fake:echo] two']);
+  assert.ok(queue.every((m) => m.held_reason.startsWith(HELD_WAITING_PREFIX)));
+  assert.equal(releaseWaitingForAgent(p.id), false, 'still out: nothing goes');
+
+  rest('kimi', null);
+  db.prepare("UPDATE agent_accounts SET rest_minutes = 120 WHERE agent = 'kimi'").run();
+  assert.equal(releaseWaitingForAgent(p.id), true);
+  const runs = await settle(p);
+  assert.equal(accountsFor('kimi')[0].rest_minutes, null, 'a session that worked ends the back-off');
+  // The second message may be handed to the same session between turns, as any queued message is.
+  assert.equal(runs[0].user_message, 'First waiting task [fake:echo] one');
+  assert.ok(runs.every((r) => r.status === 'success' && r.agent === 'kimi'), JSON.stringify(runs.map((r) => [r.agent, r.status, r.error])));
+  assert.deepEqual(userTexts(runs), ['First waiting task [fake:echo] one', 'Second waiting task [fake:echo] two']);
+  assert.equal(queuedMessages(p.id).length, 0);
+});
+
+test('a request cut off by a usage limit goes to the front of the queue, and its ticket follows it', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const p = project('codex');
+  const first = sendMessage(p.id, 'Build the page. [fake:wait=1500] [fake:codex-quota-days=2]');
+  assert.equal(first.status, 'running');
+  db.prepare("INSERT INTO mcp_tickets (id, kind, project_id, run_id, queue_id) VALUES ('t_stand_in', 'message', ?, ?, NULL)").run(p.id, first.runId);
+  await sleep(200);
+  const second = sendMessage(p.id, 'Second request [fake:echo] two');
+  assert.equal(second.queued, true);
+  const runs = await settle(p);
+  assert.deepEqual(runs.slice(0, 2).map((r) => [r.agent, r.status, r.user_message]), [
+    ['codex', 'limit_reached', 'Build the page. [fake:wait=1500] [fake:codex-quota-days=2]'],
+    ['kimi', 'success', 'Build the page. [fake:wait=1500] [fake:codex-quota-days=2]'],
+  ], 'the cut-off request goes first, as it was (no steps were done)');
+  assert.ok(runs.slice(1).every((r) => r.agent === 'kimi' && r.status === 'success'));
+  // The second request comes after it: in a later session, or handed to the same one between turns.
+  assert.deepEqual(userTexts(runs.slice(1)), ['Build the page. [fake:wait=1500] [fake:codex-quota-days=2]', 'Second request [fake:echo] two']);
+  assert.match(runs[0].error, /ChatGPT account Main reached its usage limit\. It resets (at|tomorrow at|on) /);
+  const ticket = db.prepare("SELECT run_id, queue_id FROM mcp_tickets WHERE id = 't_stand_in'").get();
+  assert.equal(ticket.run_id, null);
+  assert.equal(queueDelivery(ticket.queue_id).runId, runs[1].id, "the caller's ticket gets the stand-in's reply");
+  assert.equal(getProject(p.id).consecutive_failures, 0);
+
+  rest('codex', null);
+  const q = project('codex');
+  sendMessage(q.id, 'Fix the bug. [fake:codex-quota-days=2+step]');
+  const [, continued] = await settle(q);
+  assert.equal(continued.agent, 'kimi');
+  assert.match(continued.user_message, /^The previous agent \(ChatGPT\) ran out of usage in the middle of this task\. Check the project folder and memory for what it already did, then finish the task:\n\nFix the bug\./);
+});
+
+test('with an empty status cache, a usage limit makes one session row and one waiting message, without a loop', async () => {
+  invalidateKimiStatus(undefined);
+  invalidateAntigravityStatus(undefined);
+  const p = project('codex');
+  sendMessage(p.id, 'Write the report. [fake:codex-quota-days=1]');
+  await settle(p);
+  await sleep(2000);
+  const runs = runsOf(p);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, 'limit_reached');
+  const queue = queuedMessages(p.id);
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].text, 'Write the report. [fake:codex-quota-days=1]');
+  assert.match(queue[0].held_reason, /^Waiting for ChatGPT: out of usage until /);
+  const next = sendMessage(p.id, 'And then this.');
+  assert.equal(next.status, 'waiting', 'a new message waits behind it');
+  assert.deepEqual(queuedMessages(p.id).map((m) => m.text), ['Write the report. [fake:codex-quota-days=1]', 'And then this.']);
+  assert.equal(runsOf(p).length, 1);
+});
+
+test('account switching still comes first when another account is free', async (t) => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  setSetting('switch_accounts_on_limit', true);
+  const work = addAccount('codex', 'Work');
+  t.after(() => removeAccount(work));
+  const p = project('codex');
+  sendMessage(p.id, 'Carry on. [fake:main-quota]');
+  const [run] = await settle(p);
+  assert.equal(run.status, 'success', run.error);
+  assert.equal(run.agent, 'codex');
+  assert.equal(run.account_label, 'Main → Work');
+  assert.equal(getProject(p.id).home_agent, null, 'no other agent was needed');
+});
+
+test('an unknown reset time backs off 60 → 120 → 240 minutes; a known one resets it', () => {
+  const [main] = accountsFor('kimi');
+  const t0 = Date.now();
+  let a = restAccount(main, null, t0);
+  assert.deepEqual([a.rest_minutes, a.rest_until, a.reset_known], [60, t0 + 60 * MINUTE, 0]);
+  a = restAccount(main, null, t0 + 10 * MINUTE);
+  assert.equal(a.rest_minutes, 60, 'no doubling while it still rests');
+  const t1 = a.rest_until + MINUTE;
+  a = restAccount(main, null, t1);
+  assert.deepEqual([a.rest_minutes, a.rest_until], [120, t1 + 120 * MINUTE]);
+  const t2 = a.rest_until + 2 * MINUTE;
+  a = restAccount(main, null, t2);
+  assert.equal(a.rest_minutes, 240);
+  const t3 = a.rest_until + 4 * HOUR;
+  a = restAccount(main, null, t3);
+  assert.equal(a.rest_minutes, 60, 'more than 3 hours later: back to an hour');
+  const t4 = a.rest_until + MINUTE;
+  a = restAccount(main, t4 + 30 * MINUTE, t4);
+  assert.deepEqual([a.rest_minutes, a.reset_known], [null, 1]);
+  const events = db.prepare("SELECT * FROM agent_events WHERE kind = 'usage_limit' AND agent = 'kimi' AND at >= ?").all(new Date(t0).toISOString());
+  assert.ok(events.length >= 5);
+  assert.ok(events.every((e) => e.account_label === 'Main' && e.until.endsWith('Z')));
+});
+
+test('out of credit is not a failure: three in a row do not pause the schedule, and the hold doubles', async () => {
+  setSetting('api_key', 'sk-ant-fixture-never-used');
+  setSetting('stand_in_order', []);
+  try {
+    const p = project('claude', { enabled: true });
+    for (const minutes of [360, 720, 1440]) {
+      clearCreditHold('claude');
+      // The cut-off request waits at the front of the queue; this test only counts the failures.
+      runner.clearQueue(p.id);
+      const r = sendMessage(p.id, 'Do the work. [fake:billing]');
+      assert.equal(r.status, 'running');
+      const run = (await settle(p)).at(-1);
+      assert.equal(run.status, 'limit_reached', run.error);
+      assert.match(run.error, /Claude takes no new work until/);
+      assert.equal(agentHold('claude').hold_minutes, minutes);
+      const now = getProject(p.id);
+      assert.equal(now.consecutive_failures, 0);
+      assert.equal(now.enabled, true);
+    }
+    const waiting = sendMessage(p.id, 'One more. [fake:billing]');
+    assert.equal(waiting.status, 'waiting');
+    assert.match(waiting.note, /^Waiting for credit: Claude is out of credit/);
+    assert.equal(runsOf(p).length, 3, 'no session while Claude waits for credit');
+  } finally {
+    for (const row of db.prepare("SELECT id FROM projects WHERE agent = 'claude'").all()) runner.clearQueue(row.id);
+    clearCreditHold('claude');
+    setSetting('api_key', '');
+  }
+});
+
+async function unzipJson(zip, name) {
+  const chunks = [];
+  zip.outputStream.on('data', (c) => chunks.push(c));
+  await once(zip.outputStream, 'end');
+  const buffer = Buffer.concat(chunks);
+  return new Promise((resolve, reject) => {
+    yauzl.fromBuffer(buffer, { lazyEntries: true }, (err, file) => {
+      if (err) return reject(err);
+      file.on('entry', (entry) => {
+        if (entry.fileName !== name) return file.readEntry();
+        file.openReadStream(entry, (e, stream) => {
+          if (e) return reject(e);
+          const parts = [];
+          stream.on('data', (c) => parts.push(c));
+          stream.on('end', () => resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))));
+        });
+      });
+      file.on('end', () => reject(new Error(`${name} not found`)));
+      file.readEntry();
+    });
+  });
+}
+
+test('the backup keeps the project set up for its own agent while another stands in', async () => {
+  const p = project('codex', { model: 'gpt-fixture', effort: 'medium', task_level: 'hard' });
+  swapProjectAgent(p.id, { agent: 'kimi' });
+  const records = await unzipJson(makeBackup(), 'projects.json');
+  const record = records.find((r) => r.name === p.name);
+  assert.deepEqual([record.agent, record.model, record.effort, record.task_level], ['codex', 'gpt-fixture', 'medium', 'hard']);
+  assert.equal('home_agent' in record, false);
+  const manifest = await unzipJson(makeBackup(), 'manifest.json');
+  assert.equal(manifest.projects.find((r) => r.name === p.name).agent, 'codex');
+});
+
+function interruptedRun(p, message, agent = p.agent) {
+  const at = new Date().toISOString();
+  const runId = Number(db.prepare(`INSERT INTO runs (project_id, trigger, started_at, status, ended_at, error, agent, conversation_id, session_id)
+    VALUES (?, 'chat', ?, 'interrupted', ?, 'Interrupted by restart.', ?, NULL, 'old-session')`).run(p.id, at, at, agent).lastInsertRowid);
+  db.prepare('UPDATE runs SET conversation_id = ? WHERE id = ?').run(runId, runId);
+  db.prepare("INSERT INTO run_logs (run_id, seq, ts, type, content) VALUES (?, 1, ?, 'user', ?)").run(runId, at, message);
+  setProjectFields(p.id, { conversation_id: runId, session_id: 'old-session' });
+  return runId;
+}
+
+test('after a restart with its own agent out, the interrupted request goes to another agent in a fresh session', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const p = project('codex');
+  rest('codex', Date.now() + 2 * 86_400_000, true);
+  const old = interruptedRun(p, 'Finish the landing page.');
+  recoverInterruptedRuns();
+  const [, restarted] = await settle(p);
+  assert.equal(restarted.restart_from, old);
+  assert.equal(restarted.agent, 'kimi');
+  assert.equal(restarted.session_mode, 'fresh (agent changed)');
+  assert.notEqual(restarted.session_id, 'old-session', 'the old session is not resumed');
+  assert.equal(restarted.conversation_id, old, 'the same conversation');
+  assert.equal(getProject(p.id).home_agent, 'codex');
+  assert.ok(kimiPrompts().some((row) => row.text.includes('Finish the landing page.') && row.text.includes('# Continuing with a new agent session')));
+});
+
+test('after a restart with no agent free, the interrupted request waits at the front, held', async () => {
+  setSetting('stand_in_order', []);
+  const p = project('codex');
+  rest('codex', Date.now() + 2 * 86_400_000, true);
+  const old = interruptedRun(p, 'Finish the pricing page.');
+  db.prepare("INSERT INTO mcp_tickets (id, kind, project_id, run_id, queue_id) VALUES ('t_restart_wait', 'message', ?, ?, NULL)").run(p.id, old);
+  recoverInterruptedRuns();
+  const runs = runsOf(p);
+  assert.equal(runs.length, 1, 'no new session row');
+  assert.equal(runs[0].status, 'limit_reached');
+  assert.match(runs[0].error, /^Waiting for ChatGPT: out of usage until /);
+  const [item] = queuedMessages(p.id);
+  assert.match(item.text, /^The app restarted while you were working\.[\s\S]*Original request:\nFinish the pricing page\.$/);
+  assert.match(item.held_reason, /^Waiting for ChatGPT/);
+  assert.equal(db.prepare("SELECT queue_id FROM mcp_tickets WHERE id = 't_restart_wait'").get().queue_id, item.id);
+  assert.equal(getProject(p.id).consecutive_failures, 0);
+  recoverInterruptedRuns();
+  assert.equal(runsOf(p).length, 1, 'it is not recovered again');
+});
+
+test('a restart during a stand-in keeps it and continues with the agent that had the work', async () => {
+  await ready('kimi');
+  const p = project('codex');
+  swapProjectAgent(p.id, { agent: 'kimi' });
+  rest('codex', Date.now() + 2 * 86_400_000, true);
+  const old = interruptedRun(getProject(p.id), '[fake:echo] keep going', 'kimi');
+  recoverInterruptedRuns();
+  const [, restarted] = await settle(p);
+  assert.equal(restarted.restart_from, old);
+  assert.equal(restarted.agent, 'kimi');
+  const now = getProject(p.id);
+  assert.deepEqual([now.agent, now.home_agent], ['kimi', 'codex']);
+});
+
+test('the app: a waiting message is accepted with 202, run_now waits, and a ticket waits for the agent', async (t) => {
+  const port = 41000 + Math.floor(Math.random() * 8000);
+  const dir = path.join(tmp, 'server');
+  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
+    cwd: ROOT,
+    env: {
+      ...process.env, ...fakeAgents, RUNNER_DATA_DIR: path.join(dir, 'data'), RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
+      RUNNER_SERVER: '', RUNNER_LAUNCHER: '', FAKE_CODEX_STATE: dir, FAKE_KIMI_STATE: dir, FAKE_AGY_STATE: dir,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'close');
+      child.kill();
+      await exited;
+    }
+  });
+  let base;
+  for (let i = 0; i < 300 && !base; i++) {
+    base = output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+    if (!base) await sleep(50);
+  }
+  assert.ok(base, output);
+  const call = async (method, route, body, status = 200) => {
+    const res = await fetch(base + route, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+    const json = await res.json();
+    assert.equal(res.status, status, JSON.stringify(json));
+    return json;
+  };
+  await call('PUT', '/api/settings', { stand_in_order: [] });
+  const p = await call('POST', '/api/projects', { name: 'Waiting app', agent: 'codex', folder: path.join(dir, 'projects', 'waiting') });
+  const database = new DatabaseSync(path.join(dir, 'data', 'app.db'));
+  try {
+    database.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'codex'").run(Date.now() + 2 * 86_400_000);
+  } finally {
+    database.close();
+  }
+  const accepted = await call('POST', `/api/projects/${p.id}/chat`, { message: 'Do this when you can.' }, 202);
+  assert.equal(accepted.status, 'waiting');
+  assert.equal(typeof accepted.queueId, 'number');
+  const run = await call('POST', `/api/projects/${p.id}/run`);
+  assert.equal(run.status, 'waiting');
+
+  const mcp = new Client({ name: 'stand-in-test', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), { requestInit: { headers: await desktopScriptAuth(base) } }));
+  t.after(() => mcp.close());
+  const tool = async (name, args) => {
+    const result = await mcp.callTool({ name, arguments: args });
+    assert.equal(result.isError, undefined, result.content[0]?.text);
+    return JSON.parse(result.content[0].text);
+  };
+  const now = await tool('run_now', { project: p.id, wait_seconds: 0 });
+  assert.equal(now.status, 'waiting');
+  assert.match(now.note, /does not start by itself/);
+  const sent = await tool('send_message', { project: p.id, message: 'And this.', wait_seconds: 0 });
+  assert.equal(sent.status, 'waiting_for_agent');
+  assert.ok(sent.ticket);
+  const again = await tool('wait_for_reply', { ticket: sent.ticket, wait_seconds: 1 });
+  assert.equal(again.status, 'waiting_for_agent', 'not final: it starts by itself');
+  assert.match(again.note, /Do not send it again/);
+  const runs = await call('GET', `/api/projects/${p.id}/runs`).catch(() => null);
+  if (Array.isArray(runs)) assert.equal(runs.length, 0);
+});

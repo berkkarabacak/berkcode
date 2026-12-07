@@ -21,7 +21,7 @@ import { runAntigravityConversation } from './agents/antigravity.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
-import { accountsFor, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
+import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
 import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, HELD_WAITING_PREFIX } from './availability.js';
 import { swapProjectAgent, swapProjectHome } from './projects.js';
@@ -1017,6 +1017,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     }
     // feat/agent-stand-in: a session that started after the agent's credit hold and worked proves the credit is back.
     if (status === 'success' && agentHold(project.agent)) clearCreditHold(project.agent, { startedMs });
+    if (status === 'success' && sessionAccount) endRestBackOff(sessionAccount.id);
     emit('run-updated', { projectId, runId, conversationId: ctx.conversationId, status });
     emit('projects-changed', {});
 
