@@ -1077,7 +1077,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     // feat/activity-log: timing parts, tokens and why the run ended, in the activity log's own update.
     finishRunActivity(runId, {
       steps, startedMs, projectId, agent: project.agent, keepSession: Boolean(sessionId && sessionWorked),
-      endReason: runEndReason({ status, stopReason: ctx.stopReason, quotaMessage, outcome: agentOutcome, error }),
+      endReason: runEndReason({ status, stopReason: ctx.stopReason, quotaMessage, outcome: agentOutcome, error, outage }),
     });
 
     const latest = getProject(projectId);

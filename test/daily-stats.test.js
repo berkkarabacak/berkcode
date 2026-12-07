@@ -147,6 +147,7 @@ test('end reasons of older sessions come from their status and error', () => {
     [{ status: 'limit_reached', error: 'The agent showed no sign of work for 10 minutes, so it seemed stuck and the session was stopped.' }, 'stuck'],
     [{ status: 'limit_reached', error: 'ChatGPT account Main reached its usage limit. It resets at 15:05.' }, 'usage_limit'],
     [{ status: 'limit_reached', error: 'Budget limit for one run reached ($2).' }, 'budget'],
+    [{ status: 'limit_reached', error: 'Your credit balance is too low. Claude takes no new work until today 17:30, or until you add credit and turn it back on.' }, 'credit'],
     [{ status: 'limit_reached', error: 'The agent was stopping when the app restarted.' }, 'interrupted'],
     [{ status: 'running' }, null],
     [{ status: 'failed', end_reason: 'usage_limit' }, 'usage_limit'],

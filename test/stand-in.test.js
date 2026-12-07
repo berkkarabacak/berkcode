@@ -63,6 +63,8 @@ const { taskLevelFacts, resolveLevel, paidAgentStatus } = await import('../src/t
 const { invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
 const { invalidateAntigravityStatus } = await import('../src/agents/antigravityInfo.js');
 const { makeBackup } = await import('../src/backup.js');
+// Integration with feat/activity-log: why a session ended, in the activity history.
+const { endReasonOf } = await import('../src/dailyStats.js');
 
 const app = express();
 app.use(express.json());
@@ -553,6 +555,8 @@ test('out of credit is not a failure: three in a row do not pause the schedule, 
       const run = (await settle(p)).at(-1);
       assert.equal(run.status, 'limit_reached', run.error);
       assert.match(run.error, /Claude takes no new work until/);
+      assert.equal(run.end_reason, 'credit', 'integration: the activity log names a credit outage');
+      assert.equal(endReasonOf({ ...run, end_reason: null }), 'credit', 'and so does the history for sessions without one');
       assert.equal(agentHold('claude').hold_minutes, minutes);
       const now = getProject(p.id);
       assert.equal(now.consecutive_failures, 0);

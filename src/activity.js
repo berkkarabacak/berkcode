@@ -374,14 +374,16 @@ const AUTH_PROBLEMS = [/^No Claude API key is set\b/, /^No OpenRouter key is sav
 export const stopEndReason = (stopReason) => STOP_REASONS[stopReason] ?? null;
 
 /**
- * Why a run ended: success, error, auth, usage_limit, step_limit, budget, stopped, time_limit, stuck, loop,
- * interrupted or skipped.
+ * Why a run ended: success, error, auth, usage_limit, credit, step_limit, budget, stopped, time_limit, stuck, loop,
+ * interrupted or skipped. outage (feat/agent-stand-in, runner.js): 'credit' when the agent reported it is out of
+ * credit (the adapter's errorKind: Claude's billing_error, OpenRouter's HTTP 402); the run then ends as limit_reached.
  */
-export function runEndReason({ status, stopReason = null, quotaMessage = null, outcome = null, error = null }) {
+export function runEndReason({ status, stopReason = null, quotaMessage = null, outcome = null, error = null, outage = null }) {
   const stop = stopEndReason(stopReason);
   if (stop) return stop;
   if (status === 'interrupted' || status === 'success' || status === 'stopped' || status === 'skipped') return status;
   if (quotaMessage) return 'usage_limit';
+  if (status === 'limit_reached' && outage === 'credit') return 'credit';
   if (status === 'limit_reached') return outcome === 'max_turns' ? 'step_limit' : outcome === 'max_budget' ? 'budget' : 'error';
   if (AUTH_PROBLEMS.some((pattern) => pattern.test(String(error ?? '')))) return 'auth';
   return 'error';

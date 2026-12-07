@@ -166,6 +166,8 @@ export function endReasonOf(run) {
       if (/^Time limit/.test(error)) return 'time_limit';
       if (/stuck in a loop/.test(error)) return 'loop';
       if (/seemed stuck/.test(error)) return 'stuck';
+      // feat/agent-stand-in: a credit outage (sessions of a version without the activity log have no end_reason).
+      if (/or until you add credit and turn it back on\.$/.test(error)) return 'credit';
       if (/usage limit/i.test(error)) return 'usage_limit';
       if (/budget|cap\b/i.test(error)) return 'budget';
       if (/stopping when the app restarted/.test(error)) return 'interrupted';

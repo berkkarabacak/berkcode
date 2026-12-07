@@ -198,6 +198,10 @@ test('runEndReason maps how a run ended', () => {
   assert.equal(r({ status: 'limit_reached', quotaMessage: 'resting' }), 'usage_limit');
   assert.equal(r({ status: 'limit_reached', outcome: 'max_turns' }), 'step_limit');
   assert.equal(r({ status: 'limit_reached', outcome: 'max_budget' }), 'budget');
+  // Integration (feat/agent-stand-in): out of credit (the adapter's errorKind 'credit') is its own reason, not an error.
+  assert.equal(r({ status: 'limit_reached', outcome: 'error', outage: 'credit' }), 'credit');
+  assert.equal(r({ status: 'limit_reached', outcome: 'max_budget', outage: 'cap' }), 'budget', 'the monthly cap stays a budget');
+  assert.equal(r({ status: 'stopped', stopReason: 'stopped', outage: 'credit' }), 'stopped', 'Stop wins');
   assert.equal(r({ status: 'failed', error: 'No Kimi account is signed in. Open Settings to check your sign-in.' }), 'auth');
   assert.equal(r({ status: 'failed', error: 'The agent stopped unexpectedly.' }), 'error');
 });
