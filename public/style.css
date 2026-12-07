@@ -198,6 +198,8 @@ a, button, .btn { transition: background-color .15s ease, border-color .15s ease
 .side-dot.queued { background: var(--amber); }
 .side-dot.failed { background: var(--red); }
 .side-dot.unavailable { background: var(--faint); }
+/* feat/agent-stand-in: the project's own agent is out of usage or credit (a hollow amber ring). */
+.side-dot.resting { background: transparent; box-shadow: inset 0 0 0 1.5px var(--amber); }
 @keyframes sidebar-spin { to { transform: rotate(360deg); } }
 .side-pr {
   display: inline-flex;
@@ -382,6 +384,8 @@ textarea.code { font-family: var(--mono); font-size: 13px; }
 .field-msg { font-size: 13px; margin-top: 6px; }
 .field-msg.ok { color: var(--green); }
 .field-msg.bad { color: var(--red); }
+/* feat/agent-stand-in: an agent that is out for a while. */
+.field-msg.warn { color: var(--amber); }
 .inline-choice { display: flex; gap: 14px; flex-wrap: wrap; font-weight: 400; }
 .inline-choice label { font-weight: 400; margin: 0; display: flex; gap: 6px; align-items: center; }
 .days label { border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 10px; }
@@ -889,6 +893,8 @@ body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
 .settings-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: var(--faint); }
 .settings-dot.ready { background: var(--green); }
 .settings-dot.needed { background: var(--amber); }
+/* feat/agent-stand-in: signed in but out of usage, credit or its monthly cap for now. */
+.settings-dot.resting { background: transparent; box-shadow: inset 0 0 0 1.5px var(--amber); }
 .settings-no-match { margin: 8px; color: var(--muted); font-size: 14px; }
 
 .settings-view { overflow-y: auto; overflow-x: hidden; background: var(--bg); padding: 50px clamp(24px, 5vw, 72px) 72px; }
@@ -974,6 +980,23 @@ body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
 .task-level-controls > label { margin-top: 0; }
 .task-level-readiness { margin-top: 8px; }
 .task-level-readiness .field-msg { margin: 0; }
+/* feat/agent-stand-in: who takes a level's work now, and the order of the agents that may take over. */
+.task-level-now { margin-top: 6px; }
+.task-level-now:empty { display: none; }
+.task-level-now .field-msg { margin: 0; }
+.settings-page[data-settings-page="task-levels"] .setting-control:has(> .switch) { width: auto; text-align: right; }
+.stand-in-order { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); }
+.stand-in-agent { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; min-width: 0; }
+.stand-in-agent + .stand-in-agent { border-top: 1px solid var(--border); }
+.stand-in-agent > label { display: flex; flex: 1; align-items: center; gap: 8px; margin: 0; min-width: 0; cursor: pointer; font-weight: 400; }
+.stand-in-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.stand-in-agent.off .stand-in-name { color: var(--muted); }
+.stand-in-cost { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.stand-in-move { display: inline-flex; flex-shrink: 0; }
+.stand-in-move .icon-btn { padding: 5px; }
+.stand-in-move .icon-btn:disabled { opacity: .35; cursor: default; }
+.stand-in-move .up .ic { transform: rotate(-90deg); }
+.stand-in-move .down .ic { transform: rotate(90deg); }
 @media (min-width: 761px) {
   .settings-page[data-settings-page="task-levels"] .setting-row { grid-template-columns: minmax(0, 1fr) min(50%, 300px); }
   .setting-row:has(.task-level-controls) { align-items: start; }

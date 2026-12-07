@@ -31,7 +31,7 @@ import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from
 import { antigravityHome } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 // feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
-import { plannedAgent, availabilityFacts, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, STAND_IN_AGENTS } from './availability.js';
+import { plannedAgent, availabilityFacts, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
@@ -242,6 +242,10 @@ function projectSummary(p) {
     next_fresh_reason: freshSessionReason(p),
     folder_exists: folderExists,
     has_index_html: hasIndex,
+    // feat/agent-stand-in: while another agent does the project's work, the project page says so (its own agent is
+    // home_agent).
+    agent_note: standInText(p) ?? undefined,
+    home_agent_long: p.home_agent ? projectAgent(p.home_agent)?.long : undefined,
   };
 }
 
@@ -337,6 +341,11 @@ app.get('/api/state', wrap(() => {
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
     antigravity_projects: projects.filter((p) => p.agent === 'antigravity').length,
     openrouter_projects: projects.filter((p) => p.agent === 'openrouter').length,
+    // feat/agent-stand-in: which agents take new work now (database only, no CLI check), with the number of projects
+    // each one is the own agent of (also those another agent works on meanwhile).
+    agents_availability: availabilityFacts().map((fact) => ({
+      ...fact, projects: projects.filter((p) => (p.home_agent || p.agent) === fact.agent).length,
+    })),
   };
 }));
 

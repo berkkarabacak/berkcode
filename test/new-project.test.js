@@ -72,6 +72,17 @@ test('agent cards show readiness or a short reason linked to the right Settings 
   assert.match(agentStatusHtml('codex', { codex: { installed: true, loggedIn: false } }), /Not signed in.*#\/settings\/chatgpt/);
   assert.match(agentStatusHtml('codex', { codex: { installed: true, loggedIn: true, outOfUsage: true } }), /accounts are resting.*#\/settings\/chatgpt/);
   assert.match(agentStatusHtml('claude', { claude: { ready: true, paused_by_cap: true } }), /Monthly cap reached.*#\/settings\/claude/);
+  // feat/agent-stand-in: an agent that is out for a while says until when (amber, not an error).
+  const until = new Date(Date.now() + 3 * 3_600_000).toISOString();
+  const out = {
+    codex: { agent: 'codex', available: false, reason: 'usage', until, until_known: true },
+    openrouter: { agent: 'openrouter', available: false, reason: 'credit', until },
+  };
+  const ready = { codex: { installed: true, loggedIn: true }, openrouter: { ready: true } };
+  assert.match(agentStatusHtml('codex', ready, out), /^<span class="field-msg warn">ChatGPT is out of usage until .+\. <a[^>]+#\/settings\/chatgpt/);
+  assert.match(agentStatusHtml('openrouter', ready, out), /field-msg warn">OpenRouter is out of credit \(the app tries again .+\)\./);
+  assert.match(agentStatusHtml('codex', { codex: { installed: true, loggedIn: false } }, out), /Not signed in/, 'signing in comes first');
+  assert.match(agentStatusHtml('codex', ready, { codex: { agent: 'codex', available: true } }), /✓ Ready/);
 });
 
 test('New project offers unselected levels that select agents, apply settings, and use ready backups', () => {

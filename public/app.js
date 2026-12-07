@@ -21,6 +21,9 @@ import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js';
 import { searchDialog } from './js/searchDialog.js';
+// feat/agent-stand-in: when an agent is out of usage or credit, another agent can take its new work.
+import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
+import { availabilityBanners, scheduleAvailabilityNote, updateAvailability } from './js/availabilityUi.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -113,10 +116,13 @@ async function refreshState() {
   document.body.classList.toggle('server-mode', state.serverMode);
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
+  // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
+  state.agentsAvailability = availabilityByAgent(s.agents_availability);
   renderBanner();
   settingsNav?.draw();
   const settingsPage = $('.settings-page', view);
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
+  if (settingsPage) updateAvailability(settingsPage, settingsPage.dataset.settingsPage, { ...state, agents: agentsCache });
   // Subscription projects need their CLI set up on the computer that runs the app.
   if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.antigravity_projects > 0) &&
       Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
@@ -163,10 +169,13 @@ function renderBanner() {
   if (counts.openrouter > 0 && !state.settings.openrouter_key_masked) {
     parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings/openrouter">Settings</a></div>');
   }
-  if (state.openRouterBudgetPaused) {
+  // feat/agent-stand-in: one amber line per agent that is out and has work; it replaces the red cap lines below.
+  const out = availabilityBanners(state);
+  parts.push(...out.html);
+  if (state.openRouterBudgetPaused && !out.agents.has('openrouter')) {
     parts.push(`<div class="banner danger"><span><b>OpenRouter monthly cap reached</b> (${fmtCost(state.openRouterMonthCost)} of ${fmtCost(state.settings.openrouter_monthly_cap_usd)}). OpenRouter sessions can start again next month or when you raise the cap.</span><a class="btn small" href="#/settings/openrouter">Change cap</a></div>`);
   }
-  if (state.budgetPaused) {
+  if (state.budgetPaused && !out.agents.has('claude')) {
     parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap.</span>
       <a class="btn small" href="#/settings/claude">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
   }
@@ -1146,7 +1155,7 @@ function projectGroupHtml(p, r) {
   const isRunning = (c) => c.id === p.active_conversation_id || c.running;
   const shown = sidebar.showAll.has(p.id) ? chats : [...pinned, ...unpinned.filter((c, i) => i < SIDEBAR_CHATS || isHere(c) || isRunning(c))];
   const statusId = `side-project-status-${p.id}`;
-  const dot = indicatorHtml(projectIndicator(p, agentsCache[p.agent], state.settings), statusId);
+  const dot = indicatorHtml(projectIndicator(p, agentsCache[p.agent], state.settings, state.agentsAvailability), statusId);
   const pr = p.pull_request;
   const projectHere = here && (!open || (!newChatHere && !shown.some(isHere)));
   const selectionAttrs = (chosen) => selecting ? `role="button" aria-pressed="${chosen}" aria-keyshortcuts="Enter Space Alt+ArrowUp Alt+ArrowDown"` : 'aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"';
@@ -1479,7 +1488,8 @@ function renderProjectHeader() {
   const notes = `
     ${p.run_blocked_reason ? `<div class="top-note bad">${esc(p.run_blocked_reason)}</div>` : ''}
     ${p.folder_exists ? '' : `<div class="top-note bad">The project folder was not found on this computer. Choose where it is in <a href="#/project/${p.id}/setup">Setup</a>.</div>`}
-    ${p.paused_reason && !p.enabled ? `<div class="top-note">${esc(p.paused_reason)}</div>` : ''}`;
+    ${p.paused_reason && !p.enabled ? `<div class="top-note">${esc(p.paused_reason)}</div>` : ''}
+    ${p.agent_note ? `<div class="top-note">${esc(p.agent_note)}</div>` : ''}`;
   if (renderedNotices !== notes) notices.innerHTML = renderedNotices = notes;
   notices.hidden = !notes.trim();
   header.hidden = false;
@@ -1540,6 +1550,13 @@ async function runNow(projectId) {
   if (!r) return;
   if (r.status === 'skipped') {
     toast(`Not started: ${r.reason.replace(/^skipped: /, '')}`, 'error');
+    return;
+  }
+  // feat/agent-stand-in: the project's agent is out and no other agent can take the work now.
+  if (r.status === 'waiting') {
+    const why = r.reason ? outageText(r.agent, r) : `${agentLabel(r.agent)} cannot work now`;
+    toast(r.queued ? `Waiting: ${why}. It starts by itself when ${agentLabel(r.agent)} is back.` : `Not started: ${why}. Press Run now again when it is back.`, 'error');
+    refreshCurrent();
     return;
   }
   toast('Session started');
@@ -1824,7 +1841,7 @@ async function renderNewProject() {
   const checkingAgents = loadAgents(true).then((info) => {
     if (stale()) return;
     agentsInfo = info ?? {};
-    for (const { id: agent } of AGENTS) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, agentsInfo);
+    for (const { id: agent } of AGENTS) $(`[data-agent-status=${agent}]`, form).innerHTML = agentStatusHtml(agent, agentsInfo, state.agentsAvailability);
     if (picker.selected()) picker.apply();
     else showAgentOptions();
   });
@@ -1909,18 +1926,23 @@ async function renderSetupTab(el) {
   const [, agentsInfo] = await Promise.all([loadModels(), loadAgents()]);
   if (stale()) return;
   const s = state.settings;
+  // feat/agent-stand-in: while another agent does the work, the settings below are for the project's own agent.
+  const own = ownAgent(p);
+  const away = onStandIn(p);
+  const ownProject = away ? { ...p, agent: own, model: p.home_model, effort: p.home_effort } : p;
   // Subscription agents choose their model when a session starts and have no dollar budget.
-  const subscription = p.billing === 'subscription';
+  const subscription = away ? isSubscription(own) : p.billing === 'subscription';
   el.innerHTML = `
     <form id="setup-form" class="panel">
       <label>Project name</label>
       <input type="text" name="name" value="${esc(p.name)}" maxlength="200"/>
 
       <label>Agent</label>
-      <div class="hint-box">${agentBadge(p.agent)} <b>${esc(p.agent_long)}</b><br/>
-        <span class="muted small">The agent is chosen when a project is created and cannot be changed. To use another agent, create a new project.</span></div>
-      ${p.run_blocked_reason ? '' : agentOptionsHtml(p.agent, agentsInfo, p)}
-      ${p.agent === 'claude' && state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
+      <div class="hint-box">${agentBadge(own)} <b>${esc(away ? p.home_agent_long ?? agentLabel(own) : p.agent_long)}</b><br/>
+        <span class="muted small">This is the project's own agent. If it runs out of usage, another agent can take its new work for a while (<a href="#/settings/task-levels/auto-stand-in">Settings → Task levels</a>).</span></div>
+      ${p.run_blocked_reason ? '' : agentOptionsHtml(own, agentsInfo, ownProject)}
+      ${away ? `<div class="muted small">These choices apply when ${esc(agentLabel(own))} is back.</div>` : ''}
+      ${own === 'claude' && state.models?.error ? `<div class="field-msg bad">Could not load the model list: ${esc(state.models.error)}</div>` : ''}
 
       ${state.serverMode ? `<label>Project folder on the server</label>
       <div class="mono small">${esc(p.folder)}</div>
@@ -1953,11 +1975,11 @@ async function renderSetupTab(el) {
       <h2>Limits per run</h2>
       <div class="row" style="gap:28px">
         <div><label>Step limit</label><input type="number" name="turn_limit" min="0" value="${esc(p.turn_limit ?? '')}" placeholder="${esc(limitText(s.default_turn_limit))}"/></div>
-        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="${p.agent === 'openrouter' ? '0.01' : '0.1'}" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(p.agent === 'openrouter' ? s.openrouter_default_budget_usd : s.default_budget_usd))}"/></div>`}
+        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="${own === 'openrouter' ? '0.01' : '0.1'}" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(own === 'openrouter' ? s.openrouter_default_budget_usd : s.default_budget_usd))}"/></div>`}
         <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="0" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(limitText(s.default_max_minutes))}"/></div>
         <div><label>Fresh session every N runs</label><input type="number" name="fresh_every" min="1" value="${esc(p.fresh_every)}"/></div>
       </div>
-      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription && !p.run_blocked_reason ? ` ${agentLabel(p.agent)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(p.agent)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
+      <p class="muted small">Leave a limit empty to use the default from Settings; 0 means no limit.${subscription && !p.run_blocked_reason ? ` ${agentLabel(own)} runs use your subscription, so there is no dollar budget per run. Changing the model or thinking level starts a fresh ${agentLabel(own)} session on the next run.` : ''} A fresh session starts a new conversation; when you are chatting, it waits until three times as many runs, so the agent does not forget the chat.</p>
 
       <h2>Schedule</h2>
       <label class="inline-choice"><input type="checkbox" name="enabled"${p.run_blocked_reason ? ' disabled' : p.enabled ? ' checked' : ''}/> Run on a schedule</label>
@@ -2009,7 +2031,7 @@ async function renderSetupTab(el) {
       name: form.name.value.trim(),
       folder: form.folder?.value.trim(),
       task_prompt: form.task_prompt.value,
-      model: form.model?.value ?? p.model,
+      model: form.model?.value ?? ownProject.model,
       provider_sort: form.provider_sort?.value,
       restore_mode: $('[name=restore_mode]:checked', form)?.value || 'zip',
       turn_limit: form.turn_limit.value,
@@ -2092,6 +2114,8 @@ function taskHtml(p) {
       ? ` · next run ${esc(fmtTime(p.next_run, p.timezone))}`
       : (p.agent === 'openrouter' ? state.openRouterBudgetPaused : p.agent === 'claude' && state.budgetPaused) ? ' · held by the monthly budget cap' : ''
     : '';
+  // feat/agent-stand-in: " · runs on Kimi while ChatGPT is out" or " · waiting: ChatGPT is out of usage until …".
+  const standIn = p.enabled ? scheduleAvailabilityNote(p, state.agentsAvailability, state.settings) : '';
   const lastRun = p.last_run;
   const last = lastRun
     ? [
@@ -2104,7 +2128,7 @@ function taskHtml(p) {
   return `<div class="task ${p.enabled ? 'on' : 'off'}">
       <div class="task-main">
         <div class="task-title"><a href="#/project/${p.id}">${esc(p.name)}</a>${agentBadge(p.agent)}${p.active_run_id ? statusChip('running') : ''}</div>
-        <div class="task-when">${icon('clock', 14)} ${esc(p.schedule_text)}${when}</div>
+        <div class="task-when">${icon('clock', 14)} ${esc(p.schedule_text)}${when}${esc(standIn)}</div>
         <div class="task-last">${[last, month].filter(Boolean).join(' · ')}</div>
         ${p.run_blocked_reason ? `<div class="task-note bad">${esc(p.run_blocked_reason)}</div>` : ''}
         ${p.paused_reason && !p.enabled ? `<div class="task-note">${esc(p.paused_reason)}</div>` : ''}
@@ -2580,6 +2604,8 @@ async function renderSettings(route, focus) {
     port: location.port || 4280,
     modelOptions: modelOptions(state.models?.models ?? [], state.settings.default_model, false),
     loadAgent, loadTaskAgents: () => loadAgents(false, { recheck: true }), browseFolder, refreshSidebar, refresh, saveSetting,
+    // feat/agent-stand-in: the latest availability, for parts of the page that redraw after /api/state changes.
+    getAvailability: () => state.agentsAvailability,
     onSave() {
       renderBanner();
       if (root.isConnected) updateSpending(root, page, state);
@@ -2754,6 +2780,11 @@ function onServerEvent(ev) {
     refreshCurrent();
   } else if (['projects-changed', 'budget-paused', 'chat-queued'].includes(ev.type)) {
     if (ev.type === 'chat-queued') chatOnQueue(ev.data);
+    refreshCurrent();
+  } else if (ev.type === 'agents-changed') {
+    // feat/agent-stand-in: an agent ran out or came back; check the agents again and redraw.
+    allAgentsLoaded = false;
+    state.agentsCheckedAt = 0;
     refreshCurrent();
   } else if (ev.type === 'sidebar-changed') {
     // Another page changed the order; this page already shows its own changes.

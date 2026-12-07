@@ -2,12 +2,22 @@ import { AGENTS, agentProblem } from './agents.js';
 import { agentIcon } from './agentIcons.js';
 import { $, $$, esc } from './util.js';
 import { LEVELS, LEVEL_LABELS, parseTaskLevels, pickTaskLevel, taskAgent } from './taskLevels.js';
+// feat/agent-stand-in: until when an agent is out of usage or credit.
+import { outageText } from './availability.js';
 
 const settingsLink = (agent, label = 'Open Settings') => `<a href="#/settings/${taskAgent(agent).page}">${label}</a>`;
 
-export function agentStatusHtml(agent, info) {
+/**
+ * Whether the agent can take new work: "✓ Ready" or a short reason linked to its Settings page. feat/agent-stand-in:
+ * `availability` (/api/state agents_availability by agent) says until when an agent is out of usage or credit.
+ */
+export function agentStatusHtml(agent, info, availability) {
   if (!info) return '<span class="muted">Checking…</span>';
   const problem = agentProblem(agent, info[agent]);
+  const fact = availability?.[agent];
+  if ((!problem || ['usage', 'cap'].includes(problem)) && fact && !fact.available) {
+    return `<span class="field-msg warn">${esc(outageText(agent, fact))}. ${settingsLink(agent)}</span>`;
+  }
   if (!problem) return '<span class="field-msg ok">✓ Ready</span>';
   const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', antigravity: 'Antigravity CLI' }[agent];
   const [message, link] = {
@@ -62,7 +72,7 @@ export function newProjectFormHtml({ serverMode = false, settings = {}, taskProm
           <p class="muted small task-level-hint" data-level-note role="status"></p>
         </section>
         <section class="new-project-section">
-          <h2>Choose an agent <span class="hint">This cannot be changed later.</span></h2>
+          <h2>Choose an agent <span class="hint">It stays the project's own agent.</span></h2>
           <div class="new-project-agents">
             ${AGENTS.map(({ id, label }) => `<label class="new-project-agent" data-agent-card="${id}">
               <input type="radio" name="agent" value="${id}"/>

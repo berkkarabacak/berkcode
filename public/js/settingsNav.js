@@ -2,14 +2,26 @@ import { $, esc } from './util.js';
 import { agentIcon } from './agentIcons.js';
 import { settingsIcon } from './icons.js';
 import { searchSettings, settingsAvailable, SETTINGS_GROUPS, SETTINGS_PAGES } from './settingsCatalog.js';
+// feat/agent-stand-in: the dot rests while the agent is out of usage, credit or its monthly cap.
+import { restingLabel } from './availability.js';
 
-export function agentReadiness(agent, settings, agents) {
-  if (agent === 'claude') return settings?.has_api_key ? ['ready', 'Ready'] : ['needed', 'API key needed'];
-  if (agent === 'openrouter') return settings?.openrouter_key_masked ? ['ready', 'Ready'] : ['needed', 'API key needed'];
+/**
+ * The dot next to an agent's Settings page: [style, words]. feat/agent-stand-in: 'resting' while it takes no new work
+ * ("Out of usage until Wed 10 Dec, 09:00", "Monthly cap reached until 1 Jan", "Out of credit"); `availability` is
+ * /api/state agents_availability by agent.
+ */
+export function agentReadiness(agent, settings, agents, availability) {
   const status = agents?.[agent];
-  if (!status) return ['unknown', 'Status not checked'];
+  const resting = availability ? restingLabel(availability[agent])
+    : status?.paused_by_cap ? 'Monthly cap reached' : status?.outOfUsage ? 'Out of usage' : null;
+  if (agent === 'claude' || agent === 'openrouter') {
+    if (!(agent === 'claude' ? settings?.has_api_key : settings?.openrouter_key_masked)) return ['needed', 'API key needed'];
+    return resting ? ['resting', resting] : ['ready', 'Ready'];
+  }
+  if (!status) return resting ? ['resting', resting] : ['unknown', 'Status not checked'];
   if (!status.installed) return ['missing', 'Not installed'];
-  return status.loggedIn ? ['ready', 'Ready'] : ['needed', 'Sign-in needed'];
+  if (!status.loggedIn) return ['needed', 'Sign-in needed'];
+  return resting ? ['resting', resting] : ['ready', 'Ready'];
 }
 
 export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) {
@@ -22,7 +34,7 @@ export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) 
     const item = (page, row, title) => {
       const entry = SETTINGS_PAGES[page];
       const active = page === route.page && !row;
-      const [color, status] = entry.agent ? agentReadiness(entry.agent, settings, agents) : [];
+      const [color, status] = entry.agent ? agentReadiness(entry.agent, settings, agents, flags?.agentsAvailability) : [];
       const icon = entry.agent ? agentIcon(entry.agent, { size: 18, label: false }) : settingsIcon(entry.icon);
       return `<a class="settings-link${active ? ' active' : ''}" href="#/settings/${page}${row ? `/${row}` : ''}"${active ? ' aria-current="page"' : ''}>
         ${icon}<span class="settings-link-label">${esc(title || entry.title)}${row ? `<small>${esc(entry.title)}</small>` : ''}</span>

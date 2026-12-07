@@ -4,6 +4,8 @@ import { agentStatusHtml } from './newProject.js';
 import { openRouterModelHtml, wireOpenRouterModel } from './openrouter.js';
 import { pageRow, settingsSection } from './settingsUi.js';
 import { LEVELS, parseTaskLevels, taskDefaultModel, taskDefaultEffort } from './taskLevels.js';
+// feat/agent-stand-in: who takes each level's work now, and which agents may take over when one runs out.
+import { levelNowHtml, standInSectionRows } from './availabilityUi.js';
 
 const option = (value, label, selected) =>
   `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label)}</option>`;
@@ -52,6 +54,7 @@ export function taskLevelsPage({ settings }) {
         <select id="task-${level}-agent" name="agent" aria-describedby="setting-${level}-description">${agentOptions(entry.agent)}</select>
         <div data-task-options>${modelControls(level, entry, entry.agent === 'claude' ? { default_model: settings.default_model } : null)}</div>
         <div class="small task-level-readiness" data-task-readiness>${agentStatusHtml(entry.agent)}</div>
+        <div class="small task-level-now" data-task-now="${level}" role="status"></div>
       </div>`,
       status: saveStatus,
     });
@@ -61,10 +64,11 @@ export function taskLevelsPage({ settings }) {
     control: `<select id="task-${level}-backup" name="backup" data-task-level="${level}">${backupOptions(levels[level])}</select>`,
     status: saveStatus,
   }));
-  return settingsSection('Levels', levelRows.join('')) + settingsSection('Backup', backupRows.join(''));
+  return settingsSection('Levels', levelRows.join('')) + settingsSection('Backup', backupRows.join('')) +
+    settingsSection('When an agent runs out', standInSectionRows(settings));
 }
 
-export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSetting = api, onSave }) {
+export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSetting = api, onSave, agentsAvailability, getAvailability }) {
   const document = root.ownerDocument;
   let levels = parseTaskLevels(settings.task_levels);
   let info;
@@ -79,9 +83,12 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
     box.innerHTML = modelControls(level, levels[level], status);
     wireOpenRouterModel(box);
   };
+  const availability = () => getAvailability?.() ?? agentsAvailability;
   const showReadiness = (level) => {
     const { agent } = levels[level];
-    $('[data-task-readiness]', controls(level)).innerHTML = agentStatusHtml(agent, info);
+    $('[data-task-readiness]', controls(level)).innerHTML = agentStatusHtml(agent, info, availability());
+    const now = $('[data-task-now]', controls(level));
+    if (now) now.innerHTML = levelNowHtml(level, levels[level], info, availability(), settings);
   };
   const refreshModels = () => {
     const focused = document.activeElement?.id;
@@ -136,7 +143,7 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
         showModels(level);
         showReadiness(level);
         backupSelect.innerHTML = backupOptions(levels[level]);
-      }
+      } else if (field === 'backup') showReadiness(level);
       if (field === 'model') {
         const effort = $('select[name=effort]', controls(level));
         if (effort) effort.options[0].text = defaultEffortLabel(entry.agent, info?.[entry.agent], entry.model);

@@ -909,4 +909,20 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
   assert.equal(v1.agents.codex.ready, false);
   assert.equal(v1.agents.codex.takes_new_work_instead, 'kimi');
   assert.equal(v1.projects_on_stand_in[0].id, p.id);
+
+  // feat/agent-stand-in (B9): the page's state has each agent's availability, counting projects by their own agent,
+  // and the project page has the note and the own agent's name.
+  const page = await call('GET', '/api/state');
+  const facts = Object.fromEntries(page.agents_availability.map((fact) => [fact.agent, fact]));
+  assert.deepEqual(Object.keys(facts).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openrouter']);
+  assert.equal(facts.codex.available, false);
+  assert.equal(facts.codex.reason, 'usage');
+  assert.equal(facts.codex.takes_new_work_instead, 'kimi');
+  assert.equal(facts.codex.projects, 2, "the project Kimi works on for now still counts for ChatGPT");
+  assert.equal(facts.kimi.available, true);
+  assert.equal(facts.kimi.projects, 1);
+  const shown = await call('GET', `/api/projects/${p.id}`);
+  assert.equal(shown.agent_note, detail.agent_note);
+  assert.equal(shown.home_agent_long, 'ChatGPT (Codex CLI, your ChatGPT subscription)');
+  assert.equal((await call('GET', `/api/projects/${made.id}`)).agent_note, undefined);
 });

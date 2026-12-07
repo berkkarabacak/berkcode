@@ -7,6 +7,8 @@ import { openRouterSettings, wireOpenRouterSettings } from './openrouter.js';
 import { taskLevelsPage, wireTaskLevelSettings } from './taskLevelSettings.js';
 import { backupSettingsHtml, wireBackup } from './backupSettings.js';
 import { settingsIcon } from './icons.js';
+// feat/agent-stand-in: the agent's Availability row and "Turn back on now".
+import { availabilityBoxHtml, wireAvailability, wireStandInOrder } from './availabilityUi.js';
 
 const button = (id, label, style = '') =>
   `<button type="button" id="${id}"${style ? ` class="${style}"` : ''}>${esc(label)}</button>`;
@@ -59,7 +61,8 @@ export function updateSpending(root, page, context) {
   $('[data-cap-paused]', root).hidden = !context[claude ? 'budgetPaused' : 'openRouterBudgetPaused'];
 }
 
-function paidAgentPage(page, { settings, modelOptions }) {
+function paidAgentPage(page, context) {
+  const { settings, modelOptions } = context;
   const claude = page === 'claude';
   const field = (id, key, options = {}) => instantRow(page, id, key, settings[key], { unit: 'USD', ...options });
   const defaults = (claude ? instantRow(page, 'default-model', 'default_model', settings.default_model,
@@ -77,7 +80,7 @@ function paidAgentPage(page, { settings, modelOptions }) {
     : 'Create a key in <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">OpenRouter</a>. Your key is stored in this app’s data folder.';
   return settingsSection('API key', claude ? claudeKeyHtml(settings) : openRouterSettings(settings), keyHelp) +
     settingsSection('Defaults', defaults) +
-    settingsSection('Spending', field('monthly-cap', claude ? 'monthly_cap_usd' : 'openrouter_monthly_cap_usd',
+    settingsSection('Spending', availabilityBoxHtml(page, page, context) + field('monthly-cap', claude ? 'monthly_cap_usd' : 'openrouter_monthly_cap_usd',
       claude ? {} : { inputId: 'openrouter-monthly-cap' }) + spending);
 }
 
@@ -412,9 +415,9 @@ const pages = {
   general: generalPage,
   limits: limitsPage,
   'task-levels': taskLevelsPage,
-  chatgpt: () => subscriptionSettingsHtml('chatgpt'),
-  kimi: () => subscriptionSettingsHtml('kimi'),
-  antigravity: () => subscriptionSettingsHtml('antigravity'),
+  chatgpt: (context) => subscriptionSettingsHtml('chatgpt', context),
+  kimi: (context) => subscriptionSettingsHtml('kimi', context),
+  antigravity: (context) => subscriptionSettingsHtml('antigravity', context),
   claude: (context) => paidAgentPage('claude', context),
   openrouter: (context) => paidAgentPage('openrouter', context),
   github: githubPage,
@@ -447,8 +450,12 @@ export function wireSettingsPage(root, page, context) {
   if (page === 'general') {
     $('#appearance', root).addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
   }
-  if (page === 'task-levels') wireTaskLevelSettings(root, context);
+  if (page === 'task-levels') {
+    wireTaskLevelSettings(root, context);
+    wireStandInOrder(root, context);
+  }
   if (['chatgpt', 'kimi', 'antigravity'].includes(page)) wireSubscriptionSettings(root, page, context);
+  if (SETTINGS_PAGES[page].agent) wireAvailability(root, context);
   if (page === 'claude' || page === 'openrouter') {
     updateSpending(root, page, context);
     if (page === 'claude') {

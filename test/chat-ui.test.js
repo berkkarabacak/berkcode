@@ -159,3 +159,16 @@ test('the composer links its session limits to Setup and tool groups summarise t
     { type: 'tool', content: 'PS> git status' },
   ]), 'Edited 2 files, ran 3 commands');
 });
+
+// feat/agent-stand-in: while another agent does the work, the chips and the summary say so and cannot change its model.
+test('while another agent does the work, the composer names both agents and its choices are read-only', () => {
+  const away = { ...kimi, home_agent: 'codex', home_model: 'gpt-fixture', home_effort: 'high' };
+  const html = composerChoicesHtml(away, kimiInfo);
+  assert.match(html, /<select id="composer-model" aria-label="Model" title="Kimi does this project&#39;s work instead of ChatGPT for now\. Choose ChatGPT&#39;s model and thinking in Setup\." disabled>/);
+  assert.match(html, /<select id="composer-effort"[^>]* disabled>/);
+  assert.match(composerHtml(away, false), />Kimi \(instead of ChatGPT for now\) · 50 steps · 60 min per session<\/a>/);
+  // Back on its own agent, nothing changes.
+  const home = { ...kimi, home_agent: null };
+  assert.doesNotMatch(composerChoicesHtml(home, kimiInfo), /disabled/);
+  assert.match(composerHtml(home, false), />Kimi · 50 steps/);
+});

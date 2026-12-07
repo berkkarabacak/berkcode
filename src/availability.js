@@ -14,13 +14,11 @@ import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
 import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey } from './openrouterApi.js';
 import { redact } from './redact.js';
-import { STAND_IN_AGENTS, parseStandInOrder } from '../public/js/availability.js';
+import { STAND_IN_AGENTS, HELD_WAITING_PREFIX, parseStandInOrder, localWhen, untilText, outageText } from '../public/js/availability.js';
 import { LEVELS } from '../public/js/taskLevels.js';
 
-export { STAND_IN_AGENTS };
-
-/** The start of every held_reason of a message that waits for an agent to be back (see waitingText). */
-export const HELD_WAITING_PREFIX = 'Waiting for ';
+// The time words and the start of a waiting message's held_reason are shared with the pages (public/js/availability.js).
+export { STAND_IN_AGENTS, HELD_WAITING_PREFIX, localWhen, untilText, outageText };
 
 const MINUTE = 60_000;
 /** A rest that ends this soon is waited for: no other agent takes over for a few minutes. */
@@ -40,41 +38,6 @@ const STATUS = {
 };
 const label = (agent) => AGENTS[agent]?.label ?? agent;
 const startedAt = Date.now();
-
-// ---------- Times in plain words ----------
-
-function localParts(ms, tz) {
-  const options = { year: 'numeric', month: 'short', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
-  let format;
-  try {
-    format = new Intl.DateTimeFormat('en-GB', { ...options, timeZone: tz || undefined });
-  } catch {
-    format = new Intl.DateTimeFormat('en-GB', options);
-  }
-  const parts = Object.fromEntries(format.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
-  return { ...parts, key: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
-}
-
-/**
- * When `ms` is, seen from `now` in the time zone `tz`: { day: 'today' | 'tomorrow' | 'later', days, time, weekday, date }.
- * `days`: whole days from today (0 today, 1 tomorrow).
- */
-export function localWhen(ms, tz, now = Date.now()) {
-  const at = localParts(ms, tz);
-  const today = localParts(now, tz);
-  const dayStart = (p) => Date.UTC(Number(p.year), ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(p.month.slice(0, 3)), Number(p.day));
-  const days = Math.round((dayStart(at) - dayStart(today)) / 86_400_000);
-  return { day: days === 0 ? 'today' : days === 1 ? 'tomorrow' : 'later', days, time: at.time, weekday: at.weekday, date: `${at.day} ${at.month}` };
-}
-
-/** "today 17:30", "tomorrow 09:00" or "Wed 10 Dec, 09:00", in the time zone `tz` (default: this computer's). */
-export function untilText(ms, tz, now = Date.now()) {
-  if (ms == null || !Number.isFinite(Number(ms))) return 'an unknown time';
-  const when = localWhen(Number(ms), tz, now);
-  if (when.day === 'today') return `today ${when.time}`;
-  if (when.day === 'tomorrow') return `tomorrow ${when.time}`;
-  return `${when.weekday} ${when.date}, ${when.time}`;
-}
 
 const iso = (ms) => (ms == null || !Number.isFinite(Number(ms)) ? null : new Date(Number(ms)).toISOString());
 
@@ -351,18 +314,6 @@ export function availabilityFacts(now = Date.now()) {
 }
 
 // ---------- Plain words for Claude Code and the pages ----------
-
-/**
- * "ChatGPT is out of usage until Wed 10 Dec, 09:00", "Claude reached its monthly cap until Fri 1 Jan, 00:00",
- * "OpenRouter is out of credit (the app tries again today 23:00)".
- */
-export function outageText(agent, state, tz, now = Date.now()) {
-  const when = untilText(state.until, tz, now);
-  if (state.reason === 'cap') return `${label(agent)} reached its monthly cap until ${when}`;
-  if (state.reason === 'credit') return `${label(agent)} is out of credit (the app tries again ${when})`;
-  if (state.until == null || !state.until_known) return `${label(agent)} is out of usage (reset time unknown; the app tries again ${when})`;
-  return `${label(agent)} is out of usage until ${when}`;
-}
 
 /**
  * For a project just made with an agent that is out now: "ChatGPT is out of usage until …; Kimi will do this
