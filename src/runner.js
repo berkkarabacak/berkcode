@@ -193,6 +193,16 @@ export function releaseWaitingForAgent(projectId) {
   return true;
 }
 
+// feat/idle-projects: "project-idle" tells Claude Code's wait_for_idle (and the pages) that a project has nothing left
+// to do: no session runs, its folder is free and no message waits for its turn (held messages do not count). Only sent
+// while the app runs, never during shutdown.
+export function noteIfIdle(projectId) {
+  projectId = Number(projectId);
+  if (stopping || projectFolderBusy(projectId) || firstWaiting.get(projectId)) return false;
+  emit('project-idle', { projectId });
+  return true;
+}
+
 function waitingResult(waiting, item = null) {
   return {
     status: 'waiting', queued: Boolean(item), queueId: item?.id ?? null, item, agent: waiting.agent, reason: waiting.reason,
@@ -240,14 +250,19 @@ export function sendNextQueued(projectId) {
     });
   } catch (err) {
     holdQueued(projectId, `Not sent: ${err.message}`, next.id);
+    noteIfIdle(projectId);
     return null;
   }
   if (r.status === 'skipped') {
     holdQueued(projectId, `Not sent: ${r.reason.replace(/^skipped: /, '')}.`, next.id);
+    noteIfIdle(projectId);
     return null;
   }
   // feat/agent-stand-in: the message waits (held) until its agent is back or another agent can take it.
-  if (r.status === 'waiting') return null;
+  if (r.status === 'waiting') {
+    noteIfIdle(projectId);
+    return null;
+  }
   queueChanged(projectId, { started: { id: next.id, runId: r.runId, conversationId: r.conversationId, newConversation: Boolean(next.new_conversation) } });
   return r;
 }
@@ -296,14 +311,23 @@ export function releaseQueued(projectId, id = null) {
 }
 
 export function removeQueued(projectId, id) {
+  // feat/idle-projects: taking out the last message that waited for its turn leaves the project idle.
+  const forTurn = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND id = ? AND held_reason IS NULL').get(Number(projectId), Number(id));
   const res = db.prepare('DELETE FROM chat_queue WHERE project_id = ? AND id = ?').run(Number(projectId), Number(id));
-  if (res.changes) queueChanged(projectId);
+  if (res.changes) {
+    queueChanged(projectId);
+    if (forTurn) noteIfIdle(projectId);
+  }
   return res.changes > 0;
 }
 
 export function clearQueue(projectId) {
+  const forTurn = firstWaiting.get(Number(projectId));
   const res = db.prepare('DELETE FROM chat_queue WHERE project_id = ?').run(Number(projectId));
-  if (res.changes) queueChanged(projectId);
+  if (res.changes) {
+    queueChanged(projectId);
+    if (forTurn) noteIfIdle(projectId);
+  }
 }
 
 // Where each queued message was handed to the agent: queue item id -> { runId, seq } of its entry in the run's log.
@@ -1081,6 +1105,8 @@ async function executeRun(project, runId, ctx, initialLog) {
         }, 300);
       }
     }
+    // feat/idle-projects: nothing waits for its turn after this session: the project is idle now.
+    if (status !== 'interrupted') noteIfIdle(projectId);
   }
 }
 
@@ -1171,6 +1197,8 @@ export function recoverInterruptedRuns() {
       return holdWaiting.run(HELD_FAILED, run.project_id).changes;
     });
     if (held) queueChanged(run.project_id);
+    // feat/idle-projects: the interrupted work could not go on; the project is idle.
+    noteIfIdle(run.project_id);
   }
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);
@@ -1192,4 +1220,6 @@ function waitAfterRestart(run, message, seq, waiting) {
     holdWaiting.run(waiting.note, run.project_id);
   });
   queueChanged(run.project_id);
+  // feat/idle-projects: the interrupted work waits for an agent; the project is idle until then.
+  noteIfIdle(run.project_id);
 }

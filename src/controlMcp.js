@@ -31,6 +31,9 @@ import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, v
 import { listOpenRouterModels } from './openrouterApi.js';
 // feat/agent-stand-in: messages that wait until an agent is back, and the agent that does a project's work meanwhile.
 import { HELD_WAITING_PREFIX, agentAvailability, newProjectNote, plannedAgent, reasonWords } from './availability.js';
+// feat/idle-projects: wait_for_idle, for keeping the agents busy.
+import { idleFacts } from './idle.js';
+import { attributionFields } from './attribution.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
@@ -71,6 +74,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
 - When an agent runs out of usage or credit, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
+- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status lists idle_projects, and list_projects shows idle_since, idle_reason and open_plan_steps.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -478,8 +482,10 @@ function progressText(data) {
 /**
  * `returnWhenParked` (sending): a message that waits for its agent to be back (`parked`) can take hours, so it does
  * not keep the call waiting: the call returns once everything else is done. wait_for_reply waits for it as usual.
+ * feat/idle-projects: `check(ticket, helpers)` says where an entry stands (default checkTicket); wait_for_idle gives
+ * its own (checkIdle).
  */
-async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProgress, { returnWhenParked = false } = {}) {
+async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProgress, { returnWhenParked = false, check: checkEntry = checkTicket } = {}) {
   const token = extra?._meta?.progressToken;
   const asked = clampWait(seconds);
   const allowed = token === undefined ? Math.min(asked, SILENT_MAX_WAIT) : asked;
@@ -494,7 +500,7 @@ async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProg
     const at = Date.now();
     let wakeAt = deadline;
     const checks = tickets.map((t, i) => {
-      const check = checkTicket(t, helpers);
+      const check = checkEntry(t, helpers);
       if (check.state !== 'settling') return check;
       settleUntil[i] ??= at + SETTLE_MS;
       if (at >= settleUntil[i]) return { ...check, state: 'final' };
@@ -544,6 +550,101 @@ async function waitForBatch(entries, seconds, mode, extra, helpers, options) {
   return { results, still_waiting, ...(wait_note ? { wait_note } : {}) };
 }
 
+// ---------- feat/idle-projects: waiting until projects have nothing left to do ----------
+
+const DAY = 86_400_000;
+// The projects a caller works with: it started a session in them or made them in the last 7 days, or a message of
+// its own still waits in their queue (it has no session yet). Most recent first.
+const callerProjects = db.prepare(`
+  SELECT x.project_id AS id, MAX(x.at) AS at FROM (
+    SELECT project_id, started_at AS at FROM runs
+      WHERE started_by_kind IS ? AND started_by_id IS ? AND started_at >= ? AND status != 'skipped'
+    UNION ALL
+    SELECT project_id, created_at AS at FROM chat_queue WHERE started_by_kind IS ? AND started_by_id IS ?
+    UNION ALL
+    SELECT id AS project_id, created_at AS at FROM projects WHERE created_by_kind IS ? AND created_by_id IS ? AND created_at >= ?
+  ) x JOIN projects p ON p.id = x.project_id
+  GROUP BY x.project_id ORDER BY at DESC, x.project_id DESC LIMIT 20`);
+
+function defaultIdleProjects(attribution) {
+  const by = attributionFields(attribution);
+  const weekAgo = new Date(Date.now() - 7 * DAY).toISOString();
+  return callerProjects
+    .all(by.started_by_kind, by.started_by_id, weekAgo, by.started_by_kind, by.started_by_id, by.started_by_kind, by.started_by_id, weekAgo)
+    .map((row) => row.id);
+}
+
+/**
+ * Where a project stands for wait_for_idle. state "final" only when it is idle and became idle after `sinceMs` (or,
+ * with `includeAlready`, whenever it is idle); otherwise "waiting", with no ticket and no next step (the reply covers
+ * all projects at once). `became`: it became idle after `sinceMs`.
+ */
+function checkIdle(projectId, sinceMs, includeAlready) {
+  const p = getProject(projectId);
+  if (!p) return { state: 'final', gone: true, data: { id: projectId, note: 'The project was deleted.' } };
+  const facts = idleFacts(p);
+  const became = facts.idle && Date.parse(facts.idle_since) > sinceMs;
+  return { state: facts.idle && (became || includeAlready) ? 'final' : 'waiting', became, project: p, facts, data: { id: p.id, name: p.name, ...facts } };
+}
+
+/** The project's last session and its final message (like wait_for_reply's idle answer), for a project that is idle. */
+function lastWork(p, helpers) {
+  const last = lastRun.get(p.id);
+  if (!last) return {};
+  const logs = runLogs.all(last.id);
+  const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
+  const { reply } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
+  return drop({
+    last_reply: clip(reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content, 4000),
+    last_session: sessionFacts(last, helpers),
+  });
+}
+
+/** A project that still works: its session and the messages that wait for their turn. */
+function stillWorking(p, facts) {
+  const runId = activeRunId(p.id);
+  const latest = runId ? runLogs.all(runId).filter((l) => l.type === 'assistant').at(-1)?.content : undefined;
+  return drop({
+    id: p.id,
+    name: p.name,
+    working: facts.working,
+    session: runId ? { id: runId, status: 'running' } : undefined,
+    queued_messages: queuedMessages(p.id).filter((m) => !m.held_reason).length || undefined,
+    latest_message: clip(latest, 1000),
+  });
+}
+
+/**
+ * The answer of wait_for_idle, as things stand now. checked_at is a millisecond before this look: a session that ends
+ * in the same millisecond is then not missed by the next call (at worst one project is reported twice).
+ */
+function idleReply(projectIds, sinceMs, includeAlready, helpers) {
+  const at = Date.now();
+  const reply = { checked_at: new Date(at - 1).toISOString(), became_idle: [], still_working: [], already_idle: [] };
+  const gone = [];
+  for (const id of projectIds) {
+    const check = checkIdle(id, sinceMs, includeAlready);
+    if (check.gone) {
+      gone.push(check.data);
+      continue;
+    }
+    const { project: p, facts } = check;
+    if (!facts.idle) {
+      reply.still_working.push(stillWorking(p, facts));
+      continue;
+    }
+    const entry = drop({ id: p.id, name: p.name, ...facts });
+    if (check.became) reply.became_idle.push({ ...entry, ...lastWork(p, helpers) });
+    else reply.already_idle.push(includeAlready ? { ...entry, ...lastWork(p, helpers) } : entry);
+  }
+  return gone.length ? { ...reply, gone } : reply;
+}
+
+function idleProgress(checks) {
+  const idle = checks.filter((check) => check.facts?.idle).length;
+  return `${idle} of ${checks.length} idle; ${checks.length - idle} working…`;
+}
+
 // ---------- The tools ----------
 
 function buildServer(helpers, viewOnly) {
@@ -561,7 +662,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'status',
-    "Task levels, agent readiness and models, monthly spending and caps, and which projects are working now.",
+    "Task levels, agent readiness and models, monthly spending and caps, which projects are working now, and which have nothing to do (idle_projects).",
     {},
     () => statusFacts({ includeTaskLevels: true }),
     readOnly
@@ -569,7 +670,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'list_projects',
-    'All projects with their agent, model, schedule, queued messages and last session.',
+    'All projects with their agent, model, schedule, queued messages, last session, and since when and why a project is idle.',
     {},
     async () => projectListFacts(helpers),
     readOnly
@@ -752,6 +853,42 @@ function buildServer(helpers, viewOnly) {
       }
       if (project == null) throw new Error('Give the ticket or tickets you got, or the project.');
       return waitFor({ kind: 'idle', projectId: resolveProject(project).id }, wait_seconds, extra, helpers);
+    },
+    readOnly
+  );
+
+  // feat/idle-projects: keeps the agents busy. Send work with send_to_projects (wait_seconds 0), then wait here for the
+  // first project that has nothing left to do, and give it its next job.
+  tool(
+    'wait_for_idle',
+    "Waits until one of the projects becomes idle: no session runs and no message waits for its turn (held messages do not count). Returns at once when none of them is working. The answer: checked_at (pass it as since next time), became_idle (with each project's last_reply and last_session), still_working and already_idle (idle before since). Give each project that became idle its next job.",
+    {
+      projects: z.array(projectRef).max(20).optional()
+        .describe('Up to 20 projects. Default: the projects you started a session in, sent a message to or made in the last 7 days (at most 20, the most recent first).'),
+      since: z.string().optional()
+        .describe("A time (ISO 8601): only projects that became idle after it count. Pass the previous answer's checked_at. Default: the start of this call."),
+      wait_seconds: waitField,
+      include_already_idle: z.boolean().optional()
+        .describe('Also return at once when a project is idle already, with its last reply (default false).'),
+    },
+    async ({ projects, since, wait_seconds, include_already_idle }, extra) => {
+      let sinceMs = Date.now();
+      if (since != null && String(since).trim()) {
+        sinceMs = Date.parse(String(since).trim());
+        if (!Number.isFinite(sinceMs)) throw new Error(`"${since}" is not a time. Give since as an ISO time, for example the checked_at of the previous answer.`);
+      }
+      const ids = projects?.length ? [...new Set(projects.map((ref) => resolveProject(ref).id))] : defaultIdleProjects(helpers.attribution);
+      if (!ids.length) throw new Error('Give projects: you have not started a session in the last 7 days.');
+      const includeAlready = Boolean(include_already_idle);
+      const check = (entry) => checkIdle(entry.projectId, sinceMs, includeAlready);
+      const entries = ids.map((projectId) => ({ projectId }));
+      let waited = {};
+      // Nothing works now (all idle, or deleted): nothing would change by waiting.
+      if (entries.map(check).some((c) => c.facts && !c.facts.idle)) {
+        waited = await waitForTickets(entries, wait_seconds, 'any', extra, helpers, idleProgress, { check });
+      }
+      const reply = idleReply(ids, sinceMs, includeAlready, helpers);
+      return waited.wait_note ? { ...reply, wait_note: waited.wait_note } : reply;
     },
     readOnly
   );

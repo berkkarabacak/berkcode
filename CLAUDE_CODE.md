@@ -186,13 +186,14 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
-| `status` | Task levels, agent readiness and models, which agents are out of usage or credit (and until when), monthly spending and caps, projects another agent works on, and who is working | none |
-| `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules and last sessions | none |
-| `get_project` | Agent, folder, limits, plan steps, queue and recent conversations for one project | `project` |
+| `status` | Task levels, agent readiness and models, which agents are out of usage or credit (and until when), monthly spending and caps, projects another agent works on, who is working, and which projects have nothing to do (`idle_projects`) | none |
+| `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules, last sessions (with `ended_at`), and for an idle project `idle_since`, `idle_reason` and `open_plan_steps` | none |
+| `get_project` | Agent, folder, limits, plan steps, queue, recent conversations, and since when and why it is idle, for one project | `project` |
 | `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
 | `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
+| `wait_for_idle` | Waits until one of the projects becomes idle (nothing runs, nothing waits for its turn), so you can give it its next job. Returns at once when none of them is working. Answers `checked_at`, `became_idle`, `still_working` and `already_idle` | [`projects` (up to 20; default: the ones you worked with in the last 7 days), `since` (the previous answer's `checked_at`), `wait_seconds`, `include_already_idle` (default false)] |
 | `get_conversation` | The messages of a conversation, session by session, with outcome, cost and changed files | `project`, [`conversation_id`, `last_sessions` (default 5)] |
 | `files` | `list`: the project's files (no `node_modules`, `.git` and similar). `read`: one text file, at most 256 KB | `project`, `action`, [`path`] |
 | `memory` | `read` (without `path`: the list of entries) or `write` (replaces one entry) | `project`, `action`, [`path`, `content`] |
@@ -318,7 +319,7 @@ The agents cannot see your context, so make every message self-contained:
   when a ticket finishes. With `"all"`, it waits for every ticket to finish. Both modes return the current
   results when the time is up. Batch waits send one combined progress notification every five seconds to clients
   that request progress. Quiet clients get `wait_note` when the silent cap cuts the wait short. View-only
-  connections can use `wait_for_reply` with tickets.
+  connections can use `wait_for_reply` with tickets, and `wait_for_idle`.
 
 Send work to three projects and pick up replies as they finish.
 
@@ -338,6 +339,49 @@ for (;;) {
   }
   if (!still_waiting.length) break;
   batch = await wait_for_reply({ tickets: still_waiting, wait_for: "any" });
+}
+```
+
+### Keeping the agents busy
+To keep agents busy: `send_to_projects` with `wait_seconds` 0, then `wait_for_idle`. Give each project that became
+idle its next job. Pass the previous reply's `checked_at` as `since`.
+
+- **Idle** means no session runs and no message waits for its turn. Held messages do not count: they wait for the
+  user (after Stop or a failure) or for an agent to be back (`waiting_for_agent`).
+- `wait_for_idle` returns as soon as one listed project became idle after `since`, and at once when none of them is
+  working. Without `projects` it watches the projects you started a session in, sent a message to or made in the last
+  7 days (at most 20).
+- Every answer has:
+  - `checked_at`: the server's time of the answer. Pass it as `since` in the next call, so a project that finishes
+    while you are busy is not missed.
+  - `became_idle`: each project's `idle_since`, `idle_reason`, `open_plan_steps`, `last_reply` (its final message,
+    at most 4000 characters) and `last_session`.
+  - `still_working`: the projects that still work, with their `session` and `latest_message`.
+  - `already_idle`: projects that were idle before `since`. With `include_already_idle: true` the call also returns
+    at once for them, with their `last_reply`.
+- `idle_reason` in plain words: "messages are held: …", "waiting for ChatGPT to be back (until …)", "plan is done",
+  "only blocked plan steps", "last session failed", "last session was stopped", "last session hit a limit" or
+  "waiting for a task".
+- When everything is idle and you have no more work for the projects, stop calling `wait_for_idle`: it would return
+  at once every time.
+
+```js
+const projects = firstJobs.map((job) => job.project);
+// The time before the work starts: a project that finishes very fast is not missed.
+let { checked_at: since } = await wait_for_idle({ projects, wait_seconds: 0 });
+await send_to_projects({ messages: firstJobs, wait_seconds: 0 });
+for (;;) {
+  const answer = await wait_for_idle({ projects, since, wait_seconds: 600 });
+  since = answer.checked_at;
+  let sent = 0;
+  for (const project of answer.became_idle) {
+    const job = nextJobFor(project); // decide from project.last_reply and open_plan_steps
+    if (job) {
+      await send_message({ project: project.id, message: job, wait_seconds: 0 });
+      sent++;
+    }
+  }
+  if (!answer.still_working.length && !sent) break; // nothing works, and nothing new to do
 }
 ```
 
@@ -400,6 +444,8 @@ for (;;) {
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | Check the ticket, or call `wait_for_reply` with the `project`. |
+| "Give projects: you have not started a session in the last 7 days." (from `wait_for_idle`) | Pass the projects to watch in `projects`. |
+| "… is not a time" (from `wait_for_idle`) | Pass `since` as an ISO time: the `checked_at` of the previous answer. |
 | A call that waited ends with an error such as "terminated" | The connection was cut, not the agent's work: `wait_for_reply` with the same ticket. Never send the message again. |
 | "The agent of … is already working" (from `run_now`) | `wait_for_reply` with the `project`, or `stop` it first, if the user agrees. |
 

@@ -2778,7 +2778,8 @@ function onServerEvent(ev) {
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log) $('[data-run-status]', log.parentElement).innerHTML = statusChip(ev.data.status);
     refreshCurrent();
-  } else if (['projects-changed', 'budget-paused', 'chat-queued'].includes(ev.type)) {
+  } else if (['projects-changed', 'budget-paused', 'chat-queued', 'project-idle'].includes(ev.type)) {
+    // feat/idle-projects: 'project-idle': a project has nothing left to do (the sidebar shows it).
     if (ev.type === 'chat-queued') chatOnQueue(ev.data);
     refreshCurrent();
   } else if (ev.type === 'agents-changed') {

@@ -176,7 +176,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
-    'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+    'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_idle', 'wait_for_reply',
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
@@ -1110,7 +1110,7 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.equal((await exchange(id, code)).json.error, 'invalid_grant');
   const { message } = await rpc(bearer(read), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.deepEqual(message.result.tools.map((tool) => tool.name).sort(),
-    ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_reply']);
+    ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_idle', 'wait_for_reply']);
   assert.equal(message.result.tools.find((tool) => tool.name === 'memory').inputSchema.properties.action.const, 'read');
   for (const [name, args] of [['create_project', {}], ['send_to_projects', {}], ['memory', { action: 'write' }]]) {
     const denied = await rpc(bearer(read), { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });

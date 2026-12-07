@@ -14,6 +14,8 @@ import { SERVER_MODE } from './serverMode.js';
 import { getTaskLevels, paidAgentStatus, taskLevelFacts } from './taskLevels.js';
 // feat/agent-stand-in: agents out of usage or credit, and the projects another agent works on meanwhile.
 import { availabilityFacts, outageText, projectsOnStandIn, reasonWords, standInText } from './availability.js';
+// feat/idle-projects: projects with nothing to do now, since when and why.
+import { idleProjects } from './idle.js';
 
 export const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
 export const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
@@ -113,8 +115,33 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       started_at: w.since,
       started_by: w.started_by_label,
     })),
+    // feat/idle-projects: projects that worked in the last 14 days (or keep going) and have nothing to do now, longest
+    // idle first: give them their next job.
+    idle_projects: idleProjects(projects).map(idleEntry),
   };
 }
+
+/** feat/idle-projects: a project's idle facts for Claude Code (the zero counts and the yes/no flags left out). */
+export const idleEntry = (f) => drop({
+  id: f.id,
+  name: f.name,
+  idle_since: f.idle_since,
+  idle_minutes: f.idle_minutes,
+  idle_reason: f.idle_reason,
+  open_plan_steps: f.open_plan_steps,
+  blocked_plan_steps: f.blocked_plan_steps || undefined,
+  held_messages: f.held_messages || undefined,
+  waiting_messages: f.waiting_messages || undefined,
+  keep_going: f.keep_going || undefined,
+});
+
+/** feat/idle-projects: the idle fields of list_projects and get_project, from projectSummary. */
+const idleFields = (p, s) => ({
+  idle_since: s.idle_since ?? undefined,
+  idle_reason: s.idle_reason ?? undefined,
+  open_plan_steps: s.open_plan_steps,
+  keep_going: p.keep_going ? true : undefined,
+});
 
 /** feat/agent-stand-in: the project's own agent, when another agent does its work now. */
 const homeAgent = (p) => (p.home_agent && p.home_agent !== p.agent ? p.home_agent : undefined);
@@ -136,7 +163,8 @@ export function projectListFacts(helpers) {
       schedule: scheduleText(s),
       run_blocked_reason: s.run_blocked_reason,
       next_scheduled_session: p.enabled ? s.next_run : undefined,
-      last_session: s.last_run ? { id: s.last_run.id, status: outcome(s.last_run.status), started_at: s.last_run.started_at } : undefined,
+      last_session: s.last_run ? drop({ id: s.last_run.id, status: outcome(s.last_run.status), started_at: s.last_run.started_at, ended_at: s.last_run.ended_at }) : undefined,
+      ...idleFields(p, s),
     });
   });
 }
@@ -161,6 +189,7 @@ export function projectFacts(p, helpers, { includeQueueText = true, initializeMe
     folder: p.folder,
     working: Boolean(s.active_run_id),
     active_session: s.active_run_id ?? undefined,
+    ...idleFields(p, s),
     schedule: scheduleText(s),
     run_blocked_reason: s.run_blocked_reason,
     paused_reason: p.paused_reason || undefined,

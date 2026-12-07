@@ -46,6 +46,8 @@ import {
 // feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
 // back to their own agent.
 import { releaseWaitingForAgent, swapHomeIfIdle } from './runner.js';
+// feat/idle-projects: since when a project has had nothing to do, and why.
+import { idleFacts } from './idle.js';
 import {
   listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
 } from './conversations.js';
@@ -217,6 +219,9 @@ function projectSummary(p) {
   } catch {
     /* missing */
   }
+  const queued = queuedMessages(p.id);
+  // feat/idle-projects: idle_since, idle_minutes, idle_reason, open_plan_steps (and the counts behind the reason).
+  const idle = idleFacts(p, { queue: queued });
   return {
     ...p,
     created_by_label: attributionText(p, 'created_by'),
@@ -238,7 +243,7 @@ function projectSummary(p) {
     month_cost: monthCost(p.id),
     active_run_id: activeRunId(p.id),
     active_conversation_id: activeConversationId(p.id),
-    queued: queuedMessages(p.id),
+    queued,
     limits: effectiveLimits(p),
     next_fresh_reason: freshSessionReason(p),
     folder_exists: folderExists,
@@ -247,6 +252,16 @@ function projectSummary(p) {
     // home_agent).
     agent_note: standInText(p) ?? undefined,
     home_agent_long: p.home_agent ? projectAgent(p.home_agent)?.long : undefined,
+    // feat/idle-projects: whether it has nothing to do now, since when and why; keep_going comes with the project row.
+    idle: idle.idle,
+    idle_since: idle.idle_since,
+    idle_minutes: idle.idle_minutes,
+    idle_reason: idle.idle_reason,
+    open_plan_steps: idle.open_plan_steps,
+    blocked_plan_steps: idle.blocked_plan_steps,
+    held_messages: idle.held_messages,
+    waiting_messages: idle.waiting_messages,
+    keep_going: Boolean(p.keep_going),
   };
 }
 
