@@ -664,6 +664,7 @@ test('after a restart with no agent free, the interrupted request waits at the f
   assert.equal(runs.length, 1, 'no new session row');
   assert.equal(runs[0].status, 'limit_reached');
   assert.match(runs[0].error, /^Waiting for ChatGPT: out of usage until /);
+  assert.equal(runs[0].end_reason, 'interrupted', 'integration: the activity log counts it as ended by the restart');
   const [item] = queuedMessages(p.id);
   assert.match(item.text, /^The app restarted while you were working\.[\s\S]*Original request:\nFinish the pricing page\.$/);
   assert.match(item.held_reason, /^Waiting for ChatGPT/);

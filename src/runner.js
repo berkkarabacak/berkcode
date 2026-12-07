@@ -1257,7 +1257,8 @@ export const KEEP_GOING_RESTARTED = 'The app restarted during this automatic ses
  * says anything about progress). Marking it ends its recovery, so it is not resumed later either.
  */
 function endAutomaticRun(run, project) {
-  db.prepare("UPDATE runs SET status = 'limit_reached', ended_at = COALESCE(ended_at, ?), error = ? WHERE id = ?").run(now(), KEEP_GOING_RESTARTED, run.id);
+  // Integration: the restart ended it, so its end reason is 'interrupted' (also for a run an older version let go of).
+  db.prepare("UPDATE runs SET status = 'limit_reached', ended_at = COALESCE(ended_at, ?), error = ?, end_reason = COALESCE(end_reason, 'interrupted') WHERE id = ?").run(now(), KEEP_GOING_RESTARTED, run.id);
   console.log(redact(`Keep going session #${run.id} of project "${project?.name ?? run.project_id}" was interrupted by the restart and is not resumed.`));
   noteIfIdle(run.project_id);
 }
@@ -1269,7 +1270,8 @@ function endAutomaticRun(run, project) {
  */
 function waitAfterRestart(run, message, seq, waiting) {
   transaction(() => {
-    db.prepare("UPDATE runs SET status = 'limit_reached', error = ? WHERE id = ?").run(redact(waiting.note), run.id);
+    // Integration: the restart ended it (end_reason 'interrupted', also for a run an older version let go of).
+    db.prepare("UPDATE runs SET status = 'limit_reached', error = ?, end_reason = COALESCE(end_reason, 'interrupted') WHERE id = ?").run(redact(waiting.note), run.id);
     if (message) {
       const id = queueAtFront(run.project_id, `${RESTART_PROMPT}\n\nOriginal request:\n${message}`, attributionFields(attributionFromRow(run)), waiting.note);
       repointTickets(run.id, seq, id);
