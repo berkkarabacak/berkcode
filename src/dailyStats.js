@@ -3,7 +3,8 @@
 // Each day has three kinds of rows:
 // - detail rows (project, agent, account): sessions, outcomes, time and what the sessions used;
 // - project rows (project, '', ''): the project's busy time and its idle time (the app was up, its agent was not
-//   working), for every project that worked that day or in the 7 days before it;
+//   working), for every project that worked that day or in the 7 days before it, and every project that has "keep
+//   going" on (feat/idle-projects; from the time it was turned on);
 // - the app row (0, '', ''): the app's up and down time, the time no agent worked, and the sums of every detail row.
 // snapshotDay() rewrites a day's rows from runs, run_steps, the queue deliveries and app_events. Rows of deleted
 // projects stay (their runs are gone), and the app row keeps counting them: their sums, and their busy times (a project
@@ -198,7 +199,11 @@ const RUN_ROWS = `
 const runsAround = db.prepare(`${RUN_ROWS} AND r.started_at >= ? AND r.started_at < ? ORDER BY r.started_at, r.id`);
 // All of one project's sessions, read once when it is deleted (one query instead of one per day).
 const projectRunRows = db.prepare(`${RUN_ROWS} AND r.project_id = ? ORDER BY r.started_at, r.id`);
-const lastLog = db.prepare('SELECT ts FROM run_logs WHERE run_id = ? ORDER BY seq DESC LIMIT 1');
+// Integration with feat/idle-projects: projects with "keep going" on are meant to work, so they count as active (their
+// idle time is counted) also without a session in the 7 days before, from the time keep going was turned on.
+const keepGoingProjects = db.prepare(`SELECT id, name, created_at, keep_going_since FROM projects
+  WHERE keep_going = 1 AND (keep_going_since IS NULL OR keep_going_since < ?)`);
+const lastLog =db.prepare('SELECT ts FROM run_logs WHERE run_id = ? ORDER BY seq DESC LIMIT 1');
 const testSteps = db.prepare("SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND is_test = 1 AND COALESCE(status, '') != 'interrupted'");
 const deliveries = db.prepare('SELECT queued_at, delivered_at, held_ms FROM chat_queue_deliveries WHERE run_id = ?');
 // The kept rows of deleted projects (detail and project rows): marked ones, and any whose project is gone but that were
@@ -344,6 +349,17 @@ export function computeDay(day, nowMs = Date.now(), { projectRuns = null } = {})
       addTo(row, 'queue_wait_ms', wait);
       addTo(row, 'queue_waits', 1);
       maxInto(row, 'queue_wait_max_ms', wait);
+    }
+  }
+
+  // Integration with feat/idle-projects: a project with keep going on is active from the time it was turned on (its
+  // idle time counts from then), even with no session in the 7 days before. Not for the rows of a project being deleted.
+  if (!projectRuns) {
+    for (const p of keepGoingProjects.all(iso(end))) {
+      if (projects.has(p.id)) continue;
+      const created = ms(p.created_at);
+      const on = ms(p.keep_going_since);
+      projects.set(p.id, { name: p.name, created: Math.max(created ?? start, on ?? start), busy: [] });
     }
   }
 

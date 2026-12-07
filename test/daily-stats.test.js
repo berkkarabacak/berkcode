@@ -528,3 +528,30 @@ test('a day computed while one of its sessions was still running is computed aga
   ds.snapshotRecentDays(NOW);
   assert.equal(find(rowsOf('2026-11-30'), 0).computed_at, iso('12-05 12:00'));
 });
+
+// ---------- Integration with feat/idle-projects ----------
+
+test('a project with keep going on counts its idle time from when keep going was turned on, even with no recent session', () => {
+  const hotel = project('Hotel', 'kimi');
+  const india = project('India', 'codex');
+  db.prepare('UPDATE projects SET keep_going = 1, keep_going_since = ? WHERE id = ?').run(iso('12-04 18:00'), hotel);
+  try {
+    // 4 December: on from 18:00 to midnight, minus the 30 minutes the computer slept (20:00-20:30).
+    const rows = ds.computeDay('2026-12-04', NOW).rows;
+    const row = find(rows, hotel);
+    assert.ok(row, 'keep going makes the project count, without any session');
+    assert.deepEqual([row.busy_ms, row.idle_ms, row.app_up_ms, row.app_down_ms], [0, 330 * MIN, 330 * MIN, 30 * MIN]);
+    assert.equal(find(rows, india), undefined, 'a project without sessions and without keep going does not count');
+    assert.equal(rows.some((r) => r.project_id === hotel && r.agent !== ''), false, 'no detail rows: it had no sessions');
+    // The day before keep going was turned on, it does not count; with keep going off, neither.
+    assert.equal(find(ds.computeDay('2026-12-03', NOW).rows, hotel), undefined);
+    db.prepare('UPDATE projects SET keep_going = 0 WHERE id = ?').run(hotel);
+    assert.equal(find(ds.computeDay('2026-12-04', NOW).rows, hotel), undefined);
+    // The report for that project shows its idle time today (worked out live): all 12 hours so far.
+    db.prepare('UPDATE projects SET keep_going = 1 WHERE id = ?').run(hotel);
+    const report = ds.activityReport({ period: 'today', projectId: hotel, nowMs: NOW });
+    assert.deepEqual([report.totals.sessions, report.totals.idle_hours, report.totals.busy_share], [0, 12, 0]);
+  } finally {
+    db.prepare('UPDATE projects SET keep_going = 0 WHERE id IN (?, ?)').run(hotel, india);
+  }
+});
