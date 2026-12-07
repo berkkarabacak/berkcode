@@ -545,6 +545,8 @@ test('another agent continues a GitHub chat on the same branch and pull request,
   assert.equal(back.session.conversation_id, own.session.conversation_id);
   assert.equal(back.session.github.branch, before.branch);
   assert.equal(back.session.github.pull_request.number, before.pull_request.number);
+  // Kimi starts a fresh session with the hand-over (whether the watcher or this session gave the work back to it).
+  assert.equal((await logs(back.session.id)).session_mode, 'fresh (agent changed)');
   const summary = await api('GET', '/api/projects/' + project.id);
   assert.deepEqual([summary.agent, summary.home_agent], ['kimi', null]);
 });

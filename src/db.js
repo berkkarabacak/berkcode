@@ -284,7 +284,8 @@ function addColumnIfMissing(table, column, definition) {
 }
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');
-// The agent is chosen when the project is created and cannot be changed.
+// The agent is chosen when the project is created. Only while it is out of usage or credit does another agent do the
+// work for a while (home_agent below keeps the project's own agent).
 addColumnIfMissing('projects', 'agent', "TEXT NOT NULL DEFAULT 'claude'");
 // Thinking effort for agents that support it (Kimi: low / high / max; ChatGPT: low to ultra, see projects.js).
 addColumnIfMissing('projects', 'effort', 'TEXT');

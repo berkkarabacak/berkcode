@@ -148,6 +148,28 @@ const repointByDelivery = db.prepare(`UPDATE mcp_tickets SET queue_id = ?, run_i
   WHERE queue_id IN (SELECT queue_id FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?)`);
 const repointByRun = db.prepare("UPDATE mcp_tickets SET queue_id = ?, run_id = NULL WHERE run_id = ? AND kind = 'message'");
 const firstUserSeqOf = db.prepare("SELECT MIN(seq) AS seq FROM run_logs WHERE run_id = ? AND type = 'user'");
+const lastConversationAgent = db.prepare("SELECT agent FROM runs WHERE conversation_id = ? AND status != 'skipped' ORDER BY id DESC LIMIT 1");
+
+/**
+ * An idle project that another agent works on goes back to its own agent as soon as plannedAgent says so (its own
+ * agent has been back for 10 minutes and the other one had the work for 30, or the owner turned it back on, or the
+ * owner turned "let another agent take its new work" off). Only while no session runs, no message is about to start
+ * and its folder is free. Its next session continues the same conversation with a hand-over (startRun). Returns
+ * whether it did. Called by the availability watcher.
+ */
+export function swapHomeIfIdle(projectId) {
+  projectId = Number(projectId);
+  if (stopping || active.has(projectId) || folderOperations.has(projectId) || firstWaiting.get(projectId)) return false;
+  const project = getProject(projectId);
+  if (!project?.home_agent || project.home_agent === project.agent) return false;
+  if (plannedAgent(project).swap !== 'home') return false;
+  const from = project.agent;
+  const home = swapProjectHome(projectId);
+  recordAgentEvent('back_home', home.agent, { projectId, detail: `${AGENTS[from]?.label ?? from} → ${AGENTS[home.agent]?.label ?? home.agent}` });
+  emit('projects-changed', {});
+  console.log(redact(`Project "${project.name}" is back with ${AGENTS[home.agent]?.label ?? home.agent}.`));
+  return true;
+}
 
 export function hasWaitingForAgent(projectId) {
   return Boolean(waitingForAgentRow.get(Number(projectId), WAITING_LIKE));
@@ -478,6 +500,13 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     emit('projects-changed', {});
     agentChanged = { from, to: project.agent, note };
     if (restart) restart = { ...restart, sessionId: null, accountId: null };
+  } else if (!restart && !project.session_id && project.conversation_id) {
+    // The availability watcher gave this idle project back to its own agent (swapHomeIfIdle): its first session after
+    // that continues the same conversation with a hand-over, as a swap at session start does.
+    const last = lastConversationAgent.get(project.conversation_id)?.agent;
+    if (last && last !== project.agent && AGENTS[last] && AGENTS[project.agent]) {
+      agentChanged = { from: last, to: project.agent, note: `${AGENTS[project.agent].label} took this project's work back from ${AGENTS[last].label}.` };
+    }
   }
   const outOfCredit = agentAvailability(project.agent);
   if (outOfCredit.reason === 'credit') {

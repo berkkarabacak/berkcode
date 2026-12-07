@@ -152,6 +152,8 @@ export function projectFacts(p, helpers, { includeQueueText = true, initializeMe
     agent: p.agent,
     home_agent: homeAgent(p),
     agent_note: standInText(p) ?? undefined,
+    // feat/agent-stand-in: the task level it was made for (its agent and backup take its work first when it is out).
+    task_level: p.task_level || undefined,
     model: p.model || (p.agent === 'openrouter' ? s.last_run?.model : undefined),
     effort: p.effort || undefined,
     github_repo: p.github_repo ?? undefined,

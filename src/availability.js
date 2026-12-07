@@ -159,7 +159,7 @@ export function noteAvailability(now = Date.now()) {
   return changes;
 }
 
-/** The owner pressed "Turn back on now" for `agent`: projects it stood in for go back to it at their next session. */
+/** The owner pressed "Turn back on now" for `agent`: projects another agent works on go back to it without the waits. */
 export function markTurnedOn(agent, now = Date.now()) {
   turnedOn.set(agent, now);
   availableSince.set(agent, now);
@@ -167,7 +167,7 @@ export function markTurnedOn(agent, now = Date.now()) {
 
 /**
  * "Turn back on now": clears every rest of the agent's accounts and its credit hold, and its projects take their work
- * back at their next session.
+ * back at once (idle ones by the watcher's next look, the others at their next session).
  */
 export function turnAgentBackOn(agent, now = Date.now()) {
   db.prepare('UPDATE agent_accounts SET rest_until = NULL, reset_known = 0, rest_minutes = NULL WHERE agent = ?').run(agent);
@@ -284,6 +284,28 @@ export function plannedAgent(project, now = Date.now()) {
 }
 
 /**
+ * Checks that the agent plannedAgent picks for `project` can work: `probe(agent)` throws a plain error when it cannot
+ * (not installed, signed out, no key). When the agent that was to take the work over fails its check, the app plans
+ * once more: the check refreshed its status, so another agent is picked, or the message waits. A failing check of the
+ * project's own agent keeps its error, as before. Returns the plan.
+ */
+export async function planWithReadyAgent(project, probe) {
+  const plan = plannedAgent(project);
+  if (plan.waiting) return plan;
+  try {
+    await probe(plan.agent);
+    return plan;
+  } catch (err) {
+    if (plan.swap !== 'stand_in') throw err;
+    const again = plannedAgent(project);
+    if (again.waiting) return again;
+    if (again.agent === plan.agent) throw err;
+    await probe(again.agent);
+    return again;
+  }
+}
+
+/**
  * The line the chat shows when another agent takes the project's work, or its own agent takes it back:
  * "ChatGPT is out of usage until Wed 10 Dec, 09:00. Kimi does this project's new work until then."
  */
@@ -334,7 +356,7 @@ export function standInText(project, now = Date.now()) {
   if (!project?.home_agent || project.home_agent === project.agent) return null;
   const state = agentAvailability(project.home_agent, now);
   if (state.available) {
-    return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} was out. ${label(project.home_agent)} is available again and takes the work back at the next session.`;
+    return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} was out. ${label(project.home_agent)} is available again and takes the work back by itself soon.`;
   }
   const why = state.reason === 'cap' ? 'reached its monthly cap' : state.reason === 'credit' ? 'is out of credit' : 'is out of usage';
   const until = state.until == null ? '' : ` (until ${untilText(state.until, project.timezone, now)})`;
@@ -397,8 +419,9 @@ async function recheckOpenRouter(now) {
 
 /**
  * One look of the availability watcher. The first look only notes where every agent stands. `hooks.releaseWaiting`
- * (projectId): lets the project's waiting messages go if an agent can take them now (runner.js, given by server.js).
- * Returns { changes, released: [projectId] }.
+ * (projectId): lets the project's waiting messages go if an agent can take them now; `hooks.swapHomeIdle(projectId)`:
+ * gives an idle project back to its own agent when it may take the work back (both runner.js, given by server.js).
+ * Returns { changes, released: [projectId], home: [projectId] }.
  */
 export async function availabilityTick({ now = Date.now(), hooks = watcherHooks } = {}) {
   const changes = noteChanges(now);
@@ -420,14 +443,23 @@ export async function availabilityTick({ now = Date.now(), hooks = watcherHooks 
       console.error(redact(`The waiting messages of project ${projectId} could not be sent: ${err.message}`));
     }
   }
-  return { changes, released };
+  // Idle projects go back to their own agent once it may take the work back (not only at their next session).
+  const home = [];
+  for (const { id } of projectsOnStandIn()) {
+    try {
+      if (hooks.swapHomeIdle?.(id)) home.push(id);
+    } catch (err) {
+      console.error(redact(`Project ${id} could not go back to its own agent: ${err.message}`));
+    }
+  }
+  return { changes, released, home };
 }
 
 /** Runs one look, after the one that is running (if any). Errors are logged, never thrown. */
 export function runAvailabilityTick(options) {
   const run = ticking.then(() => availabilityTick(options)).catch((err) => {
     console.error(redact(`Availability check failed: ${err.message}`));
-    return { changes: [], released: [] };
+    return { changes: [], released: [], home: [] };
   });
   ticking = run;
   return run;
@@ -451,11 +483,11 @@ function tickSoon() {
 
 /**
  * Starts the watcher: one look now (after restart recovery), then every RUNNER_AVAILABILITY_TICK_MS (default a
- * minute). `releaseWaiting(projectId)`: see availabilityTick.
+ * minute). `releaseWaiting(projectId)`, `swapHomeIdle(projectId)`: see availabilityTick.
  */
-export function startAvailabilityWatcher({ releaseWaiting } = {}) {
+export function startAvailabilityWatcher({ releaseWaiting, swapHomeIdle } = {}) {
   stopAvailabilityWatcher();
-  watcherHooks = { releaseWaiting };
+  watcherHooks = { releaseWaiting, swapHomeIdle };
   const ms = Math.max(50, Number(process.env.RUNNER_AVAILABILITY_TICK_MS) || 60_000);
   watcherTimer = setInterval(timerTick, ms);
   watcherTimer.unref?.();

@@ -30,7 +30,10 @@ export function resolveFolder(stored) {
   return stored;
 }
 
-/** The agents a project can use. The agent is chosen when a project is created and cannot be changed. */
+/**
+ * The agents a project can use. The agent is chosen when a project is created; the owner cannot change it. While it is
+ * out of usage or credit, another agent may do the work for a while (swapProjectAgent; home_agent is the own agent).
+ */
 export const AGENTS = {
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
   kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },

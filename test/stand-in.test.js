@@ -235,6 +235,36 @@ test('pickStandIn follows the task level, then the order; paid agents only when 
   }
 });
 
+test('when the agent picked to take over fails its check, the app plans once more', async () => {
+  await ready('kimi', 'antigravity');
+  setSetting('stand_in_order', ['kimi', 'antigravity']);
+  const p = project('codex');
+  rest('codex', Date.now() + 2 * HOUR, true);
+  const probed = [];
+  // Kimi turns out to be signed out: its check finds that (here: its status is forgotten) and fails.
+  const probe = async (agent) => {
+    probed.push(agent);
+    if (agent === 'kimi') {
+      invalidateKimiStatus(undefined);
+      throw new Error('Kimi is not signed in.');
+    }
+  };
+  const plan = await availability.planWithReadyAgent(getProject(p.id), probe);
+  assert.deepEqual(probed, ['kimi', 'antigravity']);
+  assert.deepEqual([plan.swap, plan.agent, plan.waiting], ['stand_in', 'antigravity', null]);
+
+  // No other agent left: the message waits instead of failing.
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const waits = await availability.planWithReadyAgent(getProject(p.id), probe);
+  assert.equal(waits.waiting.agent, 'codex');
+
+  // The project's own agent keeps its error, as before.
+  rest('codex', null);
+  await assert.rejects(availability.planWithReadyAgent(getProject(p.id), async () => { throw new Error('ChatGPT is not signed in.'); }), /ChatGPT is not signed in/);
+  await ready('kimi');
+});
+
 test('another agent takes the work at session start, in the same conversation, with a hand-over', async () => {
   await ready('kimi');
   setSetting('stand_in_order', ['kimi']);
@@ -510,6 +540,29 @@ async function unzipJson(zip, name) {
   });
 }
 
+test('the schedule of an agent at its monthly cap runs on another agent; turned off, the cap pauses it as before', async () => {
+  const { nextRunFor } = await import('../src/scheduler.js');
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  setSetting('api_key', 'sk-ant-fixture-never-used');
+  const p = project('claude', { enabled: true, task_prompt: 'Keep the notes tidy. [fake:echo] scheduled' });
+  setSetting('budget_paused_month', currentMonthKey());
+  try {
+    assert.ok(nextRunFor(getProject(p.id)), 'the schedule keeps its next run');
+    const r = startRun(p.id, 'schedule');
+    assert.equal(r.status, 'running');
+    const [run] = await settle(p);
+    assert.equal(run.agent, 'kimi');
+    assert.equal(run.status, 'success', run.error);
+    assert.equal(getProject(p.id).home_agent, 'claude');
+    setSetting('auto_stand_in', false);
+    assert.equal(nextRunFor(getProject(p.id)), null, 'turned off: the cap pauses the schedule');
+  } finally {
+    setSetting('budget_paused_month', '');
+    setSetting('api_key', '');
+  }
+});
+
 test('the backup keeps the project set up for its own agent while another stands in', async () => {
   const p = project('codex', { model: 'gpt-fixture', effort: 'medium', task_level: 'hard' });
   swapProjectAgent(p.id, { agent: 'kimi' });
@@ -583,11 +636,15 @@ test('a restart during a stand-in keeps it and continues with the agent that had
 });
 
 /**
- * What the app's own watcher does: let a project's waiting messages go when nothing works on it. Only for the
- * projects of the test at hand: messages that earlier tests left waiting stay as they are.
+ * What the app's own watcher does: let a project's waiting messages go when nothing works on it, and give idle
+ * projects back to their own agent. Only for the projects of the test at hand: messages that earlier tests left
+ * waiting, and projects they left on another agent, stay as they are.
  */
 const own = new Set();
-const hooks = { releaseWaiting: (id) => own.has(id) && !activeRunId(id) && releaseWaitingForAgent(id) };
+const hooks = {
+  releaseWaiting: (id) => own.has(id) && !activeRunId(id) && releaseWaitingForAgent(id),
+  swapHomeIdle: (id) => own.has(id) && runner.swapHomeIfIdle(id),
+};
 
 test('the watcher notes agents that are back, clears ended credit holds, and lets waiting messages go', async (t) => {
   setSetting('stand_in_order', []);
@@ -651,6 +708,69 @@ test('the watcher only lets waiting messages go at the head of an idle queue, in
   assert.deepEqual((await availabilityTick({ hooks })).released, [p.id]);
   const runs = await settle(p);
   assert.deepEqual(userTexts(runs), ['First [fake:echo] one', 'Second [fake:echo] two']);
+});
+
+test('an idle project goes back to its own agent by the watcher, and its next session continues the chat with a hand-over', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const p = project('codex');
+  own.add(p.id);
+  sendMessage(p.id, 'Remember the green gate. [fake:echo] noted');
+  const [first] = await settle(p);
+  assert.equal(first.agent, 'codex');
+  rest('codex', Date.now() + 2 * 86_400_000, true);
+  sendMessage(p.id, 'Carry on with the gate. [fake:echo] carried');
+  const stand = (await settle(p)).at(-1);
+  assert.equal(stand.agent, 'kimi');
+  assert.equal(stand.status, 'success', stand.error);
+
+  assert.deepEqual((await availabilityTick({ hooks })).home, [], 'ChatGPT is still out: Kimi keeps the work');
+  rest('codex', null);
+  setProjectFields(p.id, { stand_in_since: new Date().toISOString() });
+  assert.deepEqual((await availabilityTick({ hooks })).home, [], 'Kimi had the work for less than 30 minutes');
+
+  turnAgentBackOn('codex');
+  // A message about to start keeps the project where it is: that session decides. A held one does not.
+  const item = db.prepare(`INSERT INTO chat_queue(project_id, text, created_at) VALUES (?, 'Not yet', ?)`).run(p.id, new Date().toISOString());
+  assert.equal(runner.swapHomeIfIdle(p.id), false, 'a message is about to start');
+  db.prepare('UPDATE chat_queue SET held_reason = ? WHERE id = ?').run(runner.HELD_STOPPED, item.lastInsertRowid);
+  const since = new Date(Date.now() - 1000).toISOString();
+  const tick = await availabilityTick({ hooks });
+  assert.deepEqual(tick.home, [p.id]);
+  const back = getProject(p.id);
+  assert.deepEqual([back.agent, back.effort, back.home_agent, back.stand_in_since, back.session_id], ['codex', 'high', null, null, null]);
+  assert.equal(standInText(back), null);
+  assert.deepEqual(projectsOnStandIn().filter((row) => row.id === p.id), []);
+  assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'back_home' AND project_id = ? AND at >= ?").get(p.id, since));
+  runner.clearQueue(p.id);
+
+  sendMessage(p.id, 'Which gate was it? [fake:echo] green');
+  const home = (await settle(p)).at(-1);
+  assert.equal(home.agent, 'codex');
+  assert.equal(home.status, 'success', home.error);
+  assert.equal(home.conversation_id, first.conversation_id, 'the same conversation');
+  assert.equal(home.session_mode, 'fresh (agent changed)');
+  assert.ok(logsOf(home).some((l) => l.type === 'system' && l.content === "ChatGPT took this project's work back from Kimi."));
+  const starts = fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8').trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  const prompt = starts.filter((start) => String(start.prompt ?? '').includes('Which gate was it?')).at(-1).prompt;
+  assert.match(prompt, /# Continuing with a new agent session/);
+  assert.match(prompt, /Carry on with the gate/, "the hand-over has Kimi's part of the chat");
+
+  // A later session of its own agent is an ordinary one again.
+  sendMessage(p.id, 'Thanks. [fake:echo] welcome');
+  const next = (await settle(p)).at(-1);
+  assert.equal(next.conversation_id, first.conversation_id);
+  assert.notEqual(next.session_mode, 'fresh (agent changed)');
+
+  // Turned off, "let another agent take its new work" gives idle projects back at once.
+  const q = project('codex');
+  own.add(q.id);
+  swapProjectAgent(q.id, { agent: 'kimi' });
+  rest('codex', Date.now() + 2 * HOUR, true);
+  assert.deepEqual((await availabilityTick({ hooks })).home, []);
+  setSetting('auto_stand_in', false);
+  assert.deepEqual((await availabilityTick({ hooks })).home, [q.id]);
+  assert.equal(getProject(q.id).agent, 'codex');
 });
 
 test("OpenRouter's credit hold ends early only when its key shows spending left", async (t) => {

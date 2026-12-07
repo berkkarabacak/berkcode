@@ -19,10 +19,12 @@ export function describeInterval(minutes) {
 
 /**
  * The monthly API budget pause only applies to agents billed per use. feat/agent-stand-in: when another agent may
- * take the work, the run is decided by startRun instead (another agent, or it waits without a session row).
+ * take the work, the run is decided by startRun instead (another agent, or it waits without a session row). Turned
+ * off, a project another agent still works on counts as its own agent's (it goes back to it).
  */
 function blockedByBudget(project) {
-  return !getSetting('auto_stand_in') && AGENTS[project.agent]?.billing === 'api' && budgetPaused(project.agent);
+  const agent = project.home_agent || project.agent;
+  return !getSetting('auto_stand_in') && AGENTS[agent]?.billing === 'api' && budgetPaused(agent);
 }
 
 function parseTime(time) {

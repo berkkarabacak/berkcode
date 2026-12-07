@@ -31,7 +31,7 @@ import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from
 import { antigravityHome } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 // feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
-import { plannedAgent, availabilityFacts, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
+import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
@@ -43,8 +43,9 @@ import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
 } from './runner.js';
-// feat/agent-stand-in: the availability watcher lets messages go that waited for an agent.
-import { releaseWaitingForAgent } from './runner.js';
+// feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
+// back to their own agent.
+import { releaseWaitingForAgent, swapHomeIfIdle } from './runner.js';
 import {
   listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
 } from './conversations.js';
@@ -810,13 +811,16 @@ function checkProjectCanRun(p) {
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
   checkProjectCanRun(p);
-  // feat/agent-stand-in: check the agent that would take the work now. A message that waits for its agent is fine.
-  const plan = plannedAgent(p);
-  if (plan.waiting) return;
-  p = { ...p, agent: plan.agent };
-  if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
-  if (p.agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
-  if (p.agent === 'kimi') {
+  // feat/agent-stand-in: check the agent that would take the work now (if another agent that was to take it over is
+  // not ready after all, the app plans once more). A message that waits for its agent is fine.
+  await planWithReadyAgent(p, probeAgent);
+}
+
+/** Fails with a plain message when `agent` is not installed, not signed in or has no key. */
+async function probeAgent(agent) {
+  if (agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
+  if (agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
+  if (agent === 'kimi') {
     const kimi = await subscriptionStatus('kimi');
     if (!kimi.installed || !kimi.loggedIn) {
       const fresh = await subscriptionStatus('kimi', { refresh: true });
@@ -824,10 +828,10 @@ async function ensureAgentReady(p) {
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
-  if (['codex', 'antigravity'].includes(p.agent)) {
-    const status = await subscriptionStatus(p.agent);
+  if (['codex', 'antigravity'].includes(agent)) {
+    const status = await subscriptionStatus(agent);
     if (!status.installed || !status.loggedIn) {
-      const fresh = await subscriptionStatus(p.agent, { refresh: true });
+      const fresh = await subscriptionStatus(agent, { refresh: true });
       if (!fresh.installed || !fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
@@ -1546,8 +1550,9 @@ try {
 recoverInterruptedRuns();
 startScheduler();
 // feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can
-// take them. Its first look is now, after the interrupted runs were recovered.
-startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId) && releaseWaitingForAgent(projectId) });
+// take them, and gives idle projects back to their own agent. Its first look is now, after the interrupted runs were
+// recovered.
+startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId) && releaseWaitingForAgent(projectId), swapHomeIdle: swapHomeIfIdle });
 const dailyBackup = () => {
   try {
     backupDatabaseIfDue();

@@ -155,8 +155,9 @@ are slower and use more of the subscription's limits. Antigravity uses the CLI's
   - The owner can turn this off; then the project's own agent keeps all its work.
 - **The other agent continues the same conversation** with a hand-over of the recent messages. The memory, the
   limits and, for a GitHub project, the chat's branch and pull request stay the same.
-- **The project's own agent takes its work back by itself**, at a session start once it has been available for
-  10 minutes and the other agent has had the work for 30 minutes (at once after **Turn back on now**).
+- **The project's own agent takes its work back by itself** once it has been available for 10 minutes and the
+  other agent has had the work for 30 minutes (at once after **Turn back on now**): an idle project within a minute,
+  a busy one at its next session. Its next session continues the same conversation with a hand-over.
 - **A request cut off in the middle** (the agent ran out while it worked) goes to the front of the queue. Another
   agent finishes it, told to check what was already done. Its ticket follows it: `wait_for_reply` with the same
   ticket gets the reply.
@@ -169,7 +170,8 @@ are slower and use more of the subscription's limits. Antigravity uses the CLI's
     "monthly cap reached" or "out of credit"), `available_again_at` and `takes_new_work_instead` (none: messages
     wait). `projects_on_stand_in` lists the projects another agent works on now, with their own `home_agent`.
   - `list_projects` and `get_project`: `agent` is the agent doing the work now, `home_agent` the project's own agent
-    while another one stands in; `get_project` says it in `agent_note`.
+    while another one stands in; `get_project` says it in `agent_note`, and shows `task_level` for a project made
+    with a `level` (that level's agent and backup take its work first).
   - A reply from another agent has `agent` and a `note` that says why.
   - `create_project` with an agent that is out says in `note` who does the work until it is back, or that messages
     wait.

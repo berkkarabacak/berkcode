@@ -593,6 +593,8 @@ test('create_project uses the ready backup and explains when neither agent is re
     assert.equal(made.model, 'kimi-code/k3.1-pro');
     assert.equal(made.effort, 'max');
     assert.match(made.note, /ChatGPT has no accounts with usage left.*backup Kimi/);
+    // feat/agent-stand-in: the project remembers its level (its agent and backup take its work first).
+    assert.equal((await tool('get_project', { project: made.id })).task_level, 'hard');
     await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
 
     const easy = { agent: 'claude', model: '', effort: '', backup: 'codex' };
