@@ -3,7 +3,10 @@
 import { db, now } from './db.js';
 import { redact } from './redact.js';
 
-export const AGENT_EVENT_KINDS = ['usage_limit', 'credit_out', 'cap_reached', 'available_again', 'stand_in', 'back_home', 'turned_on'];
+// usage_limit: one account of a subscription agent rests (src/accounts.js). usage_out, cap_reached, available_again
+// and watch_start: the agent as a whole, written by the availability watcher (src/availability.js); credit_out when a
+// credit hold is set.
+export const AGENT_EVENT_KINDS = ['usage_limit', 'usage_out', 'credit_out', 'cap_reached', 'available_again', 'stand_in', 'back_home', 'turned_on', 'watch_start'];
 
 const insertEvent = db.prepare(`INSERT INTO agent_events (at, agent, account_label, kind, until, run_id, project_id, detail)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);

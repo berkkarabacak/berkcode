@@ -607,3 +607,40 @@ test('the availability block: each agent now, and how long it took no new work i
   const keys = JSON.stringify(report.availability).match(/"[a-z_]+":/g);
   assert.ok(keys.every((key) => !/token|secret|password|hash|masked|api_key/i.test(key)));
 });
+
+test("usage outages come from the watcher's agent-level events: accounts added or removed later change nothing", () => {
+  const account = db.prepare('INSERT OR IGNORE INTO agent_accounts (agent, label, is_main, position) VALUES (?, ?, ?, ?)');
+  account.run('antigravity', 'Main', 1, 0);
+  const addEvent = db.prepare('INSERT INTO agent_events (at, agent, account_label, kind, until) VALUES (?, ?, ?, ?, ?)');
+  const ev = (at, kind, { label = null, until = null } = {}) => addEvent.run(iso(at), 'antigravity', label, kind, until && iso(until));
+  // Before the watcher wrote agent-level events: only the per-account rests (the fallback).
+  ev('11-30 10:00', 'usage_limit', { label: 'Main', until: '11-30 12:00' });
+  ev('11-30 12:00', 'available_again');
+  ev('12-01 00:00', 'watch_start');
+  // Main rested while another account (removed since) still took work: the watcher wrote no usage_out.
+  ev('12-02 09:00', 'usage_limit', { label: 'Main', until: '12-02 11:00' });
+  // Out 09:00 until 18:00 (reset time guessed); at 10:00 the known reset (15:00) came; seen back at 15:01.
+  ev('12-03 09:00', 'usage_limit', { label: 'Main', until: '12-03 18:00' });
+  ev('12-03 09:00', 'usage_out', { until: '12-03 18:00' });
+  ev('12-03 10:00', 'usage_out', { until: '12-03 15:00' });
+  ev('12-03 15:01', 'available_again');
+  // Out 20:00-22:00 while the app stopped; the first look after its start (next morning) saw it back.
+  ev('12-04 20:00', 'usage_out', { until: '12-04 22:00' });
+  ev('12-05 08:00', 'available_again');
+  // Out since 10:00, until 18:00: still out now.
+  ev('12-05 10:00', 'usage_out', { until: '12-05 18:00' });
+
+  const period = () => ds.agentOutages(t('11-29 00:00'), NOW).get('antigravity').usage;
+  const newEvents = [[t('12-03 09:00'), t('12-03 15:00')], [t('12-04 20:00'), t('12-04 22:00')], [t('12-05 10:00'), NOW]];
+  assert.deepEqual(period(), [[t('11-30 10:00'), t('11-30 12:00')], ...newEvents]);
+  const report = () => ds.activityReport({ period: '7d', agent: 'antigravity', nowMs: NOW }).availability;
+  assert.deepEqual(report(), [{ agent: 'antigravity', out_hours: 12, times_out: 4, out_hours_by_reason: { usage: 12 } }]);
+
+  // A second account added later (or one signed out) does not undo what the watcher wrote; only the time before its
+  // events is worked out from the accounts the agent has now.
+  account.run('antigravity', 'Second', 0, 1);
+  assert.deepEqual(period(), newEvents);
+  assert.deepEqual(report(), [{ agent: 'antigravity', out_hours: 10, times_out: 3, out_hours_by_reason: { usage: 10 } }]);
+  db.prepare("DELETE FROM agent_accounts WHERE agent = 'antigravity' AND label = 'Second'").run();
+  assert.deepEqual(period(), [[t('11-30 10:00'), t('11-30 12:00')], ...newEvents], 'the 2 December rest stays no outage');
+});

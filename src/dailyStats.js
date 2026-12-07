@@ -854,12 +854,15 @@ function idleBetweenSessions(range, projectId, agent, nowMs) {
 
 // The words of src/availability.js reasonWords (not imported: it imports projects.js, which imports this file).
 const OUT_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit' };
-const OUT_KINDS = { usage_limit: 'usage', credit_out: 'credit', cap_reached: 'cap' };
+// The agent-level outage events (src/availability.js writes usage_out and cap_reached, setCreditHold credit_out).
+const OUT_KINDS = { usage_out: 'usage', credit_out: 'credit', cap_reached: 'cap' };
 // An outage that is still on at the start of a period began at most this long before it (a monthly cap lasts a month
 // at most; usage rests and credit holds are shorter).
 const OUTAGE_LOOKBACK_MS = 35 * DAY_MS;
 const agentEventsBetween = db.prepare('SELECT at, agent, account_label, kind, until FROM agent_events WHERE at >= ? AND at < ? ORDER BY at, id');
 const accountLabels = db.prepare('SELECT agent, label FROM agent_accounts');
+// From when the watcher wrote each agent's agent-level usage events (its first watch_start or usage_out).
+const usageEventsSince = db.prepare("SELECT agent, MIN(at) AS at FROM agent_events WHERE kind IN ('watch_start', 'usage_out') GROUP BY agent");
 
 /** The parts that both lists of merged intervals cover. */
 function intersect(a, b) {
@@ -878,10 +881,20 @@ function intersect(a, b) {
 const cutAt = (spans, cuts) => spans.map(([start, end]) => [start, Math.min(end, cuts.find((at) => at > start) ?? end)]);
 
 /**
+ * Agent-level outage events of one kind (in time order) as [start, end]: each runs to its `until` (or toMs), and ends
+ * early at the next event of its kind (the watcher writes a new one when the end moves) or the first `back` time.
+ */
+const outageSpans = (starts, back, toMs) => starts.map(({ at, until }, i) =>
+  [at, Math.min(Math.max(at, until ?? toMs), starts[i + 1]?.at ?? Infinity, back.find((time) => time > at) ?? Infinity)]);
+
+/**
  * When each agent took no new work between fromMs and toMs, read from agent_events (feat/agent-stand-in). An outage
- * runs from its event to its `until`, or to the first "available_again" or "turned_on" after it:
- * - usage (ChatGPT, Kimi, Antigravity): while every account the agent has now was resting (usage_limit events, one per
- *   account; a rest ends early only when the owner turned the agent back on);
+ * runs from its agent-level event to its `until`, or to the first "available_again" or "turned_on" after it (or to
+ * the agent's next event of the same kind, which has the newer end):
+ * - usage (ChatGPT, Kimi, Antigravity): usage_out, written by the availability watcher while every account it could use
+ *   rested. Only for the time before the watcher wrote these events (its first watch_start or usage_out), the outage
+ *   is worked out from the per-account rests instead (usage_limit, one per account: while every account the agent
+ *   has now rested; a rest ends early only when the owner turned the agent back on);
  * - credit (credit_out: a credit hold) and cap (cap_reached: the monthly cap) for Claude and OpenRouter.
  * Returns Map agent -> { usage, credit, cap: merged [start, end] lists clipped to the period, stoodIn: how often it took
  * over another agent's project (stand_in events) }.
@@ -892,9 +905,10 @@ export function agentOutages(fromMs, toMs) {
     if (!labelsNow.has(agent)) labelsNow.set(agent, new Set());
     labelsNow.get(agent).add(String(label).toLowerCase());
   }
+  const watchedSince = new Map(usageEventsSince.all().map((row) => [row.agent, ms(row.at)]));
   const seen = new Map();
   const of = (agent) => {
-    if (!seen.has(agent)) seen.set(agent, { rests: new Map(), credit: [], cap: [], back: [], turnedOn: [], stoodIn: 0 });
+    if (!seen.has(agent)) seen.set(agent, { rests: new Map(), usage: [], credit: [], cap: [], back: [], turnedOn: [], stoodIn: 0 });
     return seen.get(agent);
   };
   for (const event of agentEventsBetween.all(iso(fromMs - OUTAGE_LOOKBACK_MS), iso(toMs))) {
@@ -902,14 +916,11 @@ export function agentOutages(fromMs, toMs) {
     if (at == null) continue;
     const a = of(event.agent);
     const reason = OUT_KINDS[event.kind];
-    if (reason) {
-      const span = [at, Math.max(at, ms(event.until) ?? toMs)];
-      if (reason !== 'usage') a[reason].push(span);
-      else {
-        const account = String(event.account_label ?? '').toLowerCase();
-        if (!a.rests.has(account)) a.rests.set(account, []);
-        a.rests.get(account).push(span);
-      }
+    if (reason) a[reason].push({ at, until: ms(event.until) });
+    else if (event.kind === 'usage_limit') {
+      const account = String(event.account_label ?? '').toLowerCase();
+      if (!a.rests.has(account)) a.rests.set(account, []);
+      a.rests.get(account).push([at, Math.max(at, ms(event.until) ?? toMs)]);
     } else if (event.kind === 'available_again') a.back.push(at);
     else if (event.kind === 'turned_on') a.turnedOn.push(at);
     else if (event.kind === 'stand_in' && at >= fromMs) a.stoodIn++;
@@ -917,17 +928,19 @@ export function agentOutages(fromMs, toMs) {
   const out = new Map();
   for (const [agent, a] of seen) {
     const back = [...a.back, ...a.turnedOn].sort((x, y) => x - y);
-    let usage = [];
+    let usage = outageSpans(a.usage, back, toMs);
     if (a.rests.size) {
-      // The accounts the agent has now; an agent without any (all removed) is judged by the accounts in its events.
+      // Before the agent-level events: the accounts the agent has now; an agent without any (all removed) is judged by
+      // the accounts in its events.
       const accounts = labelsNow.get(agent)?.size ? [...labelsNow.get(agent)] : [...a.rests.keys()];
       const lists = accounts.map((account) => merge(cutAt(a.rests.get(account) ?? [], a.turnedOn)));
-      usage = merge(cutAt(lists.reduce((all, list) => intersect(all, list)), back));
+      const before = merge(cutAt(lists.reduce((all, list) => intersect(all, list)), back));
+      usage = [...usage, ...clip(before, -Infinity, watchedSince.get(agent) ?? Infinity)];
     }
     out.set(agent, {
       usage: clip(usage, fromMs, toMs),
-      credit: clip(cutAt(a.credit, back), fromMs, toMs),
-      cap: clip(cutAt(a.cap, back), fromMs, toMs),
+      credit: clip(outageSpans(a.credit, back, toMs), fromMs, toMs),
+      cap: clip(outageSpans(a.cap, back, toMs), fromMs, toMs),
       stoodIn: a.stoodIn,
     });
   }

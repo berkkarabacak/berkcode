@@ -711,14 +711,18 @@ test('the watcher notes agents that are back, clears ended credit holds, and let
   t.after(() => bus.off('event', listen));
   const p = project('kimi');
   own.add(p.id);
+  const start = new Date().toISOString();
+  const kimiOut = () => db.prepare("SELECT until FROM agent_events WHERE kind = 'usage_out' AND agent = 'kimi' AND at >= ?").all(start);
   rest('kimi', Date.now() + 2 * 86_400_000, true);
-  // The first look only notes where every agent stands; a later look sees what changed.
-  await availabilityTick({ hooks });
+  // The first look lists no changes (a later look does), but it writes the outage the history did not have yet.
+  assert.deepEqual((await availabilityTick({ hooks })).changes, []);
+  assert.equal(kimiOut().length, 1);
   const waiting = sendMessage(p.id, 'Wait for Kimi. [fake:echo] back');
   assert.equal(waiting.status, 'waiting');
   const still = await availabilityTick({ hooks });
   assert.deepEqual(still.released, [], 'Kimi is still out: nothing goes');
   assert.equal(runsOf(p).length, 0);
+  assert.equal(kimiOut().length, 1, 'the same outage is written once');
 
   const since = new Date().toISOString();
   rest('kimi', null);
@@ -895,6 +899,72 @@ test("OpenRouter's credit hold ends early only when its key shows spending left"
   assert.equal(agentAvailability('openrouter').available, true);
   assert.ok(changes.some((change) => change.agent === 'openrouter' && change.available));
   assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'available_again' AND agent = 'openrouter' AND at >= ?").get(since));
+});
+
+test('the watcher writes agent-level outages; a restart neither loses nor repeats them, and adding an account later keeps them', async () => {
+  // Each start is a fresh process (its first look) on its own data folder, at the time given.
+  const dir = path.join(tmp, 'restarts');
+  const look = async (at) => {
+    const child = spawn(process.execPath, [fixture('availability-look.mjs'), String(at)], {
+      cwd: ROOT,
+      env: { ...process.env, RUNNER_DATA_DIR: path.join(dir, 'data'), RUNNER_PROJECTS_DIR: path.join(dir, 'projects'), FAKE_CODEX_STATE: dir, FAKE_KIMI_STATE: dir, FAKE_AGY_STATE: dir },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    let errors = '';
+    child.stdout.on('data', (c) => { output += c; });
+    child.stderr.on('data', (c) => { errors += c; });
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, errors);
+    return new Map(JSON.parse(output).map((entry) => [entry.agent, entry]));
+  };
+  const withDb = (fn) => {
+    const database = new DatabaseSync(path.join(dir, 'data', 'app.db'));
+    try {
+      return fn(database);
+    } finally {
+      database.close();
+    }
+  };
+  const events = () => withDb((database) => database.prepare('SELECT agent, kind, at, until, detail FROM agent_events ORDER BY id').all()
+    .map((row) => [row.agent, row.kind, Date.parse(row.at), row.kind === 'usage_out' ? Date.parse(row.until) : null, row.detail]));
+  const setCapPaused = (month) => withDb((database) => database.prepare(`INSERT INTO settings(key, value) VALUES ('budget_paused_month', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(month));
+  const T = Date.now();
+
+  await look(T - 6 * HOUR);
+  const watching = [['codex', 'watch_start', T - 6 * HOUR, null, null], ['kimi', 'watch_start', T - 6 * HOUR, null, null], ['antigravity', 'watch_start', T - 6 * HOUR, null, null]];
+  assert.deepEqual(events(), watching, 'every agent is available: only where the watcher began');
+
+  // Kimi ran out just before a restart: the first look after it writes the outage.
+  withDb((database) => database.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'kimi'").run(T - 2 * HOUR));
+  await look(T - 5 * HOUR);
+  const kimiOut = ['kimi', 'usage_out', T - 5 * HOUR, T - 2 * HOUR, null];
+  assert.deepEqual(events(), [...watching, kimiOut]);
+
+  // Restarted during the outage: not written again. Claude reached its monthly cap just before the restart: written.
+  setCapPaused(currentMonthKey());
+  await look(T - 3 * HOUR);
+  const capRows = events().filter(([agent, kind]) => agent === 'claude' && kind === 'cap_reached');
+  assert.deepEqual(capRows.map(([, , at]) => at), [T - 3 * HOUR]);
+  assert.deepEqual(events(), [...watching, kimiOut, capRows[0]]);
+
+  // While the app was off, Kimi's rest ended and the cap was raised: the first look after the start closes both.
+  setCapPaused('');
+  await look(T - HOUR);
+  const back = [['kimi', 'available_again', T - HOUR, null, null], ['claude', 'available_again', T - HOUR, null, null]];
+  assert.deepEqual(events(), [...watching, kimiOut, capRows[0], ...back]);
+  let report = await look(T);
+  assert.deepEqual(events(), [...watching, kimiOut, capRows[0], ...back], 'nothing changed: nothing written');
+  assert.deepEqual(report.get('kimi'), { agent: 'kimi', out_hours: 3, times_out: 1, out_hours_by_reason: { usage: 3 } }, 'out until its rest ended');
+  assert.deepEqual(report.get('claude'), { agent: 'claude', out_hours: 2, times_out: 1, out_hours_by_reason: { cap: 2 } });
+  assert.deepEqual(report.get('codex'), { agent: 'codex', out_hours: 0, times_out: 0 });
+
+  // A second Kimi account added afterwards does not make the outage vanish.
+  withDb((database) => database.prepare("INSERT INTO agent_accounts (agent, label, is_main, position) VALUES ('kimi', 'Second', 0, 1)").run());
+  report = await look(T + MINUTE);
+  assert.deepEqual(report.get('kimi'), { agent: 'kimi', out_hours: 3, times_out: 1, out_hours_by_reason: { usage: 3 } });
+  assert.deepEqual(events(), [...watching, kimiOut, capRows[0], ...back]);
 });
 
 test('task levels: caps, credit holds and rests count; who a new project gets now', async () => {
