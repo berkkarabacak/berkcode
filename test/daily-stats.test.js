@@ -169,6 +169,52 @@ test('step labels that leave the app lose credentials, secrets and long opaque s
   assert.equal(ds.scrubLabel(null), null);
 });
 
+test('step labels lose the passwords of any address and of password options, whatever the command', () => {
+  const cases = [
+    // Addresses of every kind: the user name and password go, the rest stays.
+    ['$ psql postgres://admin:hunter2@db.example.com:5432/app -c "select 1"', '$ psql postgres://db.example.com:5432/app -c "select 1"'],
+    ['$ mongosh "mongodb+srv://bob:S3cr3tPass@cluster0.example.net/test"', '$ mongosh "mongodb+srv://cluster0.example.net/test"'],
+    ['$ redis-cli -u redis://:mypassword123@localhost:6379', '$ redis-cli -u redis://localhost:6379'],
+    ['$ heroku config:set DATABASE_URL=postgres://u:p4ss@h/db', '$ heroku config:set DATABASE_URL=postgres://h/db'],
+    ['$ psql "postgresql://admin:p@ss@db/app"', '$ psql "postgresql://db/app"'],
+    // Password options.
+    ['$ mysql -u root --password hunter2 -e "show tables"', '$ mysql -u root --password [redacted] -e "show tables"'],
+    ['$ mysql -u root -phunter2', '$ mysql -u root -p[redacted]'],
+    ["$ mysqldump -uroot -p'my pw' db > x.sql; mysql -p mydb", '$ mysqldump -uroot -p[redacted] db > x.sql; mysql -p mydb'],
+    ['$ sshpass -p hunter2 ssh deploy@host', '$ sshpass -p [redacted] ssh deploy@host'],
+    ['$ docker login -u me -p dckr_pat_abcdef ghcr.io', '$ docker login -u me -p [redacted] ghcr.io'],
+    ['$ curl -u admin:hunter2 https://api.example.com/x', '$ curl -u admin:[redacted] https://api.example.com/…'],
+    ['$ curl --user="admin:s3cret" https://x.test', '$ curl --user="admin:[redacted]" https://x.test'],
+    ['$ keytool -storepass changeit123 -keypass other456', '$ keytool -storepass [redacted] -keypass [redacted]'],
+    ['$ tool --client-secret abc --api-key=xyz', '$ tool --client-secret [redacted] --api-key=[redacted]'],
+    ['$ aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', '$ aws configure set aws_secret_access_key [redacted]'],
+    // -p is a password in those commands only.
+    ['$ mkdir -p src/components/booking && ssh -p 2222 deploy@host', '$ mkdir -p src/components/booking && ssh -p 2222 deploy@host'],
+    ['$ psql -h db -p 5432 -U admin app', '$ psql -h db -p 5432 -U admin app'],
+    ['$ gh auth login --with-token < token.txt', '$ gh auth login --with-token < token.txt'],
+  ];
+  for (const [label, scrubbed] of cases) assert.equal(ds.scrubLabel(label), scrubbed, label);
+});
+
+test('step labels keep file paths, commit ids and names made of words, even long ones with digits', () => {
+  for (const label of [
+    'Read /opt/agent-runner/projects/Buyra2/src/components/HeaderV5.tsx',
+    'Edit /srv/data/projects/BuyraWeb2/public/js/shopPage.js',
+    'Read C:/Users/OdinLocal/Desktop/BerkCode-wt-activity/src/dailyStats.js',
+    'Read src/components/booking/BookingFlowStep2Component/index.tsx',
+    '$ ls /home/user/projects/Buyra2/node_modules/.cache/abcdEFGH1234ijklMNOP5678qrst',
+    '$ git checkout 5bce57a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7',
+    '$ git log 5bce57a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7..HEAD',
+    '$ node --test test/test_user_registration_flow_step2.test.js',
+    '$ npm run test:browser-laptop-shop-booking-flow-v2',
+  ]) assert.equal(ds.scrubLabel(label), label);
+  // Keys and tokens still go, with or without a /.
+  assert.equal(ds.scrubLabel('$ echo wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'), '$ echo [redacted]');
+  assert.equal(ds.scrubLabel('$ echo 123e4567-e89b-12d3-a456-426614174000'), '$ echo [redacted]');
+  assert.equal(ds.scrubLabel('$ deploy --key 3f9a1c7e5b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a1c3e'), '$ deploy --key [redacted]');
+  assert.equal(ds.scrubLabel('$ STRIPE=sk_' + 'live_51Habcdefghijklmnopqrstu node pay.js'), '$ [redacted] node pay.js');
+});
+
 // ---------- The rows of a day ----------
 
 test('a day has detail rows, project rows and the app row, with up, down and idle time', () => {

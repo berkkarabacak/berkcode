@@ -387,7 +387,9 @@ test('a session page has a timing header, clock times and step durations; the Ru
 
   const chat = await call(`/api/projects/${gamma.id}/conversations/${timed}`);
   assert.equal(chat.status, 200, JSON.stringify(chat.json));
-  assert.deepEqual(chat.json.runs.find((r) => r.id === timed).steps.map((s) => s.log_seq), [2, 3, 4, 5]);
+  const chatSteps = chat.json.runs.find((r) => r.id === timed).steps;
+  assert.deepEqual(chatSteps.map((s) => s.log_seq), [2, 3, 4, 5]);
+  assert.ok(chatSteps.every((s) => !Object.hasOwn(s, 'label') && s.duration_ms != null), 'the chat gets the times, not the labels');
 });
 
 test('the activity route gives the owner a day-by-day history and owner labels, and checks the days', async () => {

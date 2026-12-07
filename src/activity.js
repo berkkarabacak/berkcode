@@ -491,9 +491,10 @@ const stepTimes = db.prepare(`SELECT log_seq, kind, label, is_test, started_at, 
 /**
  * A run's steps for the owner's own pages (the chat and the session page): the log line each belongs to (log_seq),
  * its kind, label, start, end, duration and status. Not for Claude Code or scripts: labels are conversation text.
+ * labels false: without the label (the chat shows the log line itself and needs only the times).
  */
-export function runStepTimes(runId) {
-  return stepTimes.all(runId).map((step) => ({ ...step, is_test: Boolean(step.is_test) }));
+export function runStepTimes(runId, { labels = true } = {}) {
+  return stepTimes.all(runId).map(({ label, ...step }) => ({ ...step, ...(labels ? { label } : {}), is_test: Boolean(step.is_test) }));
 }
 
 /** The saved token counters of a project's agent session ({session, input, output, reasoning, cached}) or null. */

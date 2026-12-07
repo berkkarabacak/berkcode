@@ -642,13 +642,39 @@ export function activityQuery(query = {}, { history = false } = {}) {
 }
 
 const LABEL_MAX = 120;
+// A command option's value: quoted, or up to the next space.
+const VALUE = String.raw`(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'][^\s]*)`;
+// Options that take a password or a secret, with a space or =: --password X, --db-pass=X, -storepass X, --client-secret X.
+const SECRET_OPTION = new RegExp(String.raw`(\s--?[\w-]*(?:passw(?:or)?d|pass|pwd|secret|api[-_]?key|access[-_]?key|private[-_]?key|auth)(?:[ \t]+|=))${VALUE}`, 'gi');
+// user:password after -u or --user (curl -u admin:pw, --user=admin:pw); not a web address (redis-cli -u redis://host).
+const USER_PASSWORD = /(\s(?:-u[ \t]*|--user(?:[ \t]+|=)))(["']?)([^\s:"']*):(?!\/\/)[^\s"']+\2/g;
+
 /**
- * A step label that leaves the app (MCP): on top of redact(), web addresses keep only their host, and Bearer or
- * Basic credentials, key=value secrets and long opaque strings are removed. At most 120 characters.
+ * Whether a long run of letters, digits and _+/=- looks like a key or a token. File paths (folders with a plain word,
+ * or a file name before its extension), git commit ids and names made of words (test_user_flow_step2) do not.
+ */
+function opaqueWord(word, next) {
+  if (!/\d/.test(word) || !/[A-Za-z]/.test(word)) return false;
+  if (/^[0-9a-f]{40}$/.test(word)) return false; // a git commit id
+  if (word.includes('/')) {
+    const parts = word.split('/').filter(Boolean);
+    const path = !/[+=]/.test(word) && parts.length >= 2 && (next === '.' || parts.some((part) => /^[a-z][a-z_-]{2,}$/.test(part)));
+    return !path && /[A-Z]/.test(word) && /[a-z]/.test(word);
+  }
+  const parts = word.split(/[-_]+/).filter(Boolean);
+  return !(parts.length >= 2 && parts.every((part) => part.length <= 20 && /^(?:[A-Za-z]+\d*|\d+)$/.test(part)));
+}
+
+/**
+ * A step label that leaves the app (MCP): on top of redact(), the user name and password of any address
+ * (postgres://user:pw@host) are removed and web addresses keep only their host; Bearer or Basic credentials, key=value
+ * secrets, password options (--password X, mysql -pX, sshpass -p X, docker login -p X, curl -u user:pw) and long
+ * opaque strings are removed. At most 120 characters.
  */
 export function scrubLabel(text) {
   if (text == null) return null;
   const out = redact(String(text))
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/"'`<>]*@/gi, '$1')
     .replace(/\b(?:https?|wss?|ftp):\/\/[^\s<>"'`]+/gi, (url) => {
       try {
         const u = new URL(url);
@@ -657,14 +683,19 @@ export function scrubLabel(text) {
         return '[URL removed]';
       }
     })
-    .replace(/\b(bearer|basic|token)\s+[^\s"',;]+/gi, '$1 [redacted]')
+    .replace(/\b(bearer|basic|token)\s+[^\s"',;<>|&]+/gi, '$1 [redacted]')
     .replace(/\b((?:[\w-]*(?:token|secret|passw(?:or)?d|pwd|credential|api[_-]?key|authorization|cookie|private[_-]?key)[\w-]*)["']?[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)/gi, '$1[redacted]')
+    .replace(SECRET_OPTION, '$1[redacted]')
+    .replace(USER_PASSWORD, '$1$2$3:[redacted]$2')
+    // -p takes a password in some commands only (elsewhere it is a port, a folder…): one command is up to ; & | or a line end.
+    .replace(/[^;&|\r\n]+/g, (command) => {
+      let out = command;
+      if (/\b(?:mysql\w*|mariadb[\w-]*)\b/.test(out)) out = out.replace(new RegExp(String.raw`(\s-p)(?=\S)${VALUE}`, 'g'), '$1[redacted]');
+      if (/\b(?:sshpass|login)\b/.test(out)) out = out.replace(new RegExp(String.raw`(\s-p(?:[ \t]+|=)?)${VALUE}`, 'g'), '$1[redacted]');
+      return out;
+    })
     .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|\bAIza[\w-]{20,}|\bxox[abprs]-[\w-]+|\bya29\.[\w.-]+/g, '[redacted]')
-    .replace(/[A-Za-z0-9_+/=-]{32,}/g, (word) => {
-      const mixed = /\d/.test(word) && /[A-Za-z]/.test(word);
-      const opaque = word.includes('/') ? word.length >= 40 && /[A-Z]/.test(word) && /[a-z]/.test(word) && /\d/.test(word) : mixed;
-      return opaque ? '[redacted]' : word;
-    });
+    .replace(/[A-Za-z0-9_+/=-]{32,}/g, (word, at, all) => (opaqueWord(word, all[at + word.length]) ? '[redacted]' : word));
   return out.length > LABEL_MAX ? `${out.slice(0, LABEL_MAX - 1)}…` : out;
 }
 

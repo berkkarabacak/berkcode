@@ -989,8 +989,8 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
     current: p.conversation_id === cid,
     pinned: conversation.pinned,
     deleted: conversation.deleted,
-    // feat/activity-log: steps (by log line) give the chat each step's duration.
-    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id), steps: runStepTimes(r.id) })),
+    // feat/activity-log: steps (by log line) give the chat each step's duration; the chat needs no labels.
+    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id), steps: runStepTimes(r.id, { labels: false }) })),
   };
 }));
 

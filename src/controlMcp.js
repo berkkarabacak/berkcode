@@ -71,7 +71,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
-- activity shows how the agents spent their time, day by day for up to 90 days: sessions, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. A finished session's timing field splits its own time the same way.
+- activity shows how the agents spent their time, day by day for up to 90 days: sessions, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. A finished session's timing field splits its own time the same way. The parts nest: tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time. So the shares overlap and do not add up to 1.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -503,7 +503,7 @@ function buildServer(helpers, viewOnly) {
   // feat/activity-log: how the agents spent their time, from the daily history.
   tool(
     'activity',
-    "How the agents spent their time: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, day by day, the slowest steps, waits in the queue and idle time between sessions. Default: the last 7 days.",
+    "How the agents spent their time: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, day by day, the slowest steps, waits in the queue and idle time between sessions. Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Default: the last 7 days.",
     {
       period: z.enum(Object.keys(ACTIVITY_PERIODS)).optional().describe('today, 7d, 30d or 90d (default 7d)'),
       project: projectRef.optional(),
