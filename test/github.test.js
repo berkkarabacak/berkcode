@@ -7,6 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -187,6 +188,13 @@ before(async () => {
       RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(root, 'test', 'fixtures', 'fake-kimi.mjs')]),
       RUNNER_KIMI_QUIET_MS: '100',
       FAKE_KIMI_STATE: tmp,
+      // Every agent is a test stand-in, also ChatGPT, which takes Kimi's work in the last test.
+      RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(root, 'test', 'fixtures', 'fake-codex.mjs')]),
+      FAKE_CODEX_STATE: tmp,
+      RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, path.join(root, 'test', 'fixtures', 'fake-agy.mjs')]),
+      FAKE_AGY_STATE: tmp,
+      RUNNER_CLAUDE_CLI: path.join(root, 'test', 'fixtures', 'fake-claude.mjs'),
+      RUNNER_OPENROUTER_BASE_URL: 'http://127.0.0.1:9/api/v1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -489,4 +497,54 @@ test('settings, Git config, run logs, and backup contents never reveal the token
   for (const file of fs.readdirSync(path.join(data, 'db-backups'))) {
     assert.equal(fs.readFileSync(path.join(data, 'db-backups', file)).includes(token), false);
   }
+});
+
+// feat/agent-stand-in: while Kimi is out of usage, ChatGPT continues the chat on its branch and pull request.
+test('another agent continues a GitHub chat on the same branch and pull request, and Kimi takes it back', async () => {
+  const own = await send('[fake:chatty] Start the work before the switch.', { new_chat: true });
+  assert.equal(own.status, 'done');
+  const before = own.session.github;
+  assert.equal(before.error, undefined);
+  assert.equal(before.pushed, true);
+  assert.ok(before.pull_request?.number);
+  const pullRequests = prs.length;
+  await api('PUT', '/api/settings', { stand_in_order: ['codex'] });
+  await api('GET', '/api/agents?agent=codex');
+  const database = new DatabaseSync(path.join(data, 'app.db'));
+  try {
+    database.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'kimi'").run(Date.now() + 2 * 86_400_000);
+  } finally {
+    database.close();
+  }
+  let stand;
+  try {
+    stand = await send('Carry on with the same work.');
+  } finally {
+    await api('POST', '/api/agents/kimi/turn-on');
+    await api('PUT', '/api/settings', { stand_in_order: ['codex', 'antigravity', 'kimi'] });
+  }
+  assert.equal(stand.status, 'done', JSON.stringify(stand));
+  assert.equal(stand.agent, 'codex');
+  assert.match(stand.note, /ChatGPT answered because Kimi, the project's own agent, is out of usage\. Kimi takes the work back by itself\.$/);
+  assert.equal(stand.session.conversation_id, own.session.conversation_id, 'the same chat');
+  const after = stand.session.github;
+  assert.equal(after.error, undefined);
+  assert.equal(after.branch, before.branch, 'the same branch');
+  assert.equal(after.pull_request.number, before.pull_request.number, 'the same pull request');
+  assert.equal(after.pushed, true);
+  assert.equal(git(bare, 'rev-parse', after.commit + '^'), before.commit, "ChatGPT's commit follows Kimi's");
+  assert.equal(prs.length, pullRequests, 'no second pull request');
+  const run = await logs(stand.session.id);
+  assert.equal(run.agent, 'codex');
+  assert.equal(run.session_mode, 'fresh (agent changed)');
+  assert.ok(run.logs.some((l) => l.type === 'prompt' && l.content.includes('Start the work before the switch.')), 'the hand-over names the earlier request');
+
+  const back = await send('[fake:chatty] Kimi again.');
+  assert.equal(back.status, 'done', JSON.stringify(back));
+  assert.equal(back.agent, undefined, "Kimi, the project's own agent, answered");
+  assert.equal(back.session.conversation_id, own.session.conversation_id);
+  assert.equal(back.session.github.branch, before.branch);
+  assert.equal(back.session.github.pull_request.number, before.pull_request.number);
+  const summary = await api('GET', '/api/projects/' + project.id);
+  assert.deepEqual([summary.agent, summary.home_agent], ['kimi', null]);
 });

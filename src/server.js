@@ -31,7 +31,7 @@ import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from
 import { antigravityHome } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
 // feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
-import { plannedAgent } from './availability.js';
+import { plannedAgent, availabilityFacts, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
@@ -43,6 +43,8 @@ import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
 } from './runner.js';
+// feat/agent-stand-in: the availability watcher lets messages go that waited for an agent.
+import { releaseWaitingForAgent } from './runner.js';
 import {
   listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
 } from './conversations.js';
@@ -481,6 +483,16 @@ app.get('/api/agents', wrap(async (req) => {
     claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
     openrouter: paidAgentStatus('openrouter'),
   };
+}));
+
+// feat/agent-stand-in: "Turn back on now" (the owner's Settings page): the agent takes new work again at once, also
+// the work of its projects that another agent does meanwhile. Clears its rests and its credit hold.
+app.post('/api/agents/:agent/turn-on', wrap(async (req) => {
+  const { agent } = req.params;
+  if (!STAND_IN_AGENTS.includes(agent)) throw httpError(404, 'Unknown agent.');
+  turnAgentBackOn(agent);
+  await runAvailabilityTick();
+  return { agent, availability: availabilityFacts().find((fact) => fact.agent === agent) };
 }));
 
 function requireAccountAgent(req) {
@@ -1524,6 +1536,9 @@ try {
 
 recoverInterruptedRuns();
 startScheduler();
+// feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can
+// take them. Its first look is now, after the interrupted runs were recovered.
+startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId) && releaseWaitingForAgent(projectId) });
 const dailyBackup = () => {
   try {
     backupDatabaseIfDue();

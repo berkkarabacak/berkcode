@@ -12,6 +12,8 @@ import { getTaskLevels } from './taskLevels.js';
 import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
 import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
 import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravityInfo.js';
+import { checkOpenRouterKey } from './openrouterApi.js';
+import { redact } from './redact.js';
 import { STAND_IN_AGENTS, parseStandInOrder } from '../public/js/availability.js';
 import { LEVELS } from '../public/js/taskLevels.js';
 
@@ -228,17 +230,20 @@ export function agentCandidateReady(agent, now = Date.now()) {
 const lastRefresh = new Map();
 /**
  * Starts a background status check for subscription agents whose cached status is missing or older than 10 minutes,
- * at most once per 10 minutes per agent. Never awaited. Only the availability watcher calls this.
+ * at most once per 10 minutes per agent. Never awaited by a run. Only the availability watcher calls this. Returns the
+ * checks it started (promises that never reject).
  */
 export function refreshStaleStatuses(now = Date.now()) {
+  const started = [];
   for (const agent of Object.keys(STATUS)) {
     const { age } = STATUS[agent];
     const accounts = accountsFor(agent);
     if (!accounts.length || !accounts.some((account) => age(extraAccountHome(account)) >= STATUS_REFRESH_MS)) continue;
     if (now - (lastRefresh.get(agent) ?? -Infinity) < STATUS_REFRESH_MS) continue;
     lastRefresh.set(agent, now);
-    subscriptionStatus(agent).catch(() => {});
+    started.push(subscriptionStatus(agent, { refresh: true }).catch(() => null));
   }
+  return started;
 }
 
 // ---------- Who takes the work ----------
@@ -343,4 +348,173 @@ export function availabilityFacts(now = Date.now()) {
     const instead = state.available || !auto || shortRest ? null : pickStandIn({ agent, home_agent: null, task_level: null }, now)?.agent ?? null;
     return { agent, available: state.available, reason: state.reason, until: iso(state.until), until_known: state.until_known, takes_new_work_instead: instead };
   });
+}
+
+// ---------- Plain words for Claude Code and the pages ----------
+
+/**
+ * "ChatGPT is out of usage until Wed 10 Dec, 09:00", "Claude reached its monthly cap until Fri 1 Jan, 00:00",
+ * "OpenRouter is out of credit (the app tries again today 23:00)".
+ */
+export function outageText(agent, state, tz, now = Date.now()) {
+  const when = untilText(state.until, tz, now);
+  if (state.reason === 'cap') return `${label(agent)} reached its monthly cap until ${when}`;
+  if (state.reason === 'credit') return `${label(agent)} is out of credit (the app tries again ${when})`;
+  if (state.until == null || !state.until_known) return `${label(agent)} is out of usage (reset time unknown; the app tries again ${when})`;
+  return `${label(agent)} is out of usage until ${when}`;
+}
+
+/**
+ * For a project just made with an agent that is out now: "ChatGPT is out of usage until …; Kimi will do this
+ * project's work until then." or "…; new messages will wait until then." Null while its agent is available.
+ */
+export function newProjectNote(project, now = Date.now()) {
+  const state = agentAvailability(project.agent, now);
+  if (state.available) return null;
+  const plan = plannedAgent(project, now);
+  const then = plan.swap === 'stand_in'
+    ? `${label(plan.agent)} will do this project's work until then.`
+    : getSetting('auto_stand_in') ? 'new messages will wait until then.' : 'its sessions will not start until then.';
+  return `${outageText(project.agent, state, project.timezone, now)}; ${then}`;
+}
+
+/** "Kimi is doing this project's work while ChatGPT is out of usage (until Wed 10 Dec, 09:00). It switches back by itself." */
+export function standInText(project, now = Date.now()) {
+  if (!project?.home_agent || project.home_agent === project.agent) return null;
+  const state = agentAvailability(project.home_agent, now);
+  if (state.available) {
+    return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} was out. ${label(project.home_agent)} is available again and takes the work back at the next session.`;
+  }
+  const why = state.reason === 'cap' ? 'reached its monthly cap' : state.reason === 'credit' ? 'is out of credit' : 'is out of usage';
+  const until = state.until == null ? '' : ` (until ${untilText(state.until, project.timezone, now)})`;
+  return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} ${why}${until}. It switches back by itself.`;
+}
+
+/** The projects whose work another agent does now: [{ id, name, home_agent, agent, since }]. */
+export function projectsOnStandIn() {
+  return db.prepare('SELECT id, name, home_agent, agent, stand_in_since AS since FROM projects WHERE home_agent IS NOT NULL AND home_agent != agent ORDER BY id').all();
+}
+
+// ---------- The availability watcher ----------
+// Every minute (RUNNER_AVAILABILITY_TICK_MS, read when it starts): notes which agents became available or not (with an
+// event and "agents-changed"), clears credit holds that ended, checks OpenRouter's key while it is out of credit,
+// refreshes the sign-in status of agents that may stand in, and lets messages that waited for an agent go.
+
+const OPENROUTER_RECHECK_MS = 30 * MINUTE;
+const WAITING_HEADS = db.prepare(`
+  SELECT q.project_id AS projectId FROM chat_queue q
+  WHERE q.id = (SELECT q2.id FROM chat_queue q2 WHERE q2.project_id = q.project_id ORDER BY q2.front DESC, q2.id LIMIT 1)
+    AND q.held_reason LIKE ?
+  ORDER BY q.project_id`);
+const anyWaitingRow = db.prepare('SELECT 1 FROM chat_queue WHERE held_reason LIKE ? LIMIT 1');
+const anyStandIn = db.prepare('SELECT 1 FROM projects WHERE home_agent IS NOT NULL LIMIT 1');
+const deleteExpiredHolds = db.prepare('DELETE FROM agent_holds WHERE until IS NOT NULL AND until <= ?');
+
+let watcherHooks = {};
+let watcherTimer = null;
+let soonTimer = null;
+let ticking = Promise.resolve();
+let timerBusy = false;
+let lastOpenRouterCheck = { setAt: null, at: 0 };
+
+/** Writes the events of agents whose availability changed since the last look, and tells the pages. */
+function noteChanges(now) {
+  const changes = noteAvailability(now);
+  for (const change of changes) {
+    if (change.available) recordAgentEvent('available_again', change.agent, { at: now });
+    // A credit outage has its event when the hold is set, a usage limit one per account (restAccount).
+    else if (change.reason === 'cap') recordAgentEvent('cap_reached', change.agent, { until: change.until, at: now });
+  }
+  if (changes.length) emit('agents-changed', { agents: changes.map((change) => change.agent) });
+  return changes;
+}
+
+/**
+ * OpenRouter only, at most every 30 minutes of a hold: a key with spending left again (limit_remaining a number above
+ * 0) ends the credit hold early. Unknown (null, a key without its own limit) never does: the hold runs to its end.
+ */
+async function recheckOpenRouter(now) {
+  const hold = activeHold('openrouter', now);
+  if (!hold) return false;
+  const last = lastOpenRouterCheck.setAt === hold.set_at ? lastOpenRouterCheck.at : 0;
+  if (now < Math.max(last, Date.parse(hold.set_at) || 0) + OPENROUTER_RECHECK_MS) return false;
+  lastOpenRouterCheck = { setAt: hold.set_at, at: now };
+  const key = await checkOpenRouterKey().catch(() => null);
+  if (!(key?.ok && typeof key.remaining === 'number' && key.remaining > 0)) return false;
+  return clearCreditHold('openrouter');
+}
+
+/**
+ * One look of the availability watcher. The first look only notes where every agent stands. `hooks.releaseWaiting`
+ * (projectId): lets the project's waiting messages go if an agent can take them now (runner.js, given by server.js).
+ * Returns { changes, released: [projectId] }.
+ */
+export async function availabilityTick({ now = Date.now(), hooks = watcherHooks } = {}) {
+  const changes = noteChanges(now);
+  if (deleteExpiredHolds.run(now).changes) emit('agents-changed', {});
+  if (await recheckOpenRouter(now)) changes.push(...noteChanges(Date.now()));
+  // Sign-in status for the agents that may take over, while some agent is out or messages wait for one.
+  const needed = STAND_IN_AGENTS.some((agent) => !agentAvailability(agent, now).available) ||
+    Boolean(anyWaitingRow.get(`${HELD_WAITING_PREFIX}%`)) || Boolean(anyStandIn.get());
+  if (needed) {
+    const refreshing = refreshStaleStatuses(now);
+    // When the statuses are in, look again (an agent may now take the waiting work).
+    if (refreshing.length && watcherTimer) Promise.allSettled(refreshing).then(() => tickSoon());
+  }
+  const released = [];
+  for (const { projectId } of WAITING_HEADS.all(`${HELD_WAITING_PREFIX}%`)) {
+    try {
+      if (hooks.releaseWaiting?.(projectId)) released.push(projectId);
+    } catch (err) {
+      console.error(redact(`The waiting messages of project ${projectId} could not be sent: ${err.message}`));
+    }
+  }
+  return { changes, released };
+}
+
+/** Runs one look, after the one that is running (if any). Errors are logged, never thrown. */
+export function runAvailabilityTick(options) {
+  const run = ticking.then(() => availabilityTick(options)).catch((err) => {
+    console.error(redact(`Availability check failed: ${err.message}`));
+    return { changes: [], released: [] };
+  });
+  ticking = run;
+  return run;
+}
+
+/** The watcher's own looks are skipped while one is still running (a slow OpenRouter check). */
+function timerTick() {
+  if (timerBusy) return;
+  timerBusy = true;
+  runAvailabilityTick().finally(() => { timerBusy = false; });
+}
+
+function tickSoon() {
+  if (!watcherTimer || soonTimer) return;
+  soonTimer = setTimeout(() => {
+    soonTimer = null;
+    timerTick();
+  }, 250);
+  soonTimer.unref?.();
+}
+
+/**
+ * Starts the watcher: one look now (after restart recovery), then every RUNNER_AVAILABILITY_TICK_MS (default a
+ * minute). `releaseWaiting(projectId)`: see availabilityTick.
+ */
+export function startAvailabilityWatcher({ releaseWaiting } = {}) {
+  stopAvailabilityWatcher();
+  watcherHooks = { releaseWaiting };
+  const ms = Math.max(50, Number(process.env.RUNNER_AVAILABILITY_TICK_MS) || 60_000);
+  watcherTimer = setInterval(timerTick, ms);
+  watcherTimer.unref?.();
+  return runAvailabilityTick();
+}
+
+export function stopAvailabilityWatcher() {
+  clearInterval(watcherTimer);
+  clearTimeout(soonTimer);
+  watcherTimer = null;
+  soonTimer = null;
+  watcherHooks = {};
 }

@@ -57,6 +57,9 @@ const {
   HELD_WAITING_PREFIX, agentAvailability, agentCandidateReady, agentHold, availabilityFacts, clearCreditHold, pickStandIn,
   plannedAgent, setCreditHold, turnAgentBackOn, untilText,
 } = availability;
+const { availabilityTick, outageText, newProjectNote, projectsOnStandIn, standInText } = availability;
+const { bus } = await import('../src/events.js');
+const { taskLevelFacts, resolveLevel, paidAgentStatus } = await import('../src/taskLevels.js');
 const { invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
 const { invalidateAntigravityStatus } = await import('../src/agents/antigravityInfo.js');
 const { makeBackup } = await import('../src/backup.js');
@@ -579,6 +582,196 @@ test('a restart during a stand-in keeps it and continues with the agent that had
   assert.deepEqual([now.agent, now.home_agent], ['kimi', 'codex']);
 });
 
+/**
+ * What the app's own watcher does: let a project's waiting messages go when nothing works on it. Only for the
+ * projects of the test at hand: messages that earlier tests left waiting stay as they are.
+ */
+const own = new Set();
+const hooks = { releaseWaiting: (id) => own.has(id) && !activeRunId(id) && releaseWaitingForAgent(id) };
+
+test('the watcher notes agents that are back, clears ended credit holds, and lets waiting messages go', async (t) => {
+  setSetting('stand_in_order', []);
+  const seen = [];
+  const listen = (event) => { if (event.type === 'agents-changed') seen.push(event.data); };
+  bus.on('event', listen);
+  t.after(() => bus.off('event', listen));
+  const p = project('kimi');
+  own.add(p.id);
+  rest('kimi', Date.now() + 2 * 86_400_000, true);
+  // The first look only notes where every agent stands; a later look sees what changed.
+  await availabilityTick({ hooks });
+  const waiting = sendMessage(p.id, 'Wait for Kimi. [fake:echo] back');
+  assert.equal(waiting.status, 'waiting');
+  const still = await availabilityTick({ hooks });
+  assert.deepEqual(still.released, [], 'Kimi is still out: nothing goes');
+  assert.equal(runsOf(p).length, 0);
+
+  const since = new Date().toISOString();
+  rest('kimi', null);
+  seen.length = 0;
+  const back = await availabilityTick({ hooks });
+  assert.deepEqual(back.released, [p.id]);
+  assert.ok(back.changes.some((change) => change.agent === 'kimi' && change.available));
+  assert.ok(seen.some((data) => data.agents?.includes('kimi')), 'the pages hear about it');
+  assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'available_again' AND agent = 'kimi' AND at >= ?").get(since));
+  const [run] = await settle(p);
+  assert.equal(run.status, 'success', run.error);
+  assert.equal(run.user_message, 'Wait for Kimi. [fake:echo] back');
+  assert.equal(queuedMessages(p.id).length, 0);
+  assert.deepEqual((await availabilityTick({ hooks })).changes.filter((change) => change.agent === 'kimi'), [], 'nothing changed since');
+
+  // A credit hold that ended is cleared; a monthly cap that is reached has its event.
+  db.prepare(`INSERT OR REPLACE INTO agent_holds (agent, reason, until, until_known, set_at, hold_minutes)
+    VALUES ('openrouter', 'credit', ?, 0, ?, 360)`).run(Date.now() - HOUR, new Date(Date.now() - 7 * HOUR).toISOString());
+  assert.ok(agentHold('openrouter'));
+  setSetting('budget_paused_month', currentMonthKey());
+  try {
+    await availabilityTick({ hooks });
+    assert.equal(agentHold('openrouter'), null);
+    assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'cap_reached' AND agent = 'claude' AND at >= ?").get(since));
+  } finally {
+    setSetting('budget_paused_month', '');
+  }
+  await availabilityTick({ hooks });
+});
+
+test('the watcher only lets waiting messages go at the head of an idle queue, in order', async () => {
+  setSetting('stand_in_order', []);
+  const p = project('kimi');
+  own.add(p.id);
+  rest('kimi', Date.now() + 2 * 86_400_000, true);
+  await availabilityTick({ hooks });
+  sendMessage(p.id, 'First [fake:echo] one');
+  sendMessage(p.id, 'Second [fake:echo] two');
+  // A message held for another reason (Stop) at the head is not let go by the watcher.
+  db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND text LIKE ?').run(runner.HELD_STOPPED, p.id, 'First%');
+  rest('kimi', null);
+  assert.deepEqual((await availabilityTick({ hooks })).released, []);
+  db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND text LIKE ?').run(`${HELD_WAITING_PREFIX}Kimi: out of usage.`, p.id, 'First%');
+  assert.deepEqual((await availabilityTick({ hooks })).released, [p.id]);
+  const runs = await settle(p);
+  assert.deepEqual(userTexts(runs), ['First [fake:echo] one', 'Second [fake:echo] two']);
+});
+
+test("OpenRouter's credit hold ends early only when its key shows spending left", async (t) => {
+  let remaining = null;
+  const keyApp = express();
+  keyApp.get('/api/v1/key', (req, res) => res.json({ data: { label: 'fixture', limit_remaining: remaining } }));
+  const keyServer = await new Promise((resolve) => {
+    const listener = keyApp.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  const base = process.env.RUNNER_OPENROUTER_BASE_URL;
+  process.env.RUNNER_OPENROUTER_BASE_URL = `http://127.0.0.1:${keyServer.address().port}/api/v1`;
+  setSetting('openrouter_key', 'sk-or-v1-fixture-never-used');
+  t.after(async () => {
+    process.env.RUNNER_OPENROUTER_BASE_URL = base;
+    setSetting('openrouter_key', '');
+    clearCreditHold('openrouter');
+    await new Promise((resolve) => keyServer.close(resolve));
+  });
+  clearCreditHold('openrouter');
+  setCreditHold('openrouter', { detail: 'No credit' }, Date.now() - 10 * MINUTE);
+  await availabilityTick({ hooks });
+  assert.ok(agentHold('openrouter'), 'not checked before 30 minutes');
+
+  clearCreditHold('openrouter');
+  setCreditHold('openrouter', { detail: 'No credit' }, Date.now() - 31 * MINUTE);
+  await availabilityTick({ hooks });
+  assert.ok(agentHold('openrouter'), 'a key without its own limit (null) says nothing about the credit: the hold stays');
+  assert.equal(agentAvailability('openrouter').reason, 'credit');
+
+  remaining = 0;
+  clearCreditHold('openrouter');
+  setCreditHold('openrouter', { detail: 'No credit' }, Date.now() - 32 * MINUTE);
+  await availabilityTick({ hooks });
+  assert.ok(agentHold('openrouter'), 'nothing left: the hold stays');
+
+  remaining = 4.5;
+  clearCreditHold('openrouter');
+  setCreditHold('openrouter', { detail: 'No credit' }, Date.now() - 33 * MINUTE);
+  const since = new Date().toISOString();
+  const { changes } = await availabilityTick({ hooks });
+  assert.equal(agentHold('openrouter'), null, 'spending left: OpenRouter takes new work again');
+  assert.equal(agentAvailability('openrouter').available, true);
+  assert.ok(changes.some((change) => change.agent === 'openrouter' && change.available));
+  assert.ok(db.prepare("SELECT 1 FROM agent_events WHERE kind = 'available_again' AND agent = 'openrouter' AND at >= ?").get(since));
+});
+
+test('task levels: caps, credit holds and rests count; who a new project gets now', async () => {
+  await ready('codex', 'kimi', 'antigravity');
+  const info = { codex: await subscriptionStatus('codex'), kimi: await subscriptionStatus('kimi'), antigravity: await subscriptionStatus('antigravity'), claude: paidAgentStatus('claude'), openrouter: paidAgentStatus('openrouter') };
+  const levels = {
+    hard: { agent: 'codex', model: '', effort: '', backup: 'kimi' },
+    medium: { agent: 'openrouter', model: '', effort: '', backup: '' },
+    easy: { agent: 'kimi', model: '', effort: '', backup: 'codex' },
+  };
+  let facts = taskLevelFacts(levels, info);
+  assert.deepEqual([facts.hard.ready, facts.hard.effective_agent, facts.hard.backup_ready], [true, 'codex', true]);
+
+  const now = Date.now();
+  rest('codex', now + 2 * HOUR, true);
+  const codexOut = { ...info, codex: await subscriptionStatus('codex') };
+  facts = taskLevelFacts(levels, codexOut);
+  assert.deepEqual([facts.hard.ready, facts.hard.effective_agent, facts.hard.backup_ready], [false, 'kimi', true]);
+  assert.equal(facts.hard.main_available_again_at, new Date(now + 2 * HOUR).toISOString());
+  assert.equal(facts.easy.backup_ready, false);
+
+  // Both out for now: a new project still gets the level's agent; another agent does its work meanwhile.
+  rest('kimi', now + 2 * HOUR, true);
+  const bothOut = { ...codexOut, kimi: await subscriptionStatus('kimi') };
+  facts = taskLevelFacts(levels, bothOut);
+  assert.deepEqual([facts.hard.effective_agent, facts.easy.effective_agent], ['antigravity', 'antigravity']);
+  setSetting('stand_in_order', []);
+  facts = taskLevelFacts(levels, bothOut);
+  assert.deepEqual([facts.hard.effective_agent, facts.hard.backup_ready], ['codex', false], 'no other agent: its own, and messages wait');
+  const choice = await resolveLevel('hard');
+  assert.deepEqual([choice.agent, choice.out], ['codex', true]);
+  setSetting('auto_stand_in', false);
+  await assert.rejects(resolveLevel('hard'), /Hard work goes to ChatGPT, which has no accounts with usage left .*Its backup Kimi has no accounts with usage left/);
+  assert.equal(taskLevelFacts(levels, bothOut).hard.effective_agent, undefined);
+  setSetting('auto_stand_in', true);
+
+  // OpenRouter out of credit is not ready; with no backup and nobody else, a new project's messages wait.
+  setSetting('openrouter_key', 'sk-or-v1-fixture-never-used');
+  try {
+    setCreditHold('openrouter', { detail: 'No credit' });
+    facts = taskLevelFacts(levels, { ...bothOut, openrouter: paidAgentStatus('openrouter') });
+    assert.equal(facts.medium.ready, false);
+    assert.equal(facts.medium.problem, 'OpenRouter is out of credit (Settings → OpenRouter).');
+    assert.equal(facts.medium.effective_agent, 'openrouter');
+    assert.ok(facts.medium.main_available_again_at);
+    assert.equal('backup_ready' in facts.medium, false);
+  } finally {
+    clearCreditHold('openrouter');
+    setSetting('openrouter_key', '');
+  }
+});
+
+test('words for an agent that is out, for a new project, and for a project on another agent', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', ['kimi']);
+  const at = Date.UTC(2026, 11, 10, 9, 0);
+  const from = Date.UTC(2026, 11, 7, 12, 0);
+  assert.equal(outageText('codex', { reason: 'usage', until: at, until_known: true }, 'UTC', from), 'ChatGPT is out of usage until Thu 10 Dec, 09:00');
+  assert.equal(outageText('claude', { reason: 'cap', until: at, until_known: true }, 'UTC', from), 'Claude reached its monthly cap until Thu 10 Dec, 09:00');
+  assert.equal(outageText('openrouter', { reason: 'credit', until: at }, 'UTC', from), 'OpenRouter is out of credit (the app tries again Thu 10 Dec, 09:00)');
+  assert.match(outageText('kimi', { reason: 'usage', until: at, until_known: false }, 'UTC', from), /^Kimi is out of usage \(reset time unknown; the app tries again /);
+
+  const p = project('codex');
+  assert.equal(newProjectNote(getProject(p.id)), null, 'ChatGPT is available');
+  rest('codex', Date.now() + 2 * 86_400_000, true);
+  assert.match(newProjectNote(getProject(p.id)), /^ChatGPT is out of usage until .+; Kimi will do this project's work until then\.$/);
+  setSetting('stand_in_order', []);
+  assert.match(newProjectNote(getProject(p.id)), /^ChatGPT is out of usage until .+; new messages will wait until then\.$/);
+
+  swapProjectAgent(p.id, { agent: 'kimi' });
+  assert.match(standInText(getProject(p.id)), /^Kimi is doing this project's work while ChatGPT is out of usage \(until .+\)\. It switches back by itself\.$/);
+  assert.ok(projectsOnStandIn().some((row) => row.id === p.id && row.home_agent === 'codex' && row.agent === 'kimi' && row.since));
+  swapProjectHome(p.id);
+  assert.equal(standInText(getProject(p.id)), null);
+  assert.equal(projectsOnStandIn().some((row) => row.id === p.id), false);
+});
+
 test('the app: a waiting message is accepted with 202, run_now waits, and a ticket waits for the agent', async (t) => {
   const port = 41000 + Math.floor(Math.random() * 8000);
   const dir = path.join(tmp, 'server');
@@ -641,7 +834,79 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
   assert.ok(sent.ticket);
   const again = await tool('wait_for_reply', { ticket: sent.ticket, wait_seconds: 1 });
   assert.equal(again.status, 'waiting_for_agent', 'not final: it starts by itself');
-  assert.match(again.note, /Do not send it again/);
+  assert.match(again.next, /starts by itself when ChatGPT is back, or when another agent can take it. Do not send it again./);
   const runs = await call('GET', `/api/projects/${p.id}/runs`).catch(() => null);
   if (Array.isArray(runs)) assert.equal(runs.length, 0);
+  const idle = await tool('wait_for_reply', { project: p.id, wait_seconds: 0 });
+  assert.equal(idle.waiting_for_agent, 2, 'two messages wait for ChatGPT; they are no work for now');
+
+  // status: ChatGPT is not ready, says why and until when, and that no other agent takes its work.
+  const status = await tool('status');
+  assert.equal(status.codex.ready, false);
+  assert.equal(status.codex.available, false);
+  assert.equal(status.codex.unavailable_reason, 'out of usage');
+  assert.ok(Date.parse(status.codex.available_again_at) > Date.now() + 86_400_000);
+  assert.equal(status.codex.takes_new_work_instead, undefined);
+  assert.match(status.codex.problem, /^ChatGPT is out of usage until /);
+  assert.equal(status.kimi.available, true);
+  assert.deepEqual(status.projects_on_stand_in, []);
+  assert.equal(status.task_levels.hard.ready, false);
+  assert.equal(status.task_levels.hard.effective_agent, 'kimi', "the backup gets a new hard project");
+  assert.equal(status.task_levels.hard.main_available_again_at, status.codex.available_again_at);
+  for (const [name, value] of Object.entries(status.codex)) assert.doesNotMatch(name, /token|secret|password|hash|masked|api_key/i, `${name}: ${value}`);
+
+  // A project made for ChatGPT now says what happens to its work.
+  const made = await tool('create_project', { name: 'Made while out', agent: 'codex', brief: 'A project made while ChatGPT is out of usage.' });
+  assert.equal(made.agent, 'codex');
+  assert.match(made.note, /^ChatGPT is out of usage until .+; new messages will wait until then\.$/);
+  const byLevel = await tool('create_project', { name: 'Hard while out', level: 'hard', brief: 'A hard project made while ChatGPT is out.' });
+  assert.equal(byLevel.agent, 'kimi');
+  assert.match(byLevel.note, /ChatGPT has no accounts with usage left, so its backup Kimi is selected/);
+
+  // Turn back on now: ChatGPT takes new work at once, and the waiting messages go, in order.
+  assert.equal((await call('POST', '/api/agents/nobody/turn-on', undefined, 404)).error, 'Unknown agent.');
+  const on = await call('POST', '/api/agents/codex/turn-on');
+  assert.equal(on.availability.available, true);
+  const done = await tool('wait_for_reply', { ticket: sent.ticket, wait_seconds: 60 });
+  assert.equal(done.status, 'done', JSON.stringify(done));
+  assert.equal(done.agent, undefined, "ChatGPT, the project's own agent, answered");
+  const history = await call('GET', `/api/projects/${p.id}/runs`);
+  const ran = (Array.isArray(history) ? history : history.runs).map((run) => run.user_message).filter(Boolean).reverse();
+  assert.equal(ran[0], 'Do this when you can.', 'the first waiting message went first');
+  const reading = new DatabaseSync(path.join(dir, 'data', 'app.db'));
+  try {
+    assert.ok(reading.prepare("SELECT 1 FROM agent_events WHERE kind = 'turned_on' AND agent = 'codex'").get());
+  } finally {
+    reading.close();
+  }
+
+  // Another agent stands in: the reply says so, and status, list_projects and get_project show it.
+  await call('PUT', '/api/settings', { stand_in_order: ['kimi'] });
+  await call('GET', '/api/agents?agent=kimi');
+  const restAgain = new DatabaseSync(path.join(dir, 'data', 'app.db'));
+  try {
+    restAgain.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'codex'").run(Date.now() + 2 * 86_400_000);
+  } finally {
+    restAgain.close();
+  }
+  const stand = await tool('send_message', { project: p.id, message: '[fake:echo] from the other agent', wait_seconds: 60 });
+  assert.equal(stand.status, 'done', JSON.stringify(stand));
+  assert.match(stand.reply, /from the other agent/);
+  assert.equal(stand.agent, 'kimi');
+  assert.match(stand.note, /^Kimi answered because ChatGPT, the project's own agent, is out of usage\. ChatGPT takes the work back by itself\.$/);
+  const after = await tool('status');
+  assert.equal(after.codex.takes_new_work_instead, 'kimi');
+  assert.deepEqual(after.projects_on_stand_in.map(({ id, name, home_agent, agent }) => ({ id, name, home_agent, agent })),
+    [{ id: p.id, name: 'Waiting app', home_agent: 'codex', agent: 'kimi' }]);
+  assert.ok(Date.parse(after.projects_on_stand_in[0].since));
+  const listed = (await tool('list_projects')).find((row) => row.id === p.id);
+  assert.deepEqual([listed.agent, listed.home_agent], ['kimi', 'codex']);
+  assert.equal((await tool('list_projects')).find((row) => row.id === made.id).home_agent, undefined);
+  const detail = await tool('get_project', { project: p.id });
+  assert.deepEqual([detail.agent, detail.home_agent], ['kimi', 'codex']);
+  assert.match(detail.agent_note, /^Kimi is doing this project's work while ChatGPT is out of usage \(until .+\)\. It switches back by itself\.$/);
+  const v1 = await fetch(`${base}/api/v1/overview`, { headers: await desktopScriptAuth(base) }).then((res) => res.json());
+  assert.equal(v1.agents.codex.ready, false);
+  assert.equal(v1.agents.codex.takes_new_work_instead, 'kimi');
+  assert.equal(v1.projects_on_stand_in[0].id, p.id);
 });

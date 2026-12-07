@@ -8,8 +8,22 @@ import {
   LEVELS, LEVEL_LABELS, MEANINGS, parseTaskLevels, taskAgent, taskBackupNote,
   taskDefaultModel, taskDefaultEffort, validTaskBackup, validTaskEffort, validTaskModel,
 } from '../public/js/taskLevels.js';
+// feat/agent-stand-in: agents out of usage or credit, and who would take a new project's work now.
+import { agentAvailability, plannedAgent } from './availability.js';
 
 export { LEVELS, MEANINGS };
+
+/** Problems that pass by themselves: another agent may do the work meanwhile (src/availability.js). */
+const OUT_FOR_NOW = new Set(['usage', 'cap', 'credit']);
+const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
+
+/** Why `agent` cannot take a new project's work now (agentProblem, or a credit hold), or null. */
+function levelProblem(agent, status, now = Date.now()) {
+  const problem = agentProblem(agent, status);
+  if (problem) return problem;
+  const state = agentAvailability(agent, now);
+  return state.available ? null : state.reason;
+}
 
 export const getTaskLevels = () => parseTaskLevels(getSetting('task_levels'));
 const badRequest = (message) => Object.assign(new Error(message), { status: 400 });
@@ -81,30 +95,61 @@ function problemWithSettings(agent, problem) {
   return `${label} ${AGENT_PROBLEMS[problem]} (Settings → ${label})`;
 }
 
-/** Choose an available agent and keep its status for reporting the defaults. */
+/**
+ * Choose an available agent and keep its status for reporting the defaults. An agent that is out of usage, at its
+ * monthly cap or out of credit counts as not ready. feat/agent-stand-in: when neither the level's agent nor its backup
+ * is ready, but the level's agent is only out for now, the project still gets it as its own agent (`out: true`):
+ * another agent does its work meanwhile, or its messages wait (create_project says which).
+ */
 export async function resolveLevel(level) {
   if (!LEVELS.includes(level)) throw badRequest('Choose hard, medium or easy.');
   const { agent, model, effort, backup } = getTaskLevels()[level];
   const status = await loadAgent(agent);
-  const problem = agentProblem(agent, status);
+  const problem = levelProblem(agent, status);
   if (!problem) return { agent, model, effort, status };
   const { label } = taskAgent(agent);
   const primary = `${LEVEL_LABELS[level]} work goes to ${label}, which ${AGENT_PROBLEMS[problem]} (Settings → ${label}).`;
+  let backupProblem = null;
+  if (backup) {
+    const backupStatus = await loadAgent(backup);
+    backupProblem = levelProblem(backup, backupStatus);
+    if (!backupProblem) return { agent: backup, model: '', effort: '', status: backupStatus, note: taskBackupNote(agent, backup, problem) };
+  }
+  if (OUT_FOR_NOW.has(problem) && getSetting('auto_stand_in')) return { agent, model, effort, status, out: true };
   if (!backup) throw badRequest(`${primary} Choose a backup in Settings → Task levels.`);
-  const backupStatus = await loadAgent(backup);
-  const backupProblem = agentProblem(backup, backupStatus);
-  if (backupProblem) throw badRequest(`${primary} Its backup ${problemWithSettings(backup, backupProblem)}.`);
-  return { agent: backup, model: '', effort: '', status: backupStatus, note: taskBackupNote(agent, backup, problem) };
+  throw badRequest(`${primary} Its backup ${problemWithSettings(backup, backupProblem)}.`);
 }
 
-export function taskLevelFacts(levels, info) {
+/**
+ * Who does the work of a project made at this level now: the level's agent, its backup, or (while the level's agent
+ * is only out for now) the agent that takes its work meanwhile, or the level's agent itself when its messages wait.
+ * Undefined when create_project would refuse.
+ */
+function effectiveAgent(level, entry, problem, backupProblem, now) {
+  if (!problem) return entry.agent;
+  if (entry.backup && !backupProblem) return entry.backup;
+  if (!OUT_FOR_NOW.has(problem) || !getSetting('auto_stand_in')) return undefined;
+  const project = { agent: entry.agent, model: entry.model || null, effort: entry.effort || null, task_level: level, home_agent: null, timezone: null };
+  return plannedAgent(project, now).agent;
+}
+
+export function taskLevelFacts(levels, info, now = Date.now()) {
   return Object.fromEntries(LEVELS.map((level) => {
     const { agent, model, effort, backup } = levels[level];
     const status = info[agent];
-    const problem = agentProblem(agent, status);
+    const problem = levelProblem(agent, status, now);
+    const backupProblem = backup ? levelProblem(backup, info[backup], now) : null;
+    const main = agentAvailability(agent, now);
     return [level, {
       agent, model: model || taskDefaultModel(status), effort: effort || taskDefaultEffort(agent, status, model),
-      backup, ready: !problem, ...(problem && { problem: `${problemWithSettings(agent, problem)}.` }), meaning: MEANINGS[level],
+      backup, ready: !problem, ...(problem && { problem: `${problemWithSettings(agent, problem)}.` }),
+      // feat/agent-stand-in: who a new project at this level gets now, and when the level's agent is back.
+      ...drop({
+        effective_agent: effectiveAgent(level, levels[level], problem, backupProblem, now),
+        main_available_again_at: main.available || main.until == null ? undefined : new Date(main.until).toISOString(),
+        backup_ready: backup ? !backupProblem : undefined,
+      }),
+      meaning: MEANINGS[level],
     }];
   }));
 }

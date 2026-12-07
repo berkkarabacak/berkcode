@@ -153,7 +153,10 @@ export function hasWaitingForAgent(projectId) {
   return Boolean(waitingForAgentRow.get(Number(projectId), WAITING_LIKE));
 }
 
-/** Lets the messages that wait for an agent go, if the project's work can run now. Returns whether it did. */
+/**
+ * Lets the messages that wait for an agent go, if the project's work can run now. Returns whether it did. While a
+ * session is working they only stop being held: that session hands them over in order, or the next one starts.
+ */
 export function releaseWaitingForAgent(projectId) {
   projectId = Number(projectId);
   if (stopping || !hasWaitingForAgent(projectId)) return false;
@@ -161,7 +164,7 @@ export function releaseWaitingForAgent(projectId) {
   if (!project || plannedAgent(project).waiting) return false;
   if (!releaseWaitingRows.run(projectId, WAITING_LIKE).changes) return false;
   queueChanged(projectId);
-  sendNextQueued(projectId);
+  if (!active.has(projectId)) sendNextQueued(projectId);
   return true;
 }
 

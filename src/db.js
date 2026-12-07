@@ -407,8 +407,9 @@ db.exec(`UPDATE projects SET paused_reason = REPLACE(paused_reason, 'then press 
   WHERE paused_reason LIKE '%then press "Resume schedule".%'`);
 
 // feat/agent-stand-in: an agent that is out of usage or credit takes no new work, and another agent stands in
-// (src/availability.js). agent_holds: a credit outage of Claude or OpenRouter (one row per agent; a row whose `until`
-// has passed is kept, so a new outage within a day doubles the hold). agent_events: what happened to each agent.
+// (src/availability.js). agent_holds: a credit outage of Claude or OpenRouter (one row per agent, cleared by the
+// availability watcher once its `until` has passed). agent_events: what happened to each agent (a new credit outage
+// within a day of the last one doubles the hold, read from its credit_out events).
 db.exec(`
 CREATE TABLE IF NOT EXISTS agent_holds (
   agent TEXT PRIMARY KEY, reason TEXT NOT NULL, until INTEGER, until_known INTEGER NOT NULL DEFAULT 0,
