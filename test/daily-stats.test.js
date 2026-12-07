@@ -24,6 +24,8 @@ const t = (text) => Date.parse(`2026-${text.replace(' ', 'T')}:00+03:00`);
 const iso = (text) => new Date(t(text)).toISOString();
 const MIN = 60_000;
 const NOW = t('12-05 12:00');
+// On 4 December the app was up 24 hours minus 95 minutes (see the history below).
+const UP_4_DEC = 24 * 60 * MIN - 95 * MIN;
 
 function project(name, agent) {
   const folder = path.join(tmp, 'projects', name);
@@ -363,19 +365,112 @@ test('a deleted project stays in the history and in the day\'s totals', () => {
   deleteProject(echo);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE project_id = ?').get(echo).n, 0);
   let rows = rowsOf('2026-12-04');
-  const kept = find(rows, echo, 'codex');
-  assert.deepEqual([kept.project_name, kept.sessions, kept.busy_ms, kept.cost_usd], ['Echo', 1, 20 * MIN, 0.5]);
-  // Later snapshots of that day keep its rows and still count them.
+  // The day was not in the history: only the project's own rows were written, marked and under the negative of its id.
+  assert.equal(find(rows, 0), undefined);
+  assert.equal(rows.some((r) => r.project_id === echo), false);
+  const kept = find(rows, -echo, 'codex');
+  assert.deepEqual([kept.project_name, kept.sessions, kept.busy_ms, kept.cost_usd, kept.deleted], ['Echo', 1, 20 * MIN, 0.5, 1]);
+  assert.deepEqual(JSON.parse(find(rows, -echo).busy_spans), [[t('12-04 11:00'), t('12-04 11:20')]]);
+  // Later snapshots of that day keep its rows and still count them, its busy time (11:00-11:20) too.
   ds.snapshotDay('2026-12-04', NOW + 5000);
   rows = rowsOf('2026-12-04');
-  assert.ok(find(rows, echo, 'codex'));
-  assert.ok(find(rows, echo), 'its project row stays too');
+  assert.ok(find(rows, -echo, 'codex'));
+  assert.ok(find(rows, -echo), 'its project row stays too');
   const app = find(rows, 0);
   assert.equal(app.sessions, 6);
   assert.equal(app.cost_usd, 0.5);
+  assert.equal(app.busy_ms, 165 * MIN, 'as busy as before the project was deleted');
+  assert.equal(app.idle_ms, UP_4_DEC - 165 * MIN);
   assert.equal(app.computed_at, new Date(NOW + 5000).toISOString());
   const report = ds.activityReport({ period: '7d', nowMs: NOW + 5000 });
   const gone = report.by_project.find((p) => p.project_id === echo);
   assert.deepEqual([gone.project, gone.deleted, gone.sessions, gone.cost_usd], ['Echo', true, 1, 0.5]);
+  assert.ok(gone.idle_hours > 20, 'its project row gives its idle time');
   assert.equal(report.totals.sessions, 8);
+  const day = report.days.find((d) => d.day === '2026-12-04');
+  assert.equal(day.idle_hours, Math.round((UP_4_DEC - 165 * MIN) / 36_000) / 100);
+  assert.equal(ds.activityReport({ period: '7d', projectId: echo, nowMs: NOW + 5000 }).totals.sessions, 1, 'its id still finds it');
+});
+
+test('a project that gets a deleted project\'s id again (from a backup) leaves the deleted one\'s rows alone', () => {
+  // A restore keeps a backup's project id when no project here ever had it. Echo had the highest id; with the id
+  // counter lost, that id is free again.
+  db.prepare("DELETE FROM sqlite_sequence WHERE name = 'projects'").run();
+  const folder = path.join(tmp, 'projects', 'Echo again');
+  fs.mkdirSync(folder, { recursive: true });
+  const again = createProject({ name: 'Echo again', folder, agent: 'codex' }, { id: echo, restoring: true }).id;
+  assert.equal(again, echo);
+  db.prepare('UPDATE projects SET created_at = ? WHERE id = ?').run(iso('11-20 08:00'), again);
+  addRun(again, 'codex', '12-04 21:00', 30, { cost_usd: 0.25, end_reason: 'success' });
+
+  ds.snapshotDay('2026-12-04', NOW + 6000);
+  let rows = rowsOf('2026-12-04');
+  const old = find(rows, -echo, 'codex');
+  const fresh = find(rows, echo, 'codex');
+  assert.deepEqual([old.project_name, old.sessions, old.cost_usd, old.deleted], ['Echo', 1, 0.5, 1]);
+  assert.deepEqual([fresh.project_name, fresh.sessions, fresh.cost_usd, fresh.deleted], ['Echo again', 1, 0.25, 0]);
+  let app = find(rows, 0);
+  assert.deepEqual([app.sessions, app.cost_usd, app.busy_ms], [7, 0.75, 195 * MIN]);
+  const report = ds.activityReport({ period: '7d', nowMs: NOW + 6000 });
+  const both = report.by_project.filter((p) => p.project_id === echo).map((p) => [p.project, p.deleted ?? false, p.sessions]);
+  assert.deepEqual(both.sort((a, b) => a[0].localeCompare(b[0])), [['Echo', true, 1], ['Echo again', false, 1]]);
+
+  // Deleted again: the day is complete and was computed after its session ended, so it is not computed again; its
+  // rows join the first Echo's under the same mark.
+  deleteProject(again);
+  rows = rowsOf('2026-12-04');
+  assert.equal(find(rows, 0).computed_at, new Date(NOW + 6000).toISOString(), 'a complete day is not computed again');
+  assert.equal(rows.some((r) => r.project_id === echo), false);
+  const merged = find(rows, -echo, 'codex');
+  assert.deepEqual([merged.project_name, merged.sessions, merged.success, merged.cost_usd, merged.busy_ms], ['Echo again', 2, 2, 0.75, 50 * MIN]);
+  assert.deepEqual(JSON.parse(merged.end_reasons), { success: 2 });
+  const project = find(rows, -echo);
+  assert.equal(project.busy_ms, 50 * MIN);
+  assert.equal(JSON.parse(project.busy_spans).length, 2);
+  ds.snapshotDay('2026-12-04', NOW + 7000);
+  app = find(rowsOf('2026-12-04'), 0);
+  assert.deepEqual([app.sessions, app.cost_usd, app.busy_ms], [7, 0.75, 195 * MIN]);
+});
+
+test('a kept project row without busy times adds its busy time, at most up to the time that is left', () => {
+  db.prepare("UPDATE daily_stats SET busy_spans = NULL WHERE day = '2026-12-04' AND project_id = ?").run(-echo);
+  ds.snapshotDay('2026-12-04', NOW + 8000);
+  let app = find(rowsOf('2026-12-04'), 0);
+  assert.equal(app.busy_ms, 195 * MIN, 'no overlap with the others: the same as with its busy times');
+  db.prepare("UPDATE daily_stats SET busy_ms = ? WHERE day = '2026-12-04' AND project_id = ? AND agent = ''").run(30 * 60 * MIN, -echo);
+  ds.snapshotDay('2026-12-04', NOW + 9000);
+  app = find(rowsOf('2026-12-04'), 0);
+  assert.deepEqual([app.busy_ms, app.idle_ms], [UP_4_DEC, 0], 'never busier than the app was up');
+});
+
+test('deleting a project computes again only the days that need it, and leaves its other days alone', () => {
+  const golf = project('Golf', 'kimi');
+  addRun(golf, 'kimi', '12-02 09:00', 10, { end_reason: 'success' });
+  addRun(golf, 'kimi', '12-03 10:00', 30, { end_reason: 'success' });
+  ds.snapshotDay('2026-12-02', NOW);
+  // 3 December was computed while Golf's session was still running.
+  ds.snapshotDay('2026-12-03', t('12-03 10:15'));
+  const before = Date.now();
+  deleteProject(golf);
+  const at = (day) => Date.parse(find(rowsOf(day), 0).computed_at);
+  assert.equal(at('2026-12-02'), NOW, 'complete, and computed after Golf\'s session ended');
+  assert.ok(at('2026-12-03') >= before, 'computed while its session ran: computed again');
+  assert.deepEqual([find(rowsOf('2026-12-03'), -golf, 'kimi').busy_ms, find(rowsOf('2026-12-02'), -golf, 'kimi').busy_ms], [30 * MIN, 10 * MIN]);
+});
+
+test('a day computed while one of its sessions was still running is computed again once it ends', async () => {
+  const late = addRun(alpha, 'kimi', '11-30 23:00', null, { status: 'running' });
+  ds.snapshotDay('2026-11-30', t('12-01 00:30'));
+  assert.ok(ds.daysDue(t('12-01 00:30')).includes('2026-11-30'), 'a session of that day still runs');
+  assert.equal(find(rowsOf('2026-11-30'), alpha, 'kimi').success, 0);
+  db.prepare("UPDATE runs SET status = 'success', ended_at = ?, duration_ms = ?, end_reason = 'success' WHERE id = ?").run(iso('12-01 01:00'), 120 * MIN, late);
+  assert.deepEqual(ds.daysDue(NOW), ['2026-11-30', '2026-12-05'], 'it ended after the day was computed (the app may have been off since)');
+  assert.equal(await ds.catchUpDays({ nowMs: NOW }), 2);
+  const detail = find(rowsOf('2026-11-30'), alpha, 'kimi');
+  assert.deepEqual([detail.sessions, detail.success, detail.busy_ms], [1, 1, 60 * MIN]);
+  assert.deepEqual(ds.daysDue(NOW), ['2026-12-05']);
+  // The hourly update looks at the last week too.
+  db.prepare("UPDATE daily_stats SET computed_at = ? WHERE day = '2026-11-30'").run(iso('12-01 00:30'));
+  ds.snapshotRecentDays(NOW);
+  assert.equal(find(rowsOf('2026-11-30'), 0).computed_at, iso('12-05 12:00'));
 });

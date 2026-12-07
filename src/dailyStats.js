@@ -6,7 +6,9 @@
 //   working), for every project that worked that day or in the 7 days before it;
 // - the app row (0, '', ''): the app's up and down time, the time no agent worked, and the sums of every detail row.
 // snapshotDay() rewrites a day's rows from runs, run_steps, the queue deliveries and app_events. Rows of deleted
-// projects stay (their runs are gone), and the app row keeps counting them. Days use the app's local time zone.
+// projects stay (their runs are gone), and the app row keeps counting them: their sums, and their busy times (a project
+// row keeps them in busy_spans). Those rows are marked (deleted = 1) and kept under the negative of the project's id,
+// so a project that gets the same id again (from a backup) has rows of its own. Days use the app's local time zone.
 import { db, now, transaction } from './db.js';
 import { redact } from './redact.js';
 import { usageRange } from './usage.js';
@@ -179,7 +181,7 @@ export function endReasonOf(run) {
 
 // Every run that started on the day or in the 7 days before it: the day's sessions, the runs still busy at its start,
 // and which projects count as active (eligible for idle time). Indexed by runs_started_at.
-const runsAround = db.prepare(`
+const RUN_ROWS = `
   SELECT r.id, r.project_id, p.name AS project_name, p.created_at AS project_created_at,
          COALESCE(r.agent, p.agent) AS agent, COALESCE(r.account_label, '') AS account_label,
          r.status, r.started_at, r.ended_at, r.duration_ms, r.agent_started_at, r.agent_ended_at, r.end_reason, r.error,
@@ -187,14 +189,17 @@ const runsAround = db.prepare(`
          r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cost_usd, r.changed_files,
          EXISTS (SELECT 1 FROM runs c WHERE c.restart_from = r.id) AS restarted
   FROM runs r JOIN projects p ON p.id = r.project_id
-  WHERE r.started_at >= ? AND r.started_at < ? AND r.status != 'skipped' AND COALESCE(r.agent, p.agent) != 'gemini'
-  ORDER BY r.started_at, r.id
-`);
+  WHERE r.status != 'skipped' AND COALESCE(r.agent, p.agent) != 'gemini'`;
+const runsAround = db.prepare(`${RUN_ROWS} AND r.started_at >= ? AND r.started_at < ? ORDER BY r.started_at, r.id`);
+// All of one project's sessions, read once when it is deleted (one query instead of one per day).
+const projectRunRows = db.prepare(`${RUN_ROWS} AND r.project_id = ? ORDER BY r.started_at, r.id`);
 const lastLog = db.prepare('SELECT ts FROM run_logs WHERE run_id = ? ORDER BY seq DESC LIMIT 1');
 const testSteps = db.prepare("SELECT COUNT(*) AS n FROM run_steps WHERE run_id = ? AND is_test = 1 AND COALESCE(status, '') != 'interrupted'");
 const deliveries = db.prepare('SELECT queued_at, delivered_at, held_ms FROM chat_queue_deliveries WHERE run_id = ?');
-const keptRows = db.prepare(`SELECT * FROM daily_stats WHERE day = ? AND project_id != 0 AND agent != ''
-  AND project_id NOT IN (SELECT id FROM projects)`);
+// The kept rows of deleted projects (detail and project rows): marked ones, and any whose project is gone but that were
+// not marked yet.
+const keptRows = db.prepare(`SELECT * FROM daily_stats WHERE day = ? AND project_id != 0
+  AND (deleted = 1 OR project_id NOT IN (SELECT id FROM projects))`);
 
 /**
  * When a run was busy: from its start for its duration. A running run counts up to now. An interrupted run without
@@ -231,7 +236,17 @@ const SUMS = ['setup_ms', 'tool_ms', 'model_ms', 'thinking_ms', 'test_ms', 'test
 const COLUMNS = ['day', 'project_id', 'project_name', 'agent', 'account_label', ...COUNTS, 'busy_ms', 'setup_ms', 'tool_ms', 'model_ms',
   'thinking_ms', 'test_ms', 'test_runs', 'queue_wait_ms', 'queue_waits', 'queue_wait_max_ms', 'idle_ms', 'app_up_ms', 'app_down_ms',
   'steps', 'tool_errors', 'input_tokens', 'output_tokens', 'reasoning_tokens', 'cost_usd', 'files_changed', 'timed_sessions',
-  'end_reasons', 'computed_at'];
+  'end_reasons', 'computed_at', 'busy_spans'];
+
+/** A project row's busy times ([start, end] ms pairs) as stored in busy_spans; null when none or unreadable. */
+function spansOf(row) {
+  try {
+    const spans = JSON.parse(row?.busy_spans ?? 'null');
+    return Array.isArray(spans) ? spans.filter((s) => Array.isArray(s) && s.length === 2 && s.every(Number.isFinite)) : null;
+  } catch {
+    return null;
+  }
+}
 
 const addTo = (row, field, value) => {
   if (value == null || value === '') return;
@@ -271,9 +286,11 @@ const isAppRow = (row) => Number(row.project_id) === 0 && row.agent === '' && ro
 
 /**
  * A day's rows, worked out from what the database holds now: `rows` (detail, project and app rows; the app row also
- * sums `kept`) and `kept` (the stored detail rows of projects deleted since). Nothing is written.
+ * counts `kept`) and `kept` (the stored detail and project rows of projects deleted since). Nothing is written.
+ * projectRuns: only the rows of the project these sessions are of (all its sessions, as projectRunRows reads them),
+ * without the app row and the kept rows.
  */
-export function computeDay(day, nowMs = Date.now()) {
+export function computeDay(day, nowMs = Date.now(), { projectRuns = null } = {}) {
   const { start, end } = dayBounds(day);
   const until = Math.min(end, nowMs);
   if (until <= start) return { rows: [], kept: [] };
@@ -281,7 +298,10 @@ export function computeDay(day, nowMs = Date.now()) {
   const details = new Map();
   const projects = new Map();
   const allBusy = [];
-  for (const run of runsAround.all(iso(start - ELIGIBLE_DAYS * DAY_MS), iso(end))) {
+  const from = iso(start - ELIGIBLE_DAYS * DAY_MS);
+  const to = iso(end);
+  const runs = projectRuns ? projectRuns.filter((r) => r.started_at >= from && r.started_at < to) : runsAround.all(from, to);
+  for (const run of runs) {
     const span = runSpan(run, nowMs);
     const project = projects.get(run.project_id) ?? { name: run.project_name, created: ms(run.project_created_at), busy: [] };
     projects.set(run.project_id, project);
@@ -328,21 +348,45 @@ export function computeDay(day, nowMs = Date.now()) {
     row.busy_ms = Math.round(row.busy_ms);
     rows.push(row);
   }
-  for (const [projectId, project] of projects) {
+  for (const [id, project] of projects) {
     const busy = clip(project.busy, start, until);
-    const from = Math.max(start, project.created ?? start);
-    const time = upDown(from, until, busy, nowMs, since);
+    const created = Math.max(start, project.created ?? start);
+    const time = upDown(created, until, busy, nowMs, since);
     rows.push({
-      ...emptyRow(day, projectId, project.name, '', ''),
+      ...emptyRow(day, id, project.name, '', ''),
       busy_ms: Math.round(total(busy)), idle_ms: time.idle, app_up_ms: time.up, app_down_ms: time.down,
+      // When it worked, so the app row stays right after the project is deleted (its runs go with it).
+      busy_spans: busy.length ? JSON.stringify(busy.map(([a, b]) => [Math.round(a), Math.round(b)])) : null,
     });
   }
+  if (projectRuns) return finish(rows, computedAt, []);
+
+  // Deleted projects' rows: their sums count, and their busy times join the union. A kept project row without busy
+  // times (written before they were kept) adds its busy time, at most up to the time that is left.
   const kept = keptRows.all(day);
-  const busy = clip(allBusy, start, until);
+  const keptSpans = [];
+  let keptBusyOnly = 0;
+  for (const row of kept.filter(isProjectRow)) {
+    const spans = spansOf(row);
+    if (spans) keptSpans.push(...spans);
+    else keptBusyOnly += Number(row.busy_ms) || 0;
+  }
+  const busy = clip([...allBusy, ...keptSpans], start, until);
   const time = upDown(start, until, busy, nowMs, since);
-  const app = { ...emptyRow(day, 0, null, '', ''), busy_ms: Math.round(total(busy)), idle_ms: time.idle, app_up_ms: time.up, app_down_ms: time.down };
-  sumInto(app, [...details.values(), ...kept]);
+  let busyMs = Math.round(total(busy));
+  if (keptBusyOnly > 0) {
+    const added = Math.min(keptBusyOnly, time.idle ?? Math.max(0, until - start - busyMs));
+    busyMs += added;
+    if (time.idle != null) time.idle -= added;
+  }
+  const app = { ...emptyRow(day, 0, null, '', ''), busy_ms: busyMs, idle_ms: time.idle, app_up_ms: time.up, app_down_ms: time.down };
+  sumInto(app, [...details.values(), ...kept.filter(isDetail)]);
   rows.push(app);
+  return finish(rows, computedAt, kept);
+}
+
+/** Rounds a day's fresh rows and stamps them with the time they were computed. */
+function finish(rows, computedAt, kept) {
   for (const row of rows) {
     for (const field of ['setup_ms', 'tool_ms', 'model_ms', 'thinking_ms', 'test_ms', 'queue_wait_ms']) if (row[field] != null) row[field] = Math.round(row[field]);
     if (row.cost_usd != null) row.cost_usd = Math.round(row.cost_usd * 1e6) / 1e6;
@@ -352,8 +396,11 @@ export function computeDay(day, nowMs = Date.now()) {
   return { rows, kept };
 }
 
-const deleteDay = db.prepare('DELETE FROM daily_stats WHERE day = ? AND (project_id = 0 OR project_id IN (SELECT id FROM projects))');
+// Marked rows (deleted = 1) are never deleted here: a project that got a deleted project's id again is another project.
+const deleteDay = db.prepare('DELETE FROM daily_stats WHERE day = ? AND deleted = 0 AND (project_id = 0 OR project_id IN (SELECT id FROM projects))');
+const deleteProjectDay = db.prepare('DELETE FROM daily_stats WHERE day = ? AND project_id = ? AND deleted = 0');
 const insertRow = db.prepare(`INSERT OR REPLACE INTO daily_stats (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`);
+const insertKept = db.prepare(`INSERT OR REPLACE INTO daily_stats (${COLUMNS.join(', ')}, deleted) VALUES (${COLUMNS.map(() => '?').join(', ')}, 1)`);
 
 /**
  * Rewrites a day's rows in one transaction: the rows of projects that still exist and the app row go, fresh ones
@@ -369,24 +416,38 @@ export function snapshotDay(day, nowMs = Date.now()) {
   }, 'IMMEDIATE');
 }
 
+/** Rewrites one project's rows of a day (not the app row), for a day the history does not hold yet. In a transaction. */
+function writeProjectDay(day, projectId, projectRuns, nowMs) {
+  const { rows } = computeDay(day, nowMs, { projectRuns });
+  deleteProjectDay.run(day, projectId);
+  for (const row of rows) insertRow.run(...COLUMNS.map((c) => row[c] ?? null));
+}
+
 let reported = false;
 function report(err) {
   if (!reported) console.error('The daily history could not be updated:', redact(err.message));
   reported = true;
 }
 
-/** The hourly update: yesterday (so it is complete after midnight) and today. Never throws. */
+/**
+ * The hourly update: yesterday (so it is complete after midnight), today, and any day of the week before that is due
+ * again (a session that ran past midnight ended since it was computed). Never throws.
+ */
 export function snapshotRecentDays(nowMs = Date.now()) {
   try {
     const today = dayKey(nowMs);
-    snapshotDay(previousDay(today), nowMs);
-    snapshotDay(today, nowMs);
+    const days = new Set([previousDay(today), today, ...daysDue(nowMs, ELIGIBLE_DAYS + 1)]);
+    for (const day of [...days].sort()) snapshotDay(day, nowMs);
   } catch (err) {
     report(err);
   }
 }
 
 const appRowsSince = db.prepare("SELECT day, computed_at FROM daily_stats WHERE project_id = 0 AND agent = '' AND account_label = '' AND day >= ?");
+// A session the day counts (it started on the day or in the 7 days before) that was still running when the day was
+// computed: it ended since, or it is running now.
+const endedSince = db.prepare(`SELECT 1 FROM runs WHERE started_at >= ? AND started_at < ?
+  AND (status = 'running' OR ended_at > ?) LIMIT 1`);
 
 const firstRunAt = db.prepare('SELECT MIN(started_at) AS at FROM runs');
 const firstEventAt = db.prepare('SELECT at FROM app_events ORDER BY id LIMIT 1');
@@ -401,8 +462,9 @@ function firstKnownDay() {
 }
 
 /**
- * The days of the last `days` (today included) whose app row is missing or was computed before the day ended. Days
- * before the app's first known day have nothing to compute: the report works them out as empty.
+ * The days of the last `days` (today included) whose app row is missing, was computed before the day ended, or was
+ * computed while one of the day's sessions was still running (it ended since, or still runs). Days before the app's
+ * first known day have nothing to compute: the report works them out as empty.
  */
 export function daysDue(nowMs = Date.now(), days = CATCH_UP_DAYS) {
   const first = firstKnownDay();
@@ -410,19 +472,22 @@ export function daysDue(nowMs = Date.now(), days = CATCH_UP_DAYS) {
   const keys = [];
   for (let day = dayKey(nowMs); keys.length < days && day >= first; day = previousDay(day)) keys.push(day);
   if (!keys.length) return [];
-  const computed = new Map(appRowsSince.all(keys.at(-1)).map((row) => [row.day, ms(row.computed_at)]));
+  const computed = new Map(appRowsSince.all(keys.at(-1)).map((row) => [row.day, row.computed_at]));
   return keys.reverse().filter((day) => {
     const at = computed.get(day);
-    return at == null || at < dayBounds(day).end;
+    const { start, end } = dayBounds(day);
+    if (ms(at) == null || ms(at) < end) return true;
+    return Boolean(endedSince.get(iso(start - ELIGIBLE_DAYS * DAY_MS), iso(end), at));
   });
 }
 
 /**
- * At start-up: brings the last 35 days up to date, one day per setImmediate so the app stays responsive. Resolves
- * with the number of days computed.
+ * At start-up: marks the rows of deleted projects that are not marked yet, and brings the last 35 days up to date,
+ * one day per setImmediate so the app stays responsive. Resolves with the number of days computed.
  */
 export function catchUpDays({ nowMs, days = CATCH_UP_DAYS } = {}) {
   let due;
+  keepDeletedProjectRows(); // rows of a project deleted while marking them failed
   try {
     due = daysDue(nowMs ?? Date.now(), days);
   } catch (err) {
@@ -447,19 +512,99 @@ export function catchUpDays({ nowMs, days = CATCH_UP_DAYS } = {}) {
   });
 }
 
-const projectRuns = db.prepare('SELECT id, status, started_at, ended_at, duration_ms, agent_ended_at, end_reason FROM runs WHERE project_id = ?');
+const appRowOf = db.prepare("SELECT computed_at FROM daily_stats WHERE day = ? AND project_id = 0 AND agent = '' AND account_label = ''");
+const projectRowOf = db.prepare("SELECT busy_ms, busy_spans FROM daily_stats WHERE day = ? AND project_id = ? AND agent = '' AND account_label = ''");
 
-/** Before a project is deleted (its runs go with it): every day it worked is written into the history. Never throws. */
+/**
+ * Before a project is deleted (its runs go with it): every day it worked is written into the history. A day the
+ * history holds complete, computed after the project's sessions of that day ended, is left as it is (only the
+ * project's own rows are written again when they lack its busy times). A day it does not hold yet gets only the
+ * project's own rows (the rest of the day is still in `runs`). Returns the number of days written. Never throws.
+ */
 export function snapshotProjectDays(projectId, nowMs = Date.now()) {
   try {
-    const days = new Set();
-    for (const run of projectRuns.all(Number(projectId))) {
+    const id = Number(projectId);
+    const runs = projectRunRows.all(id);
+    // Per day the project worked: when its last session of that day ended (Infinity: one still runs).
+    const lastEnd = new Map();
+    for (const run of runs) {
       const span = runSpan(run, nowMs);
       if (!span) continue;
-      for (const day of daysBetween(span[0], span[1])) days.add(day);
+      const ended = run.status === 'running' ? Infinity : Math.max(span[1], ms(run.ended_at) ?? span[1]);
+      for (const day of daysBetween(span[0], span[1])) lastEnd.set(day, Math.max(lastEnd.get(day) ?? -Infinity, ended));
     }
-    for (const day of [...days].sort()) snapshotDay(day, nowMs);
-    return days.size;
+    let written = 0;
+    const ownRows = [];
+    for (const day of [...lastEnd.keys()].sort()) {
+      const stored = appRowOf.get(day);
+      const at = ms(stored?.computed_at);
+      if (stored && at >= dayBounds(day).end && at >= lastEnd.get(day)) {
+        // Complete. Its project row needs its busy times too (rows written before they were kept have none).
+        const own = projectRowOf.get(day, id);
+        if (own && (own.busy_spans != null || !Number(own.busy_ms))) continue;
+        ownRows.push(day);
+      } else if (!stored) {
+        ownRows.push(day);
+      } else {
+        snapshotDay(day, nowMs);
+        written++;
+      }
+    }
+    if (ownRows.length) transaction(() => ownRows.forEach((day) => writeProjectDay(day, id, runs, nowMs)), 'IMMEDIATE');
+    return written + ownRows.length;
+  } catch (err) {
+    report(err);
+    return 0;
+  }
+}
+
+const orphanRows = db.prepare(`SELECT rowid AS row_id, * FROM daily_stats WHERE deleted = 0 AND project_id > 0
+  AND (? IS NULL OR project_id = ?) AND project_id NOT IN (SELECT id FROM projects)`);
+const keptTwin = db.prepare('SELECT rowid AS row_id, * FROM daily_stats WHERE day = ? AND project_id = ? AND agent = ? AND account_label = ?');
+const markRow = db.prepare('UPDATE daily_stats SET project_id = -project_id, deleted = 1 WHERE rowid = ?');
+const dropRow = db.prepare('DELETE FROM daily_stats WHERE rowid = ?');
+
+/** Two kept rows of the same day, project id, agent and account (a project id deleted twice) as one. */
+function mergeKept(a, b) {
+  const row = { ...emptyRow(a.day, a.project_id, b.project_name ?? a.project_name, a.agent, a.account_label), busy_ms: 0 };
+  sumInto(row, [a, b]);
+  const spansA = spansOf(a);
+  const spansB = spansOf(b);
+  const spans = merge([...(spansA ?? []), ...(spansB ?? [])]);
+  const exact = (spansA || !Number(a.busy_ms)) && (spansB || !Number(b.busy_ms));
+  row.busy_ms = exact ? Math.round(total(spans)) : (Number(a.busy_ms) || 0) + (Number(b.busy_ms) || 0);
+  row.busy_spans = spans.length ? JSON.stringify(spans) : null;
+  if (isProjectRow(a)) {
+    for (const field of ['app_up_ms', 'app_down_ms']) row[field] = a[field] == null && b[field] == null ? null : Math.max(Number(a[field]) || 0, Number(b[field]) || 0);
+    row.idle_ms = row.app_up_ms == null ? null : Math.max(0, row.app_up_ms - row.busy_ms);
+  }
+  row.end_reasons = Object.keys(row.end_reasons).length ? JSON.stringify(row.end_reasons) : null;
+  row.computed_at = [a.computed_at, b.computed_at].sort().at(-1);
+  return row;
+}
+
+/**
+ * After a project is deleted: its rows in the history are marked as kept (deleted = 1) and move to the negative of
+ * its id, so that they stay when a day is computed again, also once a project with the same id comes back from a
+ * backup. projectId null: every unmarked row of a project that is gone. Returns the number of rows. Never throws.
+ */
+export function keepDeletedProjectRows(projectId = null) {
+  try {
+    const id = projectId == null ? null : Number(projectId);
+    return transaction(() => {
+      const rows = orphanRows.all(id, id);
+      for (const row of rows) {
+        const twin = keptTwin.get(row.day, -row.project_id, row.agent, row.account_label);
+        if (!twin) {
+          markRow.run(row.row_id);
+          continue;
+        }
+        const merged = mergeKept(twin, { ...row, project_id: -row.project_id });
+        dropRow.run(row.row_id);
+        insertKept.run(...COLUMNS.map((c) => merged[c] ?? null));
+      }
+      return rows.length;
+    }, 'IMMEDIATE');
   } catch (err) {
     report(err);
     return 0;
@@ -689,10 +834,11 @@ export function activityReport({ period = '7d', projectId = null, agent = null, 
   });
   const perDay = history.filter(({ day }) => day >= periodDays[0]);
 
-  const wanted = (row) => isDetail(row) && (projectId == null || Number(row.project_id) === projectId) && (agent == null || row.agent === agent);
+  // A deleted project's rows are kept under the negative of its id: asking for its id finds them too.
+  const wanted = (row) => isDetail(row) && (projectId == null || Math.abs(Number(row.project_id)) === projectId) && (agent == null || row.agent === agent);
   const projectRow = (rows, id) => rows.find((row) => isProjectRow(row) && Number(row.project_id) === id) ?? null;
   // Up, down and idle time: the app's, or the project's when one is asked for; none for one agent.
-  const timeRowOf = (rows) => (agent != null ? null : projectId == null ? rows.find(isAppRow) ?? null : projectRow(rows, projectId));
+  const timeRowOf = (rows) => (agent != null ? null : projectId == null ? rows.find(isAppRow) ?? null : projectRow(rows, projectId) ?? projectRow(rows, -projectId));
   const allDetails = perDay.flatMap(({ rows }) => rows.filter(wanted));
   const sum = sumRows(allDetails);
   const names = new Map(projectNames.all().map((p) => [p.id, p.name]));
@@ -712,9 +858,9 @@ export function activityReport({ period = '7d', projectId = null, agent = null, 
     ...workFacts(sumRows(rows)),
   })).sort((a, b) => b.agent_hours - a.agent_hours || a.agent.localeCompare(b.agent));
   const byProject = groups((row) => Number(row.project_id)).map(([id, rows]) => compact({
-    project_id: id,
-    project: names.get(id) ?? rows.at(-1).project_name,
-    deleted: names.has(id) ? undefined : true,
+    project_id: Math.abs(id),
+    project: (id > 0 && names.get(id)) || rows.at(-1).project_name,
+    deleted: id > 0 && names.has(id) ? undefined : true,
     ...workFacts(sumRows(rows)),
     ...(agent == null ? timeFacts(perDay.map((d) => projectRow(d.rows, id)).filter(Boolean)) : {}),
   })).sort((a, b) => b.agent_hours - a.agent_hours || String(a.project).localeCompare(String(b.project)));

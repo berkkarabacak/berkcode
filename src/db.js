@@ -494,6 +494,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS daily_stats (
   reasoning_tokens INTEGER, queue_wait_max_ms INTEGER, timed_sessions INTEGER,
   PRIMARY KEY (day, project_id, agent, account_label)
 )`);
+// A project row's busy times ([start, end] in ms), so a day computed again after the project was deleted still counts
+// when it worked; and the mark of a deleted project's rows (kept under the negative of its id, never deleted).
+addColumnIfMissing('daily_stats', 'busy_spans', 'TEXT');
+addColumnIfMissing('daily_stats', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
 // A run's queue deliveries, for the daily history's queue waits.
 db.exec('CREATE INDEX IF NOT EXISTS chat_queue_deliveries_run ON chat_queue_deliveries(run_id)');
 
