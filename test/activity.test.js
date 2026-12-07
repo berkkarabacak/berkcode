@@ -173,6 +173,20 @@ test('token deltas: a counter that went down means the new reading is what was u
   assert.deepEqual(activity.addUsage({ input: 1 }, { input: 2, output: 3, reasoning: undefined }), { input: 3, output: 3 });
 });
 
+test('Claude\'s token counters come from modelUsage, summed over its models', async () => {
+  const { claudeUsage } = await import('../src/agents/claude.js');
+  const model = (fields) => ({ inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0,
+    costUSD: 0, contextWindow: 200_000, maxOutputTokens: 32_000, ...fields });
+  assert.deepEqual(claudeUsage({
+    'claude-opus': model({ inputTokens: 100, cacheCreationInputTokens: 10, cacheReadInputTokens: 50, outputTokens: 25, thinkingTokens: 5 }),
+    'claude-haiku': model({ inputTokens: 30, outputTokens: 6 }),
+  }), { input: 190, output: 31, cached: 50, reasoning: 5 });
+  assert.deepEqual(claudeUsage({ 'claude-opus': model({ inputTokens: 1, outputTokens: 2 }) }), { input: 1, output: 2, cached: 0 }, 'no thinking field: reasoning unknown');
+  assert.equal(claudeUsage({ 'claude-opus': model({}) }), null, 'the zeroed counters of a crash are no reading');
+  assert.equal(claudeUsage(undefined), null);
+  assert.equal(claudeUsage({}), null);
+});
+
 test('runEndReason maps how a run ended', () => {
   const r = activity.runEndReason;
   assert.equal(r({ status: 'success' }), 'success');
@@ -305,7 +319,7 @@ test('Antigravity: each tool call is a step', async () => {
   assertTimingParts(r);
 });
 
-test('Claude: tool steps from tool_use and tool_result, thinking, and the last result\'s token totals', async () => {
+test('Claude: tool steps from tool_use and tool_result, thinking, and the session\'s token totals from modelUsage', async () => {
   setSetting('api_key', 'sk-ant-fixture-only');
   const project = newProject('claude-activity', 'claude');
   const started = sendMessage(project.id, '[fake:activity] [fake:tools] [fake:think-ms=300] [fake:step-ms=400]');
@@ -326,8 +340,53 @@ test('Claude: tool steps from tool_use and tool_result, thinking, and the last r
   assert.equal(r.tool_errors, 1);
   assert.ok(r.test_ms >= 350);
   assert.ok(r.thinking_ms >= 250 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}`);
-  // Each result carries the session's running total: two turns of 160 input tokens are 320, not 160 + 320.
-  assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [320, 40, null, 100]);
+  // Tokens come from modelUsage, the session's running total (a result's `usage` is its own turn only): two turns of
+  // 160 input tokens are 320, not 160 + 320, nor the last turn's 160. The 5 thinking tokens are part of the output.
+  assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [320, 45, 5, 100]);
+  const saved = JSON.parse(getProject(project.id).session_usage_json);
+  assert.deepEqual(saved, { session: r.session_id, input: 320, output: 45, cached: 100, reasoning: 5 });
+
+  // The next run continues the session, whose counters carry on from the saved totals: only its own tokens count.
+  const next = sendMessage(project.id, '[fake:activity] a third turn');
+  await waitIdle(project.id);
+  const r2 = run(next.runId);
+  assert.equal(r2.status, 'success', r2.error);
+  assert.equal(r2.session_id, r.session_id);
+  assert.deepEqual([r2.input_tokens, r2.output_tokens, r2.reasoning_tokens, r2.cached_tokens], [160, 20, 0, 50]);
+
+  // Without a saved reading (the first run after the update that brings the activity log) a continued session's share
+  // is not known: its tokens stay empty, never the whole session's, and its reading is kept for the next run.
+  db.prepare('UPDATE projects SET session_usage_json = NULL WHERE id = ?').run(project.id);
+  const third = sendMessage(project.id, '[fake:activity] a fourth turn');
+  await waitIdle(project.id);
+  const r3 = run(third.runId);
+  assert.equal(r3.status, 'success', r3.error);
+  assert.equal(r3.session_id, r.session_id);
+  assert.deepEqual([r3.input_tokens, r3.output_tokens, r3.reasoning_tokens, r3.cached_tokens], [null, null, null, null]);
+  assert.equal(JSON.parse(getProject(project.id).session_usage_json).input, 640);
+  const fourth = sendMessage(project.id, '[fake:activity] a fifth turn');
+  await waitIdle(project.id);
+  assert.deepEqual([run(fourth.runId).input_tokens, run(fourth.runId).output_tokens], [160, 20]);
+});
+
+test('ChatGPT: a continued thread without a saved reading gets no tokens, and its reading is kept', async () => {
+  const project = newProject('codex-no-baseline', 'codex');
+  const first = sendMessage(project.id, '[fake:activity] first');
+  await waitIdle(project.id);
+  const r1 = run(first.runId);
+  assert.equal(r1.status, 'success', r1.error);
+  assert.deepEqual([r1.input_tokens, r1.output_tokens], [1200, 80]);
+  db.prepare('UPDATE projects SET session_usage_json = NULL WHERE id = ?').run(project.id);
+  const second = sendMessage(project.id, '[fake:activity] second');
+  await waitIdle(project.id);
+  const r2 = run(second.runId);
+  assert.equal(r2.status, 'success', r2.error);
+  assert.equal(r2.session_id, r1.session_id);
+  assert.deepEqual([r2.input_tokens, r2.output_tokens, r2.reasoning_tokens, r2.cached_tokens], [null, null, null, null]);
+  assert.equal(JSON.parse(getProject(project.id).session_usage_json).input, 2400);
+  const third = sendMessage(project.id, '[fake:activity] third');
+  await waitIdle(project.id);
+  assert.deepEqual([run(third.runId).input_tokens, run(third.runId).output_tokens], [1200, 80]);
 });
 
 test('OpenRouter: a tool call is a step, and every request\'s tokens are added up', async () => {
@@ -360,6 +419,8 @@ test("Claude: a subagent's own tool calls are not steps of their own", async () 
   assert.equal(logsOf(r.id).some((l) => l.content === '$ ls'), false);
   assert.equal(r.tool_calls, 1);
   assert.ok(r.tool_ms >= 150, `tool ${r.tool_ms}`);
+  // The subagent's tokens (its own model in modelUsage) count with the main loop's.
+  assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [160 + 30, 20 + 6, null, 50]);
 });
 
 // ---------- How the times nest ----------

@@ -15,11 +15,24 @@ if (!fs.existsSync(state)) fs.writeFileSync(state, '');
 const send = (message) => process.stdout.write(JSON.stringify({ session_id: sessionId, ...message }) + '\n');
 
 // activity markers: thinking, three tool calls in one message whose results come back in another order (one failed,
-// one a to-do list), and a result whose usage is the session's running total (kept in the session file, so a resumed
-// session carries on counting).
+// one a to-do list), and a result like the real SDK's: `usage` is the main loop's last turn only, `modelUsage` the
+// session's running total per model, a Task subagent's model included (kept in the session file, so a resumed session
+// carries on counting from its saved totals).
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let activity = false;
 const TURN_USAGE = { input_tokens: 100, cache_creation_input_tokens: 10, cache_read_input_tokens: 50, output_tokens: 20 };
+const MAIN_MODEL = 'claude-fake-main';
+const SUBAGENT_MODEL = 'claude-fake-small';
+function addModelUsage(totals, model, { input = 0, cacheWrite = 0, cacheRead = 0, output = 0, thinking = 0 }) {
+  const m = totals[model] ?? { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0,
+    webSearchRequests: 0, costUSD: 0, contextWindow: 200_000, maxOutputTokens: 32_000 };
+  m.inputTokens += input;
+  m.cacheCreationInputTokens += cacheWrite;
+  m.cacheReadInputTokens += cacheRead;
+  m.outputTokens += output + thinking; // thinking tokens are part of the output tokens
+  if (thinking || m.thinkingTokens != null) m.thinkingTokens = (m.thinkingTokens ?? 0) + thinking;
+  totals[model] = m;
+}
 async function activityTurn(text) {
   const think = Number(text.match(/\[fake:think-ms=(\d+)\]/)?.[1] ?? 0);
   const stepMs = Number(text.match(/\[fake:step-ms=(\d+)\]/)?.[1] ?? 0);
@@ -49,11 +62,14 @@ async function activityTurn(text) {
     send({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'Found README.md' }] } });
   }
   const saved = fs.readFileSync(state, 'utf8');
-  const before = saved ? JSON.parse(saved) : {};
-  const usage = Object.fromEntries(Object.entries(TURN_USAGE).map(([k, v]) => [k, (before[k] ?? 0) + v]));
-  fs.writeFileSync(state, JSON.stringify(usage));
+  const modelUsage = saved ? JSON.parse(saved) : {};
+  const thinking = think ? 5 : 0;
+  addModelUsage(modelUsage, MAIN_MODEL, { input: 100, cacheWrite: 10, cacheRead: 50, output: 20, thinking });
+  if (text.includes('[fake:subagent]')) addModelUsage(modelUsage, SUBAGENT_MODEL, { input: 30, output: 6 });
+  fs.writeFileSync(state, JSON.stringify(modelUsage));
   send({ type: 'assistant', message: { content: [{ type: 'text', text: 'Activity done.' }] }, parent_tool_use_id: null });
-  send({ type: 'result', subtype: 'success', result: 'Activity done.', is_error: false, num_turns: 1, total_cost_usd: 0, usage });
+  send({ type: 'result', subtype: 'success', result: 'Activity done.', is_error: false, num_turns: 1, total_cost_usd: 0,
+    usage: { ...TURN_USAGE, output_tokens: TURN_USAGE.output_tokens + thinking }, modelUsage });
 }
 
 for await (const line of readline.createInterface({ input: process.stdin })) {

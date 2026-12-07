@@ -78,12 +78,30 @@ function agentEnv() {
   };
 }
 
-// feat/activity-log: a result's token counts ({input, output, cached}; the API does not report reasoning tokens apart).
-const claudeUsage = (usage) => {
-  if (!usage || typeof usage.output_tokens !== 'number') return null;
-  const cached = usage.cache_read_input_tokens ?? 0;
-  return { input: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + cached, output: usage.output_tokens, cached };
-};
+// feat/activity-log: the session's token counters from a result's modelUsage, summed over its models. modelUsage covers
+// every model call of the session (the main loop, Task subagents, compaction) and is a running total: each result
+// carries the total so far, and a resumed session starts from the totals its transcript saved. (A result's `usage` is
+// the main loop's last turn only.) input = fresh + cache writes + cache reads; cached = cache reads; reasoning = the
+// thinking tokens (part of output), when the CLI records them. null: no reading (none, or the zeroed counters of a
+// crash or start-up error).
+const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+export function claudeUsage(modelUsage) {
+  const models = modelUsage && typeof modelUsage === 'object' ? Object.values(modelUsage) : [];
+  const total = { input: 0, output: 0, cached: 0 };
+  let reasoning = null;
+  let read = false;
+  for (const model of models) {
+    if (!model || typeof model.outputTokens !== 'number') continue;
+    read = true;
+    const cached = num(model.cacheReadInputTokens);
+    total.input += num(model.inputTokens) + num(model.cacheCreationInputTokens) + cached;
+    total.output += num(model.outputTokens);
+    total.cached += cached;
+    if (typeof model.thinkingTokens === 'number') reasoning = (reasoning ?? 0) + num(model.thinkingTokens);
+  }
+  if (!read || total.input + total.output === 0) return null;
+  return reasoning == null ? total : { ...total, reasoning };
+}
 const THINKING_BLOCKS = new Set(['thinking', 'redacted_thinking']);
 
 const outcomeOf = (result) => {
@@ -176,7 +194,7 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
         if (msg.type === 'result') {
           r.results.push(msg);
           // The session's counters so far: each result carries the running total, so the last one counts.
-          r.usage = claudeUsage(msg.usage) ?? r.usage;
+          r.usage = claudeUsage(msg.modelUsage) ?? r.usage;
           steps.closeOpen();
           const next = !ctx.stopReason && outcomeOf(msg) === 'success' ? onTurnEnd() : null;
           lastEventAt = Date.now();
@@ -214,10 +232,13 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
   out.turns = r.results.reduce((sum, x) => sum + (x.num_turns ?? 0), 0);
   const last = r.results.at(-1);
   if (last && typeof last.total_cost_usd === 'number') out.costTotal = last.total_cost_usd;
-  // feat/activity-log: this run's tokens. A resumed session's counters may include the runs before it.
+  // feat/activity-log: this run's tokens. A resumed session's counters include the runs before it: those are taken off
+  // with the reading saved at the end of the last run. Without that reading (the first run after an update that brought
+  // the activity log) this run's own share is not known; its reading is kept for the next run.
   if (r.usage && r.sessionId) {
-    const before = resumedSession && usageBaseline?.session === r.sessionId ? usageBaseline : null;
-    out.usage = usageSince(r.usage, before);
+    const before = usageBaseline && [r.sessionId, resumeId].includes(usageBaseline.session) ? usageBaseline : null;
+    if (resumedSession && !before) out.usageUnknown = true;
+    else out.usage = usageSince(r.usage, resumedSession ? before : null);
     out.sessionUsage = { session: r.sessionId, ...r.usage };
   }
   const main = r.results[0];

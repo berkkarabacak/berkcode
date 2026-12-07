@@ -386,7 +386,10 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       const thread = turn.threadId ?? threadId;
       if (turn.usage && thread) {
         const previous = threadTotals.get(thread) ?? (usageBaseline?.session === thread ? usageBaseline : null);
-        out.usage = addUsage(out.usage ?? {}, usageSince(turn.usage, previous));
+        // A continued thread without the reading from the end of the last run (the first run after an update that
+        // brought the activity log): its counters hold the earlier runs too, so this run's share is not known.
+        if (!previous && thread === resumeId) out.usageUnknown = true;
+        else out.usage = addUsage(out.usage ?? {}, usageSince(turn.usage, previous));
         threadTotals.set(thread, turn.usage);
         out.sessionUsage = { session: thread, ...turn.usage };
       }

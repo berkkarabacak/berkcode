@@ -197,6 +197,8 @@ export function createSteps({ runId, projectId, ctx = null }) {
   const thinking = [];
   const idle = [];
   const usage = {};
+  // An agent call whose tokens are not known makes the run's tokens unknown (NULL), not a part counted as the whole.
+  let usageUnknown = false;
   let sessionUsage;
   let unkeyed = 0;
   let promptedWindow = -1;
@@ -314,10 +316,11 @@ export function createSteps({ runId, projectId, ctx = null }) {
       if (window && window[1] == null) window[1] = at;
       steps.closeOpen(at);
       if (result?.usage) addUsage(usage, result.usage);
+      if (result?.usageUnknown) usageUnknown = true;
       if (result && result.sessionUsage !== undefined) sessionUsage = result.sessionUsage;
     },
     facts() {
-      return { windows: windows.map(([a, b]) => [a, b ?? Date.now()]), thinking: [...thinking], idle: [...idle], usage: { ...usage }, sessionUsage };
+      return { windows: windows.map(([a, b]) => [a, b ?? Date.now()]), thinking: [...thinking], idle: [...idle], usage: usageUnknown ? {} : { ...usage }, sessionUsage };
     },
   };
   return steps;
