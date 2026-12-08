@@ -474,7 +474,9 @@ export function guestAllows(method, requestPath, query = {}) {
  */
 export function mountGuestLimits(app) {
   app.use((req, res, next) => {
-    if (req.headers.authorization !== undefined) return next();
+    // A valid token for /api/mcp or /api/v1 (checked by mountResourceAuth) is never a guest's. Any other Authorization
+    // header changes nothing here: the session cookie decides, so adding a header cannot get past these limits.
+    if (req.accessToken || req.oauthGrant) return next();
     const session = req.session ?? sessionOf(req);
     if (session?.role !== 'guest') return next();
     req.session = session;

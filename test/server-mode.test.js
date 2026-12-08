@@ -496,6 +496,18 @@ test('the guest demo login: guests look at everything but change, download and s
     assert.equal(res.status, 403, `${method} ${url}: ${res.status} ${res.text.slice(0, 120)}`);
     assert.match(res.json.error, /view-only demo login/);
   }
+  // An Authorization header next to the guest's cookie must not get past the limits (it used to skip them).
+  for (const authorization of ['Bearer nonsense', 'Basic eDp5']) {
+    for (const [method, url, body] of [
+      ['PUT', `/api/projects/${project.id}`, { name: 'Changed by a guest' }],
+      ['PUT', '/api/settings', { default_max_minutes: 7 }],
+      ['DELETE', `/api/projects/${project.id}`, {}],
+      ['GET', '/api/backup', undefined],
+    ]) {
+      const res = await call(web, method, url, { cookie: guest, body, headers: { Authorization: authorization } });
+      assert.equal(res.status, 403, `${method} ${url} with ${authorization.split(' ')[0]}: ${res.status} ${res.text.slice(0, 120)}`);
+    }
+  }
   assert.equal((await call(web, 'GET', '/api/projects', { cookie: owner })).json.filter((p) => p.name === 'Guest demo').length, 1, 'nothing was changed');
   const voice = (name, args = {}) => call(web, 'POST', '/api/voice/tool', { cookie: guest, body: { name, arguments: args, session_id: 'guest-voice' } });
   assert.equal((await voice('get_settings')).status, 200, 'the voice assistant answers guests');
