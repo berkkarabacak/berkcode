@@ -53,6 +53,20 @@
         </aside>
       </div>
     </main>
+    <button class="icon-btn voice-mic" id="voice-mic" type="button" aria-label="Start voice assistant" title="Talk to the assistant" aria-controls="voice-panel" aria-expanded="false" data-icon="mic"></button>
+    <section class="voice-panel" id="voice-panel" aria-label="Voice assistant" hidden>
+      <header class="voice-panel-header">
+        <div><strong>Assistant</strong><span class="voice-state" id="voice-state" role="status">Ready</span></div>
+        <button class="icon-btn" id="voice-close" type="button" aria-label="Close assistant panel" title="Close panel" data-icon="x"></button>
+      </header>
+      <div class="voice-messages" id="voice-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+      <p class="voice-empty muted small" id="voice-empty">Tap the microphone and ask for a change, or type below.</p>
+      <form class="voice-form" id="voice-form">
+        <label class="sr-only" for="voice-input">Message the assistant</label>
+        <input id="voice-input" name="message" type="text" maxlength="2000" autocomplete="off" placeholder="Type to the assistant…" />
+        <button class="icon-btn" id="voice-send" type="submit" aria-label="Send to assistant" title="Send" data-icon="send"></button>
+      </form>
+    </section>
   </div>
   <dialog class="search-dialog" id="search-dialog" aria-label="Search projects and chats">
     <div class="search-dialog-bar">

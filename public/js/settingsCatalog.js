@@ -82,7 +82,8 @@ export const SETTINGS_PAGES = {
       row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
       row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
       row('monthly-cap', 'Monthly cap', 'At this amount OpenAI API takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, its sessions pause.', { keywords: 'USD budget spending' }),
-      row('spending', 'Spent this month', 'Estimated from Codex token usage and public model prices.', { keywords: 'cost usage credit estimate' }),
+      row('voice-minutes', 'Voice minutes per day', 'How long the voice assistant may listen and speak each day. 0 turns voice off; typed assistant messages use the same allowance.', { keywords: 'voice assistant microphone realtime minutes daily limit' }),
+      row('spending', 'Spent this month', 'Estimated from Codex and Realtime token usage and public model prices.', { keywords: 'cost usage credit estimate voice' }),
     ],
   },
   openrouter: {

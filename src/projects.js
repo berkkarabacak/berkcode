@@ -33,7 +33,7 @@ export function resolveFolder(stored) {
 }
 
 /**
- * The agents a project can use. The agent is chosen when a project is created; the owner cannot change it. While it is
+ * The agents a project can use. The owner chooses one at creation; the confirmed voice tool can change it later. While it is
  * out of usage or credit, another agent may do the work for a while (swapProjectAgent; home_agent is the own agent).
  */
 export const AGENTS = {
@@ -61,9 +61,9 @@ const ALL_EFFORTS = new Set(Object.values(EFFORTS).flatMap(({ options }) => opti
 /** Agents covered by a subscription: no dollar budget, and their model is resolved when a session starts. */
 export const isSubscription = (agent) => projectAgent(agent)?.billing === 'subscription';
 
-// Columns the owner may change after creation. "agent" is deliberately not here.
+// Columns the owner may change after creation. The ordinary Setup route still removes "agent"; the voice action allows it.
 const COLUMNS = [
-  'name', 'folder', 'task_prompt', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
+  'name', 'folder', 'task_prompt', 'agent', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
   'fresh_every', 'turn_limit', 'budget_usd', 'max_minutes',
   // feat/idle-projects: when nothing waits, continue the plan by itself (src/keepGoing.js).
   'keep_going',
@@ -197,10 +197,10 @@ export function createProject(data, { id = null, restoring = false } = {}) {
 }
 
 export function updateProject(id, data) {
-  const current = 'effort' in data || 'model' in data ? getProject(id) : null;
+  const current = 'effort' in data || 'model' in data || 'agent' in data ? getProject(id) : null;
   // feat/agent-stand-in: while another agent stands in, the owner's model and effort are for the project's own agent.
   const away = Boolean(current?.home_agent);
-  const agent = away ? current.home_agent : current?.agent;
+  const agent = data.agent ?? (away ? current.home_agent : current?.agent);
   const sets = [];
   const values = [];
   for (const key of COLUMNS) {
@@ -208,6 +208,9 @@ export function updateProject(id, data) {
       sets.push(`${away && (key === 'model' || key === 'effort') ? `home_${key}` : key} = ?`);
       values.push(serialize(key, data[key], agent));
     }
+  }
+  if ('agent' in data && current && data.agent !== current.agent) {
+    sets.push('session_id = NULL', 'session_account_id = NULL', 'runs_on_session = 0', 'home_agent = NULL', 'home_model = NULL', 'home_effort = NULL', 'stand_in_since = NULL');
   }
   if ('enabled' in data && data.enabled) {
     sets.push('paused_reason = NULL', 'consecutive_failures = 0');

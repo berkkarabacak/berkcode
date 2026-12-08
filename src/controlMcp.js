@@ -269,7 +269,7 @@ function newTicket({ kind, projectId, runId = null, queueId = null }) {
   return { id, kind, projectId, runId, queueId };
 }
 
-async function sendMessageTicket(p, { message, new_chat }, helpers) {
+export async function sendMessageTicket(p, { message, new_chat }, helpers) {
   const text = message.trim();
   if (!text) throw new Error('The message is empty.');
   // Starting the agent needs it to be ready; a message that only joins the queue does not.

@@ -57,6 +57,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 /* The web version (server mode) and the app on one's own computer show a few different things. */
 body:not(.server-mode) .server-only { display: none !important; }
 body.server-mode .desktop-only { display: none !important; }
@@ -262,7 +263,7 @@ body.sorting, body.sorting * { cursor: grabbing !important; }
 .side-folder-head.drop-flash { animation: drop-flash .9s ease-out; }
 @keyframes drop-flash { from { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); } }
 
-.app-topbar { display: flex; align-items: center; flex: 0 0 auto; gap: 7px; min-height: 48px; padding: 5px 14px; border-bottom: 1px solid var(--border); }
+.app-topbar { display: flex; align-items: center; flex: 0 0 auto; gap: 7px; min-height: 48px; padding: 5px 54px 5px 14px; border-bottom: 1px solid var(--border); }
 .top-project-controls { display: flex; align-items: center; flex: 1; gap: 5px; min-width: 0; }
 .top-session {
   display: flex;
@@ -284,6 +285,53 @@ body.sorting, body.sorting * { cursor: grabbing !important; }
 .top-session .ic { transform: rotate(90deg); }
 .top-tabs { display: flex; gap: 2px; padding-left: 6px; border-left: 1px solid var(--border); }
 .app-topbar .icon-btn { display: inline-flex; align-items: center; }
+.voice-mic { position: fixed; z-index: 65; top: 7px; right: 14px; flex-shrink: 0; background: var(--bg); }
+.voice-mic.listening { color: var(--accent-dark); background: var(--accent-soft); animation: voice-pulse 1.8s ease-in-out infinite; }
+.voice-mic.connecting { color: var(--muted); animation: voice-pulse 1s ease-in-out infinite; }
+.voice-mic[data-availability="unavailable"]:not(.listening) { color: var(--amber); }
+@keyframes voice-pulse { 50% { box-shadow: 0 0 0 5px var(--accent-soft); } }
+.voice-panel {
+  position: fixed;
+  z-index: 60;
+  top: 54px;
+  right: 14px;
+  display: flex;
+  flex-direction: column;
+  width: min(370px, calc(100vw - 28px));
+  max-height: min(560px, calc(100dvh - 68px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 12px 36px var(--shadow);
+}
+.voice-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 10px 9px 14px; border-bottom: 1px solid var(--border); }
+.voice-panel-header > div { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.voice-state { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-messages { display: flex; flex-direction: column; gap: 9px; min-height: 0; padding: 12px; overflow-y: auto; overscroll-behavior: contain; }
+.voice-messages:empty { display: none; }
+.voice-empty { margin: 0; padding: 14px; }
+.voice-entry { max-width: 92%; }
+.voice-entry.user { align-self: flex-end; padding: 7px 10px; border-radius: 10px 10px 2px 10px; background: var(--bubble); }
+.voice-entry.assistant { align-self: flex-start; }
+.voice-speaker { display: block; margin-bottom: 2px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.voice-entry p, .voice-card p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.voice-link { display: inline-block; margin-top: 5px; font-size: 13px; }
+.voice-card { padding: 10px 11px; border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--side); }
+.voice-card.applied { border-left-color: var(--green); }
+.voice-card.undone { border-left-color: var(--muted); }
+.voice-card strong { font-size: 13px; }
+.voice-card p { margin-top: 4px; }
+.voice-card-state { display: block; margin-top: 6px; color: var(--green); font-size: 11px; }
+.voice-form { display: flex; gap: 7px; padding: 10px; border-top: 1px solid var(--border); }
+.voice-form input { flex: 1; min-width: 0; }
+.voice-form .icon-btn { flex-shrink: 0; }
+@media (max-width: 600px) {
+  .voice-mic { right: 8px; }
+  .voice-panel { top: 50px; right: 8px; width: calc(100vw - 16px); max-height: calc(100dvh - 58px); }
+  .voice-messages { max-height: 45dvh; }
+}
+@media (prefers-reduced-motion: reduce) { .voice-mic.listening, .voice-mic.connecting { animation: none; box-shadow: 0 0 0 3px var(--accent-soft); } }
 .top-tabs [aria-pressed="true"], #panel-tabs [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-dark); }
 .top-note { padding: 5px 15px; border-bottom: 1px solid var(--border); background: var(--side); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .top-note.bad { color: var(--red); }
@@ -340,7 +388,7 @@ body.sorting, body.sorting * { cursor: grabbing !important; }
   }
   .side-open .sidebar { left: 0; visibility: visible; box-shadow: 4px 0 24px var(--shadow); }
   .side-open .side-backdrop { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 30; }
-  .app-topbar { padding: 5px 8px; gap: 3px; }
+  .app-topbar { padding: 5px 48px 5px 8px; gap: 3px; }
   .top-project-controls { gap: 3px; }
   .top-tabs { padding-left: 3px; }
 }

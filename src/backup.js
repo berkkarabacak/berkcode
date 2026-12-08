@@ -45,6 +45,7 @@ export const PORTABLE_SETTINGS = {
   openrouter_default_budget_usd: 'Budget per run (OpenRouter)',
   openai_monthly_cap_usd: 'Monthly budget cap for OpenAI API',
   openai_default_budget_usd: 'Budget per run (OpenAI API)',
+  voice_minutes_per_day: 'Voice assistant minutes per day',
   stuck_minutes: 'Stop a stuck run after (minutes without any sign of work)',
   loop_repeats: 'Stop a run that does the same thing (times in a row)',
   catch_up_missed: 'Run once at startup if a scheduled run was missed',

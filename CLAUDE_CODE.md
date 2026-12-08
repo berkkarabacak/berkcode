@@ -87,6 +87,17 @@ counts. Run lists default to 20 sessions and allow at most 100. Usage periods ar
 or `90d`, optionally for one `project` (its id) or one `agent`. Its slowest steps give only their kind and length,
 never their text.
 
+## Voice assistant
+
+The signed-in browser has a microphone and a text-capable assistant panel on every page, including the mobile Settings index. It uses OpenAI Realtime with the saved OpenAI API key, which is never sent to the browser. `src/voice.js` owns the server routes and `public/js/voice.js` owns WebRTC, captions, change cards, navigation and immediate UI refreshes.
+
+- `POST /api/voice/session` mints a temporary Realtime credential for `gpt-realtime` with the Marin voice. It refuses requests without browser sign-in, without a saved key, after the OpenAI monthly cap, or after the daily voice allowance. The response contains only `ephemeral_token` and `expires_at`.
+- `POST /api/voice/tool` accepts only `get_status`, `get_settings`, `list_projects`, `get_project`, `propose_change`, `apply_change`, `undo_last_change` and `open_page`. It never accepts a caller-supplied implementation or arbitrary route.
+- `propose_change` only validates and stores a five-minute proposal. `apply_change` requires that proposal's ID in the same browser/conversation scope and applies it once after the owner's spoken confirmation. Undo stores the old settings, complete task-level entry, project fields, sidebar folder or browser appearance.
+- Voice changes call the existing settings/project/message/availability functions rather than duplicating their validation. A confirmed voice proposal may change a project's own agent (the ordinary Setup and MCP routes still refuse that); changing it resets the incompatible agent session and keeps model/effort in the undo snapshot.
+- Keys, passwords, tokens, account authentication, deletion, backup restore and project-file undo are refused. Project creation and sending messages are deliberately not reversible by voice.
+- `POST /api/voice/usage` records elapsed Europe/Istanbul days in `voice_usage` and estimated Realtime cost in `openai_spending`. `voice_minutes_per_day` defaults to 30; 0 disables the assistant. The existing OpenAI monthly cap includes voice cost. `RUNNER_OPENAI_BASE_URL` also overrides the client-secret endpoint for tests; `test/voice.test.js` and `test/voice-ui.test.js` never call real OpenAI.
+
 ## 2. How the app works
 
 - **Project:** a folder that one agent works in, plus that agent's memory, which carries over between sessions:

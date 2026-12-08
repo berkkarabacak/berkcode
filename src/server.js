@@ -38,6 +38,7 @@ import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailability
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
+import { mountVoice } from './voice.js';
 import {
   listEntries, getEntry, memoryStore, searchMemory, entryHistory, historyVersion, ensureStandardEntries,
   exportMemory, importMemory, normalizePath, MemoryError,
@@ -450,8 +451,8 @@ app.delete('/api/settings/openai', wrap(() => {
   return { masked: '' };
 }));
 
-app.put('/api/settings', wrap(async (req) => {
-  const body = req.body ?? {};
+async function updateSettingsFromBody(input) {
+  const body = { ...(input ?? {}) };
   if (Object.hasOwn(body, 'task_levels')) body.task_levels = JSON.stringify(await validateTaskLevels(body.task_levels));
   // The web version has no Windows start-up, no icon next to the clock and a fixed port.
   if (SERVER_MODE) for (const key of ['start_with_windows', 'tray_icon', 'port']) delete body[key];
@@ -481,7 +482,9 @@ app.put('/api/settings', wrap(async (req) => {
   if ('tray_icon' in body && getSetting('tray_icon')) startTray();
   emit('projects-changed', {});
   return uiSettings();
-}));
+}
+
+app.put('/api/settings', wrap((req) => updateSettingsFromBody(req.body)));
 
 app.post('/api/settings/test-key', wrap(async (req) => testKey(String(req.body?.api_key || '').trim() || getSetting('api_key'))));
 
@@ -549,13 +552,14 @@ app.get('/api/agents', wrap(async (req) => {
 
 // feat/agent-stand-in: "Turn back on now" (the owner's Settings page): the agent takes new work again at once, also
 // the work of its projects that another agent does meanwhile. Clears its rests and its credit hold.
-app.post('/api/agents/:agent/turn-on', wrap(async (req) => {
-  const { agent } = req.params;
+async function turnOnAgent(agent) {
   if (!STAND_IN_AGENTS.includes(agent)) throw httpError(404, 'Unknown agent.');
   turnAgentBackOn(agent);
   await runAvailabilityTick();
   return { agent, availability: availabilityFacts().find((fact) => fact.agent === agent) };
-}));
+}
+
+app.post('/api/agents/:agent/turn-on', wrap((req) => turnOnAgent(req.params.agent)));
 
 function requireAccountAgent(req) {
   const { agent } = req.params;
@@ -787,17 +791,26 @@ app.get('/api/projects/:id', wrap(async (req) => {
 }));
 
 /** Changes a project's settings (its Setup tab, or Claude Code). Returns its summary. */
-async function updateProjectFromBody(current, input) {
+async function updateProjectFromBody(current, input, { allowAgentChange = false } = {}) {
   const body = { ...input };
+  const changingAgent = allowAgentChange && 'agent' in body && body.agent !== current.agent;
+  if (changingAgent && current.home_agent) throw httpError(400, 'Wait until the project’s own agent is back before changing its agent.');
+  if (changingAgent && activeRunId(current.id)) throw httpError(409, 'The project is working right now. Change its agent when the session has ended.');
+  if (changingAgent && !Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose a known agent for this project.');
   // feat/agent-stand-in: while another agent does the project's work, the settings are for the project's own agent
   // (updateProject stores its model and effort for when it is back).
-  const own = current.home_agent
+  const own = changingAgent
+    ? { agent: body.agent, model: body.model ?? null, effort: body.effort ?? '' }
+    : current.home_agent
     ? { agent: current.home_agent, model: current.home_model, effort: current.home_effort }
     : { agent: current.agent, model: current.model, effort: current.effort };
-  if ('agent' in body && body.agent !== current.agent && body.agent !== own.agent) {
+  if (!allowAgentChange && 'agent' in body && body.agent !== current.agent && body.agent !== own.agent) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
-  delete body.agent;
+  if (changingAgent) {
+    body.model ??= null;
+    body.effort ??= '';
+  } else delete body.agent;
   // feat/idle-projects: "keep going" starts sessions by itself, like the schedule.
   if (body.enabled || body.keep_going) checkProjectCanRun(current);
   await checkAgentOptions(own.agent, body, own.effort);
@@ -1425,6 +1438,12 @@ mountControlMcp(app, { ensureAgentReady, projectSummary, runRow, createProjectFr
 // ---------- Read-only REST API for scripts and other agents ----------
 
 mountPublicApi(app, { wrap, requireProject, projectSummary, runRow });
+
+// ---------- Voice assistant (OpenAI Realtime; only signed-in browser sessions) ----------
+
+mountVoice(app, {
+  wrap, projectSummary, createProjectFromBody, updateProjectFromBody, ensureAgentReady, turnOnAgent, updateSettingsFromBody,
+});
 
 // ---------- Website preview: the project's own files, as the web version's "Open website" ----------
 

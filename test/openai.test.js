@@ -24,7 +24,7 @@ process.env.RUNNER_DATA_DIR = data;
 process.env.RUNNER_PROJECTS_DIR = path.join(temp, 'projects');
 process.env.RUNNER_SERVER = '';
 process.env.RUNNER_AUTO_STAND_IN = 'off';
-const { openAiUsageCost, openAiProblem } = await import('../src/openaiApi.js');
+const { openAiUsageCost, openAiRealtimeUsageCost, openAiProblem } = await import('../src/openaiApi.js');
 const { redact } = await import('../src/redact.js');
 const { db: parentDb } = await import('../src/db.js');
 
@@ -190,6 +190,13 @@ test('price calculation uses cached tokens and conservative fallbacks; errors an
   assert.equal(openAiProblem(429, { code: 'rate_limit_exceeded', message: 'Rate limit reached' }).code, 'rate_limit');
   assert.equal(openAiProblem(429, { code: 'insufficient_quota' }).code, 'credit');
   assert.equal(openAiProblem(401).code, 'auth');
+  const realtimeCatalog = { models: [{ id: 'gpt-realtime', input_price: 4, cached_input_price: 0.4, output_price: 16, audio_input_price: 32, audio_output_price: 64 }] };
+  const realtime = await openAiRealtimeUsageCost({
+    input_token_details: { text_tokens: 200, audio_tokens: 800, cached_tokens_details: { text_tokens: 50 } },
+    output_token_details: { text_tokens: 20, audio_tokens: 80 },
+  }, 60, realtimeCatalog);
+  assert.ok(Math.abs(realtime - 0.03166) < 1e-12);
+  assert.equal(await openAiRealtimeUsageCost({}, 60, { models: [] }), 0.60, 'unknown Realtime pricing uses the conservative minute rate');
   assert.equal(redact(`${key} and sk-proj-fixture-only-openai`), '[REDACTED] and [REDACTED]');
 });
 
