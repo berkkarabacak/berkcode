@@ -7,6 +7,8 @@ import {
 import { answeredNote, onStandIn, ownAgent, waitsForAgent } from './availability.js';
 // feat/idle-projects: the standard "Continue the plan" message (the Usage page's button sends it too).
 import { CONTINUE_PLAN_MESSAGE } from './idle.js';
+// feat/activity-log: step durations, a group's tool time and the live working line.
+import { logStepKind, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, workingStepText } from './activity.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
@@ -270,12 +272,20 @@ function addTurn(run, { prepend = false } = {}) {
   const turns = $('#turns', view.el);
   if (prepend) turns.prepend(el);
   else turns.append(el);
-  const turn = { run, el, body: $('.turn-body', el), end: $('.turn-end', el), lastSeq: 0, group: null };
+  const turn = {
+    run, el, body: $('.turn-body', el), end: $('.turn-end', el), lastSeq: 0, group: null,
+    // feat/activity-log: step records by log line, the step rows shown, the newest step, and the step that waits for
+    // the next line to estimate its time.
+    steps: stepTimesOf(run), rows: new Map(), live: null, gap: null,
+  };
   view.turns.set(run.id, turn);
   for (const e of run.logs ?? []) appendEntry(turn, e);
   for (const e of view.pending.get(run.id) ?? []) appendEntry(turn, e);
   view.pending.delete(run.id);
-  if (run.status !== 'running') closeGroup(turn);
+  if (run.status !== 'running') {
+    closeGroup(turn);
+    closeStepTimes(turn);
+  }
   renderTurnEnd(turn);
   renderGitHubCard();
   return turn;
@@ -284,8 +294,18 @@ function addTurn(run, { prepend = false } = {}) {
 function updateTurn(run) {
   const turn = view.turns.get(run.id);
   turn.run = run;
+  for (const [seq, step] of stepTimesOf(run)) turn.steps.set(seq, step);
   for (const e of run.logs ?? []) appendEntry(turn, e);
-  if (run.status !== 'running') closeGroup(turn);
+  const groups = new Set();
+  for (const entry of turn.rows.values()) {
+    showStepTime(turn, entry, { summary: false });
+    groups.add(entry.group);
+  }
+  for (const g of groups) showGroupSummary(g);
+  if (run.status !== 'running') {
+    closeGroup(turn);
+    closeStepTimes(turn);
+  }
   renderTurnEnd(turn);
   renderGitHubCard();
   return turn;
@@ -301,6 +321,7 @@ function dividerHtml(run) {
 function appendEntry(turn, e) {
   if (e.seq <= turn.lastSeq) return;
   turn.lastSeq = e.seq;
+  noteNextLine(turn, e);
   if (STEP_TYPES.has(e.type)) {
     addStep(turn, e);
     return;
@@ -332,17 +353,10 @@ function entryHtml(turn, e) {
   }
 }
 
+const SUMMARY_COUNT = { edit: 'edited', command: 'commands', read: 'read', search: 'searches', web: 'searches', memory: 'memory' };
 export function summarizeSteps(entries) {
   const counts = { edited: 0, commands: 0, read: 0, searches: 0, memory: 0, other: 0 };
-  for (const entry of entries) {
-    const line = String(entry.content ?? '').split('\n')[0].trim();
-    if (/^(?:Edit|MultiEdit|Write|Changed|Create|Wrote|Edited|Delete|Removed)\b/i.test(line)) counts.edited++;
-    else if (/^(?:\$|PS>)/.test(line) || /^(?:Bash|Shell|PowerShell)\b/i.test(line)) counts.commands++;
-    else if (/^Read\b/i.test(line)) counts.read++;
-    else if (/^(?:Search|Grep|Find files|Web search|Fetch)\b/i.test(line)) counts.searches++;
-    else if (entry.type === 'memory' || /^Memory\b/i.test(line)) counts.memory++;
-    else counts.other++;
-  }
+  for (const entry of entries) counts[SUMMARY_COUNT[logStepKind(entry)] ?? 'other']++;
   const parts = [];
   if (counts.edited) parts.push(`edited ${counts.edited} file${counts.edited === 1 ? '' : 's'}`);
   if (counts.commands) parts.push(`ran ${counts.commands} command${counts.commands === 1 ? '' : 's'}`);
@@ -372,12 +386,18 @@ function addStep(turn, e) {
   const text = relativize(e.content, view.project.folder);
   if (e.type === 'tool' || e.type === 'memory') {
     const [first, ...rest] = text.split('\n');
-    g.entries.push({ type: e.type, content: first });
     const row = document.createElement('div');
     row.className = `step ${e.type}`;
-    row.innerHTML = `<span class="step-dot"></span><span class="step-text">${esc(first)}</span>${rest.length ? `<pre class="step-more">${esc(rest.join('\n'))}</pre>` : ''}`;
+    row.innerHTML = `<span class="step-dot"></span><span class="step-text">${esc(first)}</span><span class="step-time"></span>${rest.length ? `<pre class="step-more">${esc(rest.join('\n'))}</pre>` : ''}`;
     g.list.append(row);
     g.last = row;
+    // feat/activity-log: the step's time comes from its record, else from the gap to the next log line.
+    const entry = { type: e.type, content: first, seq: e.seq, startMs: Date.parse(e.ts), endMs: null, ms: null, exact: false, kind: logStepKind({ type: e.type, content: first }), row, group: g };
+    g.entries.push(entry);
+    turn.rows.set(e.seq, entry);
+    turn.live = entry;
+    showStepTime(turn, entry, { summary: false });
+    if (entry.ms == null && !turn.steps.get(e.seq)) turn.gap = entry;
   } else {
     const long = text.length > 200 || text.split('\n').length > 3;
     const out = document.createElement(long ? 'details' : 'div');
@@ -385,7 +405,60 @@ function addStep(turn, e) {
     out.innerHTML = long ? `<summary>${esc(text.split('\n')[0].slice(0, 120))} …</summary><pre>${esc(text)}</pre>` : `<pre>${esc(text)}</pre>`;
     (g.last ?? g.list).append(out);
   }
-  $('.steps-label', g.box).textContent = summarizeSteps(g.entries);
+  showGroupSummary(g);
+}
+
+/** A steps group's folded summary: what it did and, when known, how long its steps took ("Ran 3 commands · 2m 10s"). */
+function showGroupSummary(g) {
+  const label = $('.steps-label', g.box);
+  if (label) label.textContent = summarizeSteps(g.entries) + stepsTimeSuffix(g.entries);
+}
+
+// ---------- Step times (feat/activity-log) ----------
+
+/** Shows a step row's time: its record's duration, else the estimate; refreshes its group's summary. */
+function showStepTime(turn, entry, { summary = true } = {}) {
+  const step = turn.steps.get(entry.seq);
+  if (step) {
+    entry.kind = step.kind ?? entry.kind;
+    if (step.startMs != null) entry.startMs = step.startMs;
+    if (step.ms != null) Object.assign(entry, { ms: step.ms, endMs: step.endMs, exact: true });
+  }
+  const { text, title } = stepTimeText(entry);
+  const cell = $('.step-time', entry.row);
+  if (cell && cell.textContent !== text) {
+    cell.textContent = text;
+    cell.title = title;
+  }
+  if (summary) showGroupSummary(entry.group);
+}
+
+/**
+ * A new log line: the step waiting for it gets its estimated time (the gap to this line), and the newest step counts
+ * as ended once a line that is not a step comes after it (its output, or the agent's reply).
+ */
+function noteNextLine(turn, e) {
+  const at = Date.parse(e.ts);
+  if (!Number.isFinite(at)) return;
+  const waiting = turn.gap;
+  turn.gap = null;
+  if (waiting && !waiting.exact && waiting.ms == null && !turn.steps.get(waiting.seq)) {
+    Object.assign(waiting, { ms: Math.max(0, at - waiting.startMs), endMs: at });
+    showStepTime(turn, waiting);
+  }
+  if (turn.live && turn.live.endMs == null && e.type !== 'tool' && e.type !== 'memory') turn.live.endMs = at;
+}
+
+/** A finished run: the last step without a record ends when the agent stopped; nothing is live any more. */
+function closeStepTimes(turn) {
+  const end = Date.parse(turn.run.agent_ended_at ?? turn.run.ended_at ?? '');
+  const waiting = turn.gap;
+  turn.gap = null;
+  turn.live = null;
+  if (waiting && waiting.ms == null && Number.isFinite(end)) {
+    Object.assign(waiting, { ms: Math.max(0, end - waiting.startMs), endMs: end });
+    showStepTime(turn, waiting);
+  }
 }
 
 /** Ends the current steps group; it folds up unless the owner opened or closed it by hand. */
@@ -518,8 +591,14 @@ function renderWorking() {
   const tick = () => {
     const el = $('.working-time', box);
     if (el) el.textContent = fmtDuration(Date.now() - since);
+    // feat/activity-log: what the newest step is doing, or how long since it ended.
+    const step = $('.working-step', box);
+    if (step) {
+      step.textContent = workingStepText(turn.live);
+      step.hidden = !step.textContent;
+    }
   };
-  box.innerHTML = `<div class="working"><span class="spinner"></span><span>${agentLabel(turn.run.agent ?? view.project.agent)} is working</span><span class="working-time"></span></div>`;
+  box.innerHTML = `<div class="working"><span class="spinner"></span><span>${agentLabel(turn.run.agent ?? view.project.agent)} is working</span><span class="working-time"></span><span class="working-step" hidden></span></div>`;
   tick();
   view.timer = setInterval(tick, 1000);
 }
@@ -816,6 +895,24 @@ export function chatOnLog(entry) {
   if (!view.pending.has(entry.runId)) view.pending.set(entry.runId, []);
   const lines = view.pending.get(entry.runId);
   if (lines.length < 5000) lines.push(entry);
+}
+
+/** feat/activity-log: a step ended (SSE 'step'): its row shows how long it took, and the working line knows. */
+export function chatOnStep(ev) {
+  if (!view || ev?.projectId !== view.projectId || ev.step?.log_seq == null) return;
+  const turn = view.turns.get(ev.runId);
+  if (!turn) return; // a run that is still loading gets its step records with it
+  const seq = Number(ev.step.log_seq);
+  turn.steps.set(seq, stepTime(ev.step));
+  const entry = turn.rows.get(seq);
+  if (!entry) return;
+  if (turn.gap === entry) turn.gap = null;
+  showStepTime(turn, entry);
+  const tick = $('.working-step', view.el);
+  if (tick && turn.live === entry) {
+    tick.textContent = workingStepText(entry);
+    tick.hidden = !tick.textContent;
+  }
 }
 
 export async function chatOnRunUpdated(ev) {

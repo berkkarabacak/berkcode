@@ -3,6 +3,8 @@ import { $$, esc, api, toast, fmtTime, fmtCost, runCost, timeAgo, agentBadge, st
 import { AGENTS } from './agents.js';
 // feat/idle-projects: the "Idle projects" section.
 import { idleProjectsHtml, loadIdleProjects, wireIdleProjects } from './idle.js';
+// feat/activity-log: How the work went, Day by day and Slowest steps.
+import { usageTime, workHtml, daysHtml, slowestHtml, historyDaysFor, activityProblemHtml } from './activity.js';
 
 let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
@@ -19,14 +21,8 @@ export function closeUsage() {
   timer = null;
 }
 
-export function usageDuration(ms) {
-  if (ms == null) return '—';
-  const seconds = Math.max(0, Math.round(Number(ms) / 1000));
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.round(Number(ms) / 60_000);
-  const hours = Math.floor(minutes / 60);
-  return hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
-}
+/** "1 h 20 min", "5 min", "30 s" (activity.js shares it with the Usage page's step times). */
+export const usageDuration = usageTime;
 
 function tableHtml(title, headings, rows, cells, card) {
   return `<section class="panel usage-panel"><h2>${esc(title)}</h2>${rows.length ? `
@@ -102,16 +98,23 @@ function latestHtml(rows) {
 
 export async function renderUsage(el, period = 'today', { stale = () => false, onPeriod = null } = {}) {
   closeUsage();
-  const [data, idle] = await Promise.all([api('GET', `/api/usage?period=${encodeURIComponent(period)}`), loadIdleProjects()]);
+  const [data, idle, activity] = await Promise.all([
+    api('GET', `/api/usage?period=${encodeURIComponent(period)}`),
+    loadIdleProjects(),
+    api('GET', `/api/activity?period=${encodeURIComponent(period)}&days=${historyDaysFor(period)}`).catch((err) => ({ problem: err.message })),
+  ]);
   if (stale()) return;
+  const timed = !activity.problem;
   el.innerHTML = `
-    <div class="page-head"><h1>Usage</h1><p class="muted">See who started each session, how long it took, and the recorded API cost for Claude and OpenRouter.</p></div>
+    <div class="page-head"><h1>Usage</h1><p class="muted">See who started each session, how long it took, how the agents spent their time, and the recorded API cost for Claude and OpenRouter.</p></div>
     ${workingHtml(data.working_now)}
     ${idleProjectsHtml(idle)}
     <div class="usage-period" role="group" aria-label="Usage period">${PERIODS.map(([key, label]) => `<button type="button" class="small ${key === data.period ? 'primary' : ''}" data-period="${key}" aria-pressed="${key === data.period}">${label}</button>`).join('')}</div>
+    ${timed ? `${workHtml(activity)}${daysHtml(activity)}` : activityProblemHtml(activity.problem)}
     ${peopleHtml(data.by_person)}
     ${agentsHtml(data.by_agent)}
     ${projectsHtml(data.by_project)}
+    ${timed ? slowestHtml(activity) : ''}
     ${latestHtml(data.latest)}`;
   $$('[data-period]', el).forEach((button) => button.addEventListener('click', async () => {
     try {

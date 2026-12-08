@@ -4,13 +4,15 @@ import { db } from './db.js';
 import { attributionText } from './attribution.js';
 import { getSetting } from './settings.js';
 
-export const USAGE_PERIODS = new Set(['today', '7days', '30days']);
+// feat/activity-log: 90days is for the activity report (src/dailyStats.js).
+export const USAGE_PERIODS = new Set(['today', '7days', '30days', '90days']);
+const PERIOD_DAYS = { today: 1, '7days': 7, '30days': 30, '90days': 90 };
 
 export function usageRange(period = 'today', at = new Date()) {
-  if (!USAGE_PERIODS.has(period)) throw Object.assign(new Error('Choose Today, 7 days or 30 days.'), { status: 400 });
+  if (!USAGE_PERIODS.has(period)) throw Object.assign(new Error('Choose Today, 7 days, 30 days or 90 days.'), { status: 400 });
   const start = new Date(at);
   start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - (period === '7days' ? 6 : period === '30days' ? 29 : 0));
+  start.setDate(start.getDate() - (PERIOD_DAYS[period] - 1));
   return { start: start.toISOString(), end: new Date(at).toISOString() };
 }
 

@@ -24,6 +24,8 @@ import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterResto
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
+// feat/activity-log: the daily history and the activity report.
+import { activityReport, activityQuery, catchUpDays, snapshotRecentDays } from './dailyStats.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { startLogin, loginState, sendLoginCode, cancelLogin, dropAccountLogin, stopLogins } from './loginSessions.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
@@ -64,6 +66,8 @@ import {
   pickFolder, openPath, showInFolder, diagnostics, documentsDir, desktopDir, uniqueFolder, moveFolder, openPowerShellWindow,
 } from './system.js';
 import { kimiCommand, invalidateKimiStatus, kimiSetupScript } from './agents/kimiInfo.js';
+// feat/activity-log: when the app started, stopped or was asleep.
+import { recordAppStart, recordAppStop, runStepTimes } from './activity.js';
 
 const EXIT_ALREADY_RUNNING = 3;
 const EXIT_RESTART = 75;
@@ -632,6 +636,9 @@ app.post('/api/schedule/preview', wrap((req) => {
 app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 
 app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
+// feat/activity-log: the activity report for the app's own pages, with step labels.
+// ?days=14 (1-90): the Usage page's "Day by day" covers that many days, whatever the period.
+app.get('/api/activity', wrap((req) => activityReport({ ...activityQuery(req.query, { history: true }), labels: 'owner' })));
 
 app.get('/api/projects', wrap(() => listProjects().map(projectSummary)));
 
@@ -1045,7 +1052,8 @@ app.get('/api/projects/:id/conversations/:cid', wrap((req) => {
     current: p.conversation_id === cid,
     pinned: conversation.pinned,
     deleted: conversation.deleted,
-    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id) })),
+    // feat/activity-log: steps (by log line) give the chat each step's duration; the chat needs no labels.
+    runs: runs.map((r) => ({ ...runRow(r), logs: logsFor.all(r.id), steps: runStepTimes(r.id, { labels: false }) })),
   };
 }));
 
@@ -1208,7 +1216,7 @@ app.get('/api/runs/:id', wrap((req) => {
   const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(Number(req.params.id));
   if (!run) throw httpError(404, 'Run not found');
   const logs = db.prepare('SELECT seq, ts, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(run.id);
-  return { ...runRow(run), logs };
+  return { ...runRow(run), logs, steps: runStepTimes(run.id) }; // feat/activity-log: steps
 }));
 
 /** Puts a project's folder back to how it was before run `runId` (the run's "Undo", or Claude Code). */
@@ -1489,6 +1497,7 @@ async function shutdown(code = 0) {
     /* ignore */
   }
   try {
+    recordAppStop(); // feat/activity-log
     // Fold the write-ahead log into app.db and close it, so the data folder is complete and safe to copy.
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     db.close();
@@ -1577,6 +1586,8 @@ try {
   console.error('Could not apply copy-settings.json:', err.message);
 }
 
+// feat/activity-log: the heartbeat left before this start dates the downtime and the steps the restart cut off.
+recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
 startScheduler();
 // feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can
@@ -1595,4 +1606,11 @@ const dailyBackup = () => {
 };
 dailyBackup();
 setInterval(dailyBackup, 3600_000).unref();
+// feat/activity-log: the daily history. Days it missed (the app was off, or stopped before a day ended) are filled in
+// one at a time, a little after the start so the start-up work and the first requests go first (other programs that
+// write to app.db then find it free); then yesterday and today are brought up to date every hour.
+// RUNNER_HISTORY_DELAY_MS changes the wait for the tests.
+const historyDelay = Number(process.env.RUNNER_HISTORY_DELAY_MS || 10_000);
+setTimeout(() => catchUpDays(), Number.isFinite(historyDelay) ? Math.max(0, historyDelay) : 10_000).unref();
+setInterval(snapshotRecentDays, 3600_000).unref();
 checkDefaultModel().catch(() => {});

@@ -10,6 +10,7 @@ import {
 import { clip, describeToolUse } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { killTree } from './processes.js';
+import { NO_STEPS, toolStepKind } from '../activity.js';
 
 const OUTPUT_LIMIT = 24_000;
 const windows = process.platform === 'win32';
@@ -60,7 +61,7 @@ function runShell(command, folder, signal) {
   });
 }
 
-export function openRouterTools({ projectId, runId, folder, signal, log, memoryWritten, safe = redact }) {
+export function openRouterTools({ projectId, runId, folder, signal, log, memoryWritten, safe = redact, steps = NO_STEPS }) {
   const memory = memoryHandlers(projectId, { changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
   const tools = new Map();
   function add(name, description, shape, handler) {
@@ -123,10 +124,14 @@ export function openRouterTools({ projectId, runId, folder, signal, log, memoryW
     command: z.string().min(1),
   }, ({ command }) => runShell(command, folder, signal));
 
+  let unnamedCalls = 0; // feat/activity-log
   return {
     definitions: [...tools.values()].map(({ definition }) => definition),
     async execute(call) {
       let result;
+      // feat/activity-log: each tool call is a step, from here until its result is logged (a call without an id gets one).
+      const key = call.id ?? `call-${++unnamedCalls}`;
+      steps.start({ key, kind: toolStepKind(call.function?.name) ?? 'other' });
       try {
         signal.throwIfAborted();
         const name = call.function.name;
@@ -134,14 +139,16 @@ export function openRouterTools({ projectId, runId, folder, signal, log, memoryW
         if (!tool) throw new Error(`Unknown tool: ${name}`);
         const input = tool.schema.parse(JSON.parse(call.function.arguments));
         const entry = describeToolUse(name === 'Shell' ? 'Bash' : name, input);
-        log(entry.type, entry.content);
+        const logged = log(entry.type, entry.content);
+        steps.describe(key, { label: logged?.content, logSeq: logged?.seq });
         signal.throwIfAborted();
         result = await tool.handler(input);
       } catch (error) {
         result = { text: signal.aborted ? 'Tool stopped.' : error.message, isError: true };
       }
       const text = clip(safe(result.text || '(No output)'), OUTPUT_LIMIT);
-      log(result.isError ? 'tool_error' : 'tool_result', clip(text, 1500));
+      const logged = log(result.isError ? 'tool_error' : 'tool_result', clip(text, 1500));
+      steps.end(key, { status: result.isError ? 'failed' : 'ok', outputChars: String(result.text ?? '').length, resultSeq: logged?.seq });
       return { role: 'tool', tool_call_id: call.id, content: text };
     },
   };

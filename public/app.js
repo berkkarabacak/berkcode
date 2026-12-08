@@ -8,8 +8,10 @@ import { agentIcon } from './js/agentIcons.js';
 import { parseRoute as routeOf, projectRoute, projectTabHref, PROJECT_TABS, MEMORY_SECTIONS } from './js/route.js';
 import { readPanelTab, savePanelTab, wirePanelResize } from './js/projectPanel.js';
 import { renderFiles } from './js/projectFiles.js';
-import { renderChat, closeChat, focusChatRun, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue } from './js/chat.js';
+import { renderChat, closeChat, focusChatRun, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue, chatOnStep } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
+// feat/activity-log: a session's timing header and clock times; the Runs tab's Waited and Tools.
+import { runLogLineHtml, runTimingHtml, runTools, runWaited, stepTimesOf } from './js/activity.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
 import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from './js/newProject.js';
 import { parseTaskLevels } from './js/taskLevels.js';
@@ -2185,6 +2187,8 @@ function runCardHtml(r, p, how, href) {
   const agent = r.agent ?? p.agent;
   const facts = [
     r.duration_ms != null ? `<span>Duration ${esc(fmtDuration(r.duration_ms))}</span>` : '',
+    r.queue_wait_ms != null ? `<span>Waited ${esc(runWaited(r))}</span>` : '',
+    r.tool_ms != null ? `<span>Tools ${esc(runTools(r))}</span>` : '',
     r.turns != null ? `<span>Steps ${esc(r.turns)}</span>` : '',
     r.status !== 'skipped' && (isSubscription(agent) || r.cost_usd != null) ? `<span>Cost ${esc(runCost(agent, r.cost_usd))}</span>` : '',
     r.changed_count != null ? `<span>Files changed ${esc(r.changed_count)}</span>` : '',
@@ -2209,13 +2213,13 @@ async function renderRunsTab(el) {
   const how = { schedule: 'Schedule', chat: 'Chat', manual: 'Run now', continue: 'Keep going' };
   el.innerHTML = `
     <table class="runs-table">
-      <thead><tr><th>#</th><th>Agent</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
+      <thead><tr><th>#</th><th>Agent</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th title="Time the message waited in the queue">Waited</th><th title="Time spent in commands, edits and other tools">Tools</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
       <tbody>${runs
         .map(
           (r) => `<tr class="clickable" data-run="${r.id}" tabindex="0" role="link">
             <td>${r.id}</td><td class="run-agent">${agentIcon(r.agent ?? p.agent, { label: false })}</td><td>${esc(fmtTime(r.started_at))}</td><td>${esc(r.started_by_label ?? 'Not recorded')}</td>
             <td>${statusChip(r.status)}${r.status === 'skipped' && r.error ? `<div class="muted small">${esc(r.error.replace(/^skipped: /, ''))}</div>` : ''}</td>
-            <td>${fmtDuration(r.duration_ms)}</td><td>${r.turns ?? '—'}</td><td>${r.status === 'skipped' ? '—' : runCost(r.agent ?? p.agent, r.cost_usd)}</td><td>${r.changed_count ?? '—'}</td></tr>`
+            <td>${fmtDuration(r.duration_ms)}</td><td>${runWaited(r)}</td><td>${runTools(r)}</td><td>${r.turns ?? '—'}</td><td>${r.status === 'skipped' ? '—' : runCost(r.agent ?? p.agent, r.cost_usd)}</td><td>${r.changed_count ?? '—'}</td></tr>`
         )
         .join('')}</tbody>
     </table>
@@ -2231,14 +2235,11 @@ async function renderRunsTab(el) {
   });
 }
 
-function runLogLine({ seq, type, content }) {
-  return `<li data-seq="${Number(seq)}"><div class="muted small">${esc(type.replaceAll('_', ' '))}</div><pre>${esc(content)}</pre></li>`;
-}
-
 async function renderRunLog(el, route, stale) {
   const run = await api('GET', `/api/runs/${route.run}`);
   if (stale()) return;
   if (run.project_id !== route.id) throw new Error('This session was not found in the project.');
+  const steps = stepTimesOf(run);
   el.innerHTML = `
     <a class="run-log-back" href="${projectTabHref(route, 'runs')}">${icon('chevron', 14)} All sessions</a>
     <div class="spread"><h2>Session #${run.id}</h2><span data-run-status>${statusChip(run.status)}</span></div>
@@ -2246,7 +2247,8 @@ async function renderRunLog(el, route, stale) {
     ${run.conversation_id && String(run.conversation_id) !== route.chat
       ? `<a href="#/project/${route.id}/chat/${run.conversation_id}/run/${run.id}">Open this session’s chat</a>` : ''}
     ${run.error ? `<p class="field-msg bad">${esc(run.error)}</p>` : ''}
-    <ol class="run-log" data-run-log="${run.id}">${run.logs.map(runLogLine).join('')}</ol>
+    ${runTimingHtml(run)}
+    <ol class="run-log" data-run-log="${run.id}">${run.logs.map((e) => runLogLineHtml(e, steps.get(Number(e.seq)))).join('')}</ol>
     ${run.logs.length ? '' : '<p class="muted" data-no-log>No log entries yet.</p>'}`;
 }
 
@@ -2786,9 +2788,11 @@ function onServerEvent(ev) {
     chatOnLog(ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log && Number(log.lastElementChild?.dataset.seq ?? 0) < ev.data.seq) {
-      log.insertAdjacentHTML('beforeend', runLogLine(ev.data));
+      log.insertAdjacentHTML('beforeend', runLogLineHtml(ev.data));
       $('[data-no-log]', log.parentElement)?.remove();
     }
+  } else if (ev.type === 'step') {
+    chatOnStep(ev.data); // feat/activity-log
   } else if (ev.type === 'run-updated') {
     chatOnRunUpdated(ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);

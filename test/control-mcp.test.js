@@ -199,10 +199,12 @@ let firstConversation;
 test('Claude Code sees the tools and the instructions, and the state of the app', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
+    'activity', 'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
     'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_idle', 'wait_for_reply',
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
+  assert.equal(tools.find((t) => t.name === 'activity').annotations?.readOnlyHint, true, 'activity only reads');
+  assert.match(client.getInstructions() ?? '', /activity shows how the agents spent their time/);
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
   assert.match(client.getInstructions() ?? '', /Their work uses the app's accounts/);
   assert.doesNotMatch(client.getInstructions() ?? '', /Gemini CLI|agent "gemini"/);
@@ -248,6 +250,10 @@ test('a project is made, and a message gets its reply in the same call', async (
   assert.equal(r.note, undefined);
   assert.equal(r.session.status, 'done', 'the session had ended, so its facts are final');
   assert.equal(r.session.files_changed, 'none');
+  // feat/activity-log: how the session spent its time, and why it ended.
+  assert.equal(r.session.end_reason, 'success');
+  for (const part of ['setup_s', 'tool_s', 'thinking_s', 'model_s', 'test_s']) assert.equal(typeof r.session.timing?.[part], 'number', `${part}: ${JSON.stringify(r.session.timing)}`);
+  assert.equal(r.session.timing.queue_wait_s, undefined, 'it did not wait in the queue');
   assert.equal(r.project_id, projectId);
   firstConversation = r.session.conversation_id;
   const listed = await tool('list_projects');
@@ -422,6 +428,8 @@ test("the agent's work can be checked (files, memory, conversation) and undone",
 
   const conversation = await tool('get_conversation', { project: projectId, last_sessions: 30 });
   const said = conversation.sessions.flatMap((s) => s.messages.filter((m) => m.from === 'user').map((m) => m.text));
+  const times = conversation.sessions.flatMap((s) => s.messages.map((m) => m.at));
+  assert.ok(times.length && times.every((at) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at)), 'each message has its time');
   assert.ok(said.includes('Please build the home page'));
   assert.ok(said.includes('[fake:echo] hello there'));
 
@@ -603,6 +611,44 @@ test("a reply is only the agent's final message, and get_conversation keeps ever
   const after = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
   assert.equal(after.last_message, undefined, 'no message started that session');
   assert.equal(after.last_reply, answer);
+});
+
+// feat/activity-log
+test('activity: how the agents spent their time, for the app, one project or one agent', async () => {
+  const week = await tool('activity');
+  assert.equal(week.period, '7d');
+  assert.equal(week.days.length, 7);
+  assert.match(week.days.at(-1).day, /^\d{4}-\d\d-\d\d$/);
+  assert.ok(week.totals.sessions >= 5, JSON.stringify(week.totals));
+  for (const key of ['agent_hours', 'average_session_min', 'tool_min', 'model_min', 'tool_share', 'model_share', 'steps', 'timed_sessions']) {
+    assert.equal(typeof week.totals[key], 'number', key);
+  }
+  assert.ok(week.totals.busy_share > 0 && week.totals.busy_share <= 1, String(week.totals.busy_share));
+  assert.ok(week.by_agent.some((a) => a.agent === 'kimi'));
+  assert.ok(week.by_project.some((p) => p.project_id === projectId));
+  assert.ok(week.end_reasons.success >= 1);
+  assert.ok(week.queue_wait.count >= 2, 'the messages that waited behind the first one');
+  assert.ok(Array.isArray(week.slowest_steps) && week.slowest_steps.length >= 1);
+  for (const step of week.slowest_steps) {
+    assert.equal(typeof step.duration_ms, 'number');
+    assert.ok(step.label == null || step.label.length <= 120);
+    assert.notEqual(step.status, 'interrupted');
+  }
+  assert.equal(typeof week.tests.count, 'number');
+  assert.ok(Array.isArray(week.idle_between_sessions));
+  assert.ok(week.idle_between_sessions.some((p) => p.project_id === projectId && p.gaps >= 1));
+  const keys = (value) => (value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => [k, ...keys(v)]) : []);
+  assert.ok(keys(week).every((key) => !/token|secret|password|hash|masked|api_key/i.test(key)), 'token counts are input_tok and output_tok');
+
+  const one = await tool('activity', { period: 'today', project: projectId });
+  assert.equal(one.project_id, projectId);
+  assert.deepEqual(one.by_project.map((p) => p.project_id), [projectId]);
+  assert.equal(one.days.length, 1);
+  const kimi = await tool('activity', { period: '90d', agent: 'kimi' });
+  assert.deepEqual(kimi.by_agent.map((a) => a.agent), ['kimi']);
+  assert.equal(kimi.days.length, 90);
+  assert.equal(kimi.totals.busy_share, undefined, 'no busy share for one agent');
+  assert.ok((await callTool('activity', { period: 'week' })).isError);
 });
 
 // The app's own pages on this computer, for the REST calls of its Setup tab.
@@ -1171,7 +1217,7 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.equal((await exchange(id, code)).json.error, 'invalid_grant');
   const { message } = await rpc(bearer(read), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.deepEqual(message.result.tools.map((tool) => tool.name).sort(),
-    ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_idle', 'wait_for_reply']);
+    ['activity', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_idle', 'wait_for_reply']);
   assert.equal(message.result.tools.find((tool) => tool.name === 'memory').inputSchema.properties.action.const, 'read');
   for (const [name, args] of [['create_project', {}], ['send_to_projects', {}], ['memory', { action: 'write' }]]) {
     const denied = await rpc(bearer(read), { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });

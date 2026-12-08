@@ -81,7 +81,8 @@ export function formatMessage(msg) {
     case 'assistant':
       for (const block of msg.message?.content ?? []) {
         if (block.type === 'text' && block.text?.trim()) out.push({ type: 'assistant', content: block.text });
-        else if (block.type === 'tool_use') out.push(describeToolUse(block.name, block.input));
+        // feat/activity-log: toolUse/toolResult let the Claude adapter record each tool call as a step.
+        else if (block.type === 'tool_use') out.push({ ...describeToolUse(block.name, block.input), toolUse: { id: block.id, name: block.name } });
       }
       if (msg.error) out.push({ type: 'error', content: `API error: ${msg.error}` });
       break;
@@ -89,7 +90,9 @@ export function formatMessage(msg) {
       if (Array.isArray(msg.message?.content)) {
         for (const block of msg.message.content) {
           if (block.type === 'tool_result') {
-            out.push({ type: block.is_error ? 'tool_error' : 'tool_result', content: clip(toolResultText(block), 1500) });
+            const text = toolResultText(block);
+            out.push({ type: block.is_error ? 'tool_error' : 'tool_result', content: clip(text, 1500),
+              toolResult: { id: block.tool_use_id, isError: Boolean(block.is_error), chars: text.length } });
           }
         }
       }
