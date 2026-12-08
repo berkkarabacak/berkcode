@@ -166,6 +166,20 @@ test('a hard-task proposal applies once and undo restores the complete previous 
   await tool('undo_last_change', {}, 400);
 });
 
+test('a new hard-task agent gets its own defaults, and a new backup when it was the backup', async () => {
+  const before = JSON.parse((await call('GET', '/api/settings')).task_levels);
+  assert.equal(before.hard.backup, 'kimi');
+  const proposal = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'kimi' } }]);
+  assert.match(proposal.summary, /Hard tasks: ChatGPT → Kimi\./);
+  assert.match(proposal.summary, /Backup: ChatGPT\./, 'the old agent becomes the backup instead of a question');
+  await tool('apply_change', { change_id: proposal.change_id });
+  assert.deepEqual(JSON.parse((await call('GET', '/api/settings')).task_levels).hard, { agent: 'kimi', model: '', effort: '', backup: 'codex' });
+  await tool('undo_last_change');
+  assert.deepEqual(JSON.parse((await call('GET', '/api/settings')).task_levels).hard, before.hard);
+  const chosen = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'kimi', backup: 'openrouter' } }]);
+  assert.match(chosen.summary, /Backup: OpenRouter\./, 'a backup the owner names is kept');
+});
+
 test('project edits, sidebar placement and agent changes are proposed, applied and undone together', async () => {
   const created = await call('POST', '/api/projects', { name: 'Voice project', folder: path.join(temp, 'voice-project'), agent: 'codex', model: 'gpt-5.6-sol', effort: 'high' });
   const folder = await call('POST', '/api/sidebar-folders', { name: 'Voice folder' });

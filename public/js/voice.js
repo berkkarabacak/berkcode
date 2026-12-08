@@ -2,6 +2,8 @@ import { $, api, esc } from './util.js';
 
 const REALTIME_CALLS = 'https://api.openai.com/v1/realtime/calls';
 const STOP_WORDS = /^(?:stop|stop listening|that's all|thats all|dur|bu kadar)[.!…\s]*$/i;
+/** A conversation with nothing said, typed or answered for this long ends by itself, so open minutes are not wasted. */
+export const QUIET_MS = 90_000;
 const uid = () => globalThis.crypto?.randomUUID?.() ?? `voice-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
 export function voiceEntryHtml(entry) {
@@ -61,7 +63,7 @@ export class VoiceAssistant {
     this.onNavigate = onNavigate;
     this.calls = new Set();
     this.mic.addEventListener('click', () => this.toggle());
-    $('#voice-close', root).addEventListener('click', () => this.show(false));
+    $('#voice-close', root).addEventListener('click', () => this.close());
     $('#voice-form', root).addEventListener('submit', (event) => {
       event.preventDefault();
       this.sendText(this.input.value).catch((error) => this.fail(error));
@@ -73,6 +75,23 @@ export class VoiceAssistant {
     this.panel.hidden = !open;
     this.mic.setAttribute('aria-expanded', String(open));
     if (open && !this.entries.length) this.status('Ready');
+  }
+
+  /** Closing the panel also ends the conversation: the microphone never keeps listening behind a closed panel. */
+  close() {
+    if (this.active || this.starting) this.stop().catch(() => {});
+    this.show(false);
+  }
+
+  /** Something was said, typed or answered: restart the quiet timer of an open conversation. */
+  heard() {
+    clearTimeout(this.quietTimer);
+    if (!this.active) return;
+    this.quietTimer = setTimeout(() => {
+      if (!this.active) return;
+      this.add('assistant', 'I stopped after 1½ minutes of quiet. Tap the microphone or type to start again.');
+      this.stop().catch(() => {});
+    }, QUIET_MS);
   }
 
   status(message) {
@@ -190,6 +209,7 @@ export class VoiceAssistant {
         this.add('assistant', 'Today’s voice minutes are used up. You can change the daily limit under Settings → OpenAI API.');
         this.stop();
       }, Math.max(1, remaining) * 1000);
+      this.heard();
     } finally {
       if (attempt === this.attempt) {
         this.starting = false;
@@ -229,6 +249,7 @@ export class VoiceAssistant {
     }
     this.sendEvent({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: message }] } });
     this.sendEvent({ type: 'response.create' });
+    this.heard();
   }
 
   sendEvent(event) {
@@ -239,6 +260,7 @@ export class VoiceAssistant {
   async onMessage(message) {
     let event;
     try { event = JSON.parse(message.data); } catch { return; }
+    this.heard();
     const action = realtimeEvent(event);
     if (!action) return;
     try {
@@ -308,6 +330,7 @@ export class VoiceAssistant {
     this.attempt = (this.attempt ?? 0) + 1;
     const shouldRecord = record && this.connected;
     clearTimeout(this.limitTimer);
+    clearTimeout(this.quietTimer);
     this.active = false;
     this.starting = false;
     this.connected = false;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { VoiceAssistant, realtimeEvent, renderVoiceEntries, voiceEntryHtml } from '../public/js/voice.js';
+import { QUIET_MS, VoiceAssistant, realtimeEvent, renderVoiceEntries, voiceEntryHtml } from '../public/js/voice.js';
 
 const index = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const browserSource = fs.readFileSync(new URL('../public/js/voice.js', import.meta.url), 'utf8');
@@ -108,6 +108,35 @@ test('saying stop ends the conversation after its caption arrives', async () => 
   assert.equal(stopped, 1);
   await assistant.onMessage({ data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'yes', transcript: 'Yes, do it.' }) });
   assert.equal(stopped, 1, 'a confirmation is never treated as stop');
+});
+
+test('closing the panel ends an open conversation, and a quiet one ends by itself', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const notes = [];
+  let stopped = 0;
+  const assistant = Object.create(VoiceAssistant.prototype);
+  Object.assign(assistant, {
+    active: true, starting: false,
+    panel: { hidden: false }, mic: { setAttribute() {} },
+    add: (role, text) => notes.push(text),
+    stop: async () => { stopped++; assistant.active = false; },
+  });
+  assistant.close();
+  assert.equal(stopped, 1, 'the X button stops the microphone, not only the panel');
+  assert.equal(assistant.panel.hidden, true);
+  assistant.close();
+  assert.equal(stopped, 1, 'closing again does nothing more');
+
+  assistant.active = true;
+  assistant.heard();
+  t.mock.timers.tick(QUIET_MS - 1000);
+  assistant.heard();
+  t.mock.timers.tick(QUIET_MS - 1000);
+  assert.equal(stopped, 1, 'speech or text restarts the quiet timer');
+  t.mock.timers.tick(1000);
+  assert.equal(stopped, 2);
+  assert.match(notes.at(-1), /1½ minutes of quiet/);
+  assert.equal(QUIET_MS, 90_000);
 });
 
 test('WebRTC sends the SDP offer with only the ephemeral token and accepts the answer', async (t) => {

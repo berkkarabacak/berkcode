@@ -194,9 +194,16 @@ test('price calculation uses cached tokens and conservative fallbacks; errors an
   const realtime = await openAiRealtimeUsageCost({
     input_token_details: { text_tokens: 200, audio_tokens: 800, cached_tokens_details: { text_tokens: 50 } },
     output_token_details: { text_tokens: 20, audio_tokens: 80 },
-  }, 60, realtimeCatalog);
-  assert.ok(Math.abs(realtime - 0.03166) < 1e-12);
-  assert.equal(await openAiRealtimeUsageCost({}, 60, { models: [] }), 0.60, 'unknown Realtime pricing uses the conservative minute rate');
+  }, realtimeCatalog);
+  assert.ok(Math.abs(realtime - 0.03566) < 1e-12, 'tokens at the listed prices plus captions for the new input audio');
+  assert.equal(await openAiRealtimeUsageCost({}, { models: [] }), 0, 'time without a response costs nothing');
+  const published = await openAiRealtimeUsageCost({
+    input_token_details: { text_tokens: 200, audio_tokens: 800, cached_tokens_details: { text_tokens: 50, audio_tokens: 300 } },
+    output_token_details: { text_tokens: 20, audio_tokens: 80 },
+  }, { models: [] });
+  assert.ok(Math.abs(published - 0.02468) < 1e-12, 'without a catalog entry the published gpt-realtime prices apply, cached audio at its own price');
+  const totals = await openAiRealtimeUsageCost({ input_tokens: 1000, output_tokens: 100, input_token_details: { cached_tokens: 200 } }, null);
+  assert.ok(Math.abs(totals - 0.00488) < 1e-12, 'totals-only usage is priced as text');
   assert.equal(redact(`${key} and sk-proj-fixture-only-openai`), '[REDACTED] and [REDACTED]');
 });
 
