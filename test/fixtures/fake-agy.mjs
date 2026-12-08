@@ -183,6 +183,11 @@ async function handle(method, params) {
   if (quotaDays) {
     throw error(-32603, `HTTP 429: You have exhausted your quota. Your quota will reset after ${Math.round(Number(quotaDays[1]) * 24 * 60)}m.`);
   }
+  // [fake:quota-notice]: the quota notice comes as the reply and the turn ends normally, as the real CLI does.
+  if (text.includes('[fake:quota-notice]')) {
+    say('⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 128h44m51s.');
+    return { stopReason: 'end_turn' };
+  }
   // end of stand-in markers
   if (text.includes('[fake:quota]') && home === process.env.RUNNER_ANTIGRAVITY_HOME) {
     throw error(-32603, 'HTTP 429: You have exhausted your quota. Your quota will reset after 2h30m.');

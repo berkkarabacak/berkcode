@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { antigravityUsageLimit } from '../src/agents/usageLimit.js';
+import { antigravityQuotaNotice, antigravityUsageLimit } from '../src/agents/usageLimit.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-antigravity-'));
 const data = path.join(tmp, 'data');
@@ -302,6 +302,31 @@ test('separates capacity from quota, honors the reset time and switches only whe
     setSetting('switch_accounts_on_limit', false);
     db.prepare('UPDATE agent_accounts SET rest_until = NULL WHERE id = ?').run(main.id);
     removeAccount(extra);
+  }
+});
+
+test('a quota notice that comes as the reply counts as the usage limit, with its reset time', async () => {
+  const notice = '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 128h44m51s.';
+  assert.equal(antigravityQuotaNotice(notice, 0).resetAt, ((128 * 60 + 44) * 60 + 51) * 1000);
+  assert.ok(antigravityQuotaNotice('Daily quota reached.'));
+  assert.equal(antigravityQuotaNotice('Daily quota reached.').resetAt, null);
+  // The agent's own words about quotas are not the notice.
+  assert.equal(antigravityQuotaNotice('I added a check: when the quota reached zero, the app waits.'), null);
+  assert.equal(antigravityQuotaNotice('Antigravity reply 3.'), null);
+  assert.equal(antigravityQuotaNotice(`${notice} ${'More words. '.repeat(40)}`), null);
+
+  const p = project('quota-notice');
+  const [main] = accountsFor('antigravity');
+  try {
+    const limit = await send(p, '[fake:quota-notice] Start the job.');
+    assert.equal(limit.status, 'limit_reached', limit.error);
+    assert.match(limit.error, /Antigravity account Main reached its usage limit/);
+    const details = await accountDetails(main);
+    assert.equal(details.state, 'resting');
+    const expected = ((128 * 60 + 44) * 60 + 51) * 1000;
+    assert.ok(Math.abs(Date.parse(details.reset_at) - Date.now() - expected) < 60_000, details.reset_at);
+  } finally {
+    db.prepare('UPDATE agent_accounts SET rest_until = NULL, reset_known = 0, rest_minutes = NULL WHERE id = ?').run(main.id);
   }
 });
 
