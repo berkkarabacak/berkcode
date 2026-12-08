@@ -701,8 +701,9 @@ test('after a restart, an interrupted keep going session is not resumed: the nex
   for (const [p, id] of [[on, runOn], [off, runOff]]) {
     assert.equal(activeRunId(p.id), null, 'nothing resumed');
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM runs WHERE restart_from = ?').get(id).n, 0);
-    const row = db.prepare('SELECT status, error FROM runs WHERE id = ?').get(id);
+    const row = db.prepare('SELECT status, error, end_reason FROM runs WHERE id = ?').get(id);
     assert.deepEqual([row.status, row.error], ['limit_reached', KEEP_GOING_RESTARTED]);
+    assert.equal(row.end_reason, 'interrupted', 'integration: the activity log counts it as ended by the restart');
     assert.deepEqual(runsOf(p).map((r) => r.id), [id], 'no other session');
   }
   // A second restart leaves it as it is.

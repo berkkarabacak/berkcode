@@ -369,9 +369,9 @@ export function projectsOnStandIn() {
 }
 
 // ---------- The availability watcher ----------
-// Every minute (RUNNER_AVAILABILITY_TICK_MS, read when it starts): notes which agents became available or not (with an
-// event and "agents-changed"), clears credit holds that ended, checks OpenRouter's key while it is out of credit,
-// refreshes the sign-in status of agents that may stand in, and lets messages that waited for an agent go.
+// Every minute (RUNNER_AVAILABILITY_TICK_MS, read when it starts): notes which agents became available or not (with
+// agent-level events and "agents-changed"), clears credit holds that ended, checks OpenRouter's key while it is out of
+// credit, refreshes the sign-in status of agents that may stand in, and lets messages that waited for an agent go.
 
 const OPENROUTER_RECHECK_MS = 30 * MINUTE;
 // Every project with a message that waits for an agent, also when a message held for another reason (Stop, a failed
@@ -388,14 +388,42 @@ let ticking = Promise.resolve();
 let timerBusy = false;
 let lastOpenRouterCheck = { setAt: null, at: 0 };
 
-/** Writes the events of agents whose availability changed since the last look, and tells the pages. */
-function noteChanges(now) {
-  const changes = noteAvailability(now);
-  for (const change of changes) {
-    if (change.available) recordAgentEvent('available_again', change.agent, { at: now });
-    // A credit outage has its event when the hold is set, a usage limit one per account (restAccount).
-    else if (change.reason === 'cap') recordAgentEvent('cap_reached', change.agent, { until: change.until, at: now });
+// The agent-level history the activity report counts outages from (src/dailyStats.js agentOutages). Every look writes
+// what differs from the agent's last written state: usage_out (every usable account of a subscription agent rests;
+// `until`: when the first one is back; again when that time moves), cap_reached (the monthly cap) and available_again.
+// credit_out is written when the hold is set (setCreditHold), never here: its times decide how long the next hold
+// lasts. Comparing with what was written, not with the previous look, the first look after a start records a change
+// the app missed while it was off (or just before it stopped), and never writes the same outage twice.
+// watch_start: written once per subscription agent, the first time the watcher writes these events; the report uses
+// the older per-account rests (usage_limit) only for the time before it.
+const OUT_EVENT_KINDS = new Set(['usage_out', 'cap_reached', 'credit_out']);
+const lastStateEvent = db.prepare(`SELECT kind, until FROM agent_events WHERE agent = ?
+  AND kind IN ('usage_out', 'cap_reached', 'credit_out', 'available_again', 'turned_on') ORDER BY id DESC LIMIT 1`);
+const hasWatchStart = db.prepare("SELECT 1 FROM agent_events WHERE agent = ? AND kind = 'watch_start' LIMIT 1");
+let watchStartWritten = false;
+
+function recordStateChanges(now) {
+  if (!watchStartWritten) {
+    for (const agent of Object.keys(STATUS)) if (!hasWatchStart.get(agent)) recordAgentEvent('watch_start', agent, { at: now });
+    watchStartWritten = true;
   }
+  for (const agent of STAND_IN_AGENTS) {
+    const state = agentAvailability(agent, now);
+    const last = lastStateEvent.get(agent);
+    if (state.available) {
+      if (last && OUT_EVENT_KINDS.has(last.kind)) recordAgentEvent('available_again', agent, { at: now });
+      continue;
+    }
+    const kind = state.reason === 'usage' ? 'usage_out' : state.reason === 'cap' ? 'cap_reached' : null;
+    if (!kind || (last?.kind === kind && last.until === iso(state.until))) continue;
+    recordAgentEvent(kind, agent, { until: state.until, at: now, detail: kind === 'usage_out' && !state.until_known ? 'reset time unknown' : null });
+  }
+}
+
+/** Writes the events of agents whose availability changed since the last written state, and tells the pages. */
+function noteChanges(now) {
+  recordStateChanges(now);
+  const changes = noteAvailability(now);
   if (changes.length) emit('agents-changed', { agents: changes.map((change) => change.agent) });
   return changes;
 }
@@ -416,7 +444,9 @@ async function recheckOpenRouter(now) {
 }
 
 /**
- * One look of the availability watcher. The first look only notes where every agent stands. `hooks.releaseWaiting`
+ * One look of the availability watcher. Every look, the first one after a start too, writes the agent-level events
+ * where an agent's state differs from its last written one; `changes` lists only what changed since the previous look
+ * of this process (the first look has none). `hooks.releaseWaiting`
  * (projectId): lets the project's waiting messages go if an agent can take them now; `hooks.swapHomeIdle(projectId)`:
  * gives an idle project back to its own agent when it may take the work back (both runner.js, given by server.js).
  * Returns { changes, released: [projectId], home: [projectId] }.

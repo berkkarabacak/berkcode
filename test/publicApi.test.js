@@ -45,6 +45,25 @@ for (let i = 0; i < 105; i++) {
 updateConversation(project.id, conversationId, { title: 'API history' });
 db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, content) VALUES (?, 1, ?, ?, ?)')
   .run(latestRunId, new Date().toISOString(), 'assistant', 'Private log text');
+// feat/activity-log: steps with labels, token counts and a stored day of the history, so the activity report has
+// every field it can show (its labels must never reach v1).
+db.prepare(`UPDATE runs SET agent_started_at = started_at, agent_ended_at = ended_at, tool_ms = 700, test_ms = 300, model_ms = 300,
+  thinking_ms = 100, setup_ms = 50, tool_calls = 2, tool_errors = 0, input_tokens = 1234, output_tokens = 56, reasoning_tokens = 7,
+  end_reason = 'success' WHERE id = ?`).run(latestRunId);
+const stepAt = new Date().toISOString();
+const addStep = db.prepare(`INSERT INTO run_steps (run_id, project_id, kind, label, is_test, started_at, ended_at, duration_ms, status)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ok')`);
+addStep.run(latestRunId, project.id, 'command', '$ deploy --private-step-label', 0, stepAt, stepAt, 4000);
+addStep.run(latestRunId, project.id, 'command', '$ npm test -- private-test-label', 1, stepAt, stepAt, 3000);
+const pad = (n) => String(n).padStart(2, '0');
+const storedDay = (() => {
+  const d = new Date(Date.now() - 3 * 86_400_000);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+})();
+const addDay = db.prepare(`INSERT INTO daily_stats (day, project_id, project_name, agent, account_label, sessions, success, busy_ms,
+  input_tokens, output_tokens, reasoning_tokens, computed_at) VALUES (?, ?, ?, ?, '', 2, 2, 60000, 100, 10, 1, ?)`);
+addDay.run(storedDay, project.id, 'API project', 'claude', new Date().toISOString());
+addDay.run(storedDay, 0, null, '', new Date().toISOString());
 
 let server;
 let child;
@@ -156,6 +175,7 @@ const routePaths = () => [
   `/api/v1/projects/${project.id}/runs?limit=20`,
   `/api/v1/runs/${latestRunId}`,
   '/api/v1/usage?period=today',
+  '/api/v1/activity?period=7d',
 ];
 
 test('every v1 route without a token or browser session says how to make one', async () => {
@@ -179,7 +199,8 @@ test('a signed-in browser works, and its access token opens every v1 route', asy
   assert.equal(made.status, 200);
   accessToken = made.json.token;
   assert.match(accessToken, /^arc_/);
-  for (const urlPath of [...routePaths(), '/api/v1/usage?period=7d', '/api/v1/usage?period=30d']) {
+  for (const urlPath of [...routePaths(), '/api/v1/usage?period=7d', '/api/v1/usage?period=30d',
+    '/api/v1/activity', '/api/v1/activity?period=today', '/api/v1/activity?period=30d', `/api/v1/activity?period=90d&project=${project.id}&agent=claude`]) {
     const r = await v1(urlPath);
     assert.equal(r.status, 200, `${urlPath}: ${r.text}`);
     assert.match(r.headers['content-type'], /^application\/json/);
@@ -231,6 +252,11 @@ test('bad parameters and missing records return JSON 400 or 404 errors', async (
     assert.deepEqual(Object.keys(r.json), ['error']);
   }
   assert.equal((await v1('/api/v1/usage?period=week')).status, 400);
+  for (const query of ['period=week', 'project=API', 'agent=gemini']) {
+    const r = await v1(`/api/v1/activity?${query}`);
+    assert.equal(r.status, 400, query);
+    assert.deepEqual(Object.keys(r.json), ['error']);
+  }
   assert.equal((await v1('/api/v1/projects/999999')).status, 404);
   assert.equal((await v1('/api/v1/projects/999999/runs')).status, 404);
   assert.equal((await v1('/api/v1/runs/999999')).status, 404);
@@ -270,6 +296,30 @@ test('overview shows a working project, its starter and queue count without queu
   db.prepare("UPDATE runs SET status = 'stopped', ended_at = ? WHERE id = ?").run(new Date().toISOString(), runId);
 });
 
+test("activity: v1 has the numbers without step labels, and the owner's own page has the labels", async () => {
+  const report = (await v1('/api/v1/activity?period=7d')).json;
+  assert.equal(report.period, '7d');
+  assert.equal(report.totals.input_tok, 1234 + 100, 'today live plus the stored day');
+  assert.equal(report.totals.output_tok, 56 + 10);
+  assert.equal(report.totals.reasoning_tok, 7 + 1);
+  assert.ok(report.totals.sessions >= 107);
+  assert.ok(report.days.some((d) => d.day === storedDay && d.sessions === 2), 'the stored day comes from the history');
+  assert.ok(report.slowest_steps.length >= 2);
+  for (const step of [...report.slowest_steps, report.tests.slowest]) assert.deepEqual(Object.keys(step).sort(), ['duration_ms', 'kind']);
+  assert.equal(report.tests.count, 1);
+  const text = JSON.stringify(report);
+  assert.equal(text.includes('private-step-label') || text.includes('private-test-label'), false, 'no step labels in v1');
+  // Integration with feat/agent-stand-in: each agent's availability now and its time out in the period.
+  assert.equal(report.availability.length, 5);
+  assert.ok(report.availability.every((a) => typeof a.available === 'boolean' && typeof a.out_hours === 'number'), JSON.stringify(report.availability));
+
+  const own = await call('GET', '/api/activity?period=7d', { cookie });
+  assert.equal(own.status, 200, own.text);
+  assert.equal(own.json.slowest_steps[0].label, '$ deploy --private-step-label');
+  assert.equal(own.json.tests.slowest.label, '$ npm test -- private-test-label');
+  assert.equal((await call('GET', '/api/activity?period=week', { cookie })).status, 400);
+});
+
 test('only GET is allowed on v1, including HEAD and writes', async () => {
   const anonymous = await call('POST', '/api/v1/projects', { body: {} });
   assert.equal(anonymous.status, 405, 'the method rule also applies before authentication');
@@ -283,7 +333,7 @@ test('only GET is allowed on v1, including HEAD and writes', async () => {
 });
 
 test('the token still cannot open browser settings, projects or token management', async () => {
-  for (const urlPath of ['/api/settings', '/api/projects', '/api/access-tokens']) {
+  for (const urlPath of ['/api/settings', '/api/projects', '/api/access-tokens', '/api/activity']) {
     const r = await call('GET', urlPath, { headers: auth() });
     assert.equal(r.status, 401, urlPath);
   }

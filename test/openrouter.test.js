@@ -448,6 +448,8 @@ test('OpenRouter explains HTTP failures without printing the response body', asy
     assert.equal(run.cost_usd, null);
     assert.equal(requestCount(task), attempts);
     if (status === 402) {
+      // Integration with feat/activity-log: the HTTP 402 (errorKind 'credit') is the session's end reason.
+      assert.equal(run.end_reason, 'credit');
       assert.equal((await call('GET', `/api/projects/${p.id}`)).consecutive_failures, 0);
       const database = new DatabaseSync(path.join(data, 'app.db'));
       try {

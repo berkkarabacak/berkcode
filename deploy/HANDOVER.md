@@ -176,6 +176,9 @@ checks (the "CI" workflow) is brought to this server by itself.
     `UPDATE projects SET agent = home_agent, model = home_model, effort = home_effort, home_agent = NULL,
     home_model = NULL, home_effort = NULL, stand_in_since = NULL, session_id = NULL, session_account_id = NULL,
     runs_on_session = 0 WHERE home_agent IS NOT NULL;` in `data/app.db`.
+  - Going back to a version without the activity log (before December 2026) is safe as well: its tables and the
+    triggers that time the queue stay in the database and the older version ignores them. When the newer version runs
+    again, it fills in the daily history of the last 35 days; the days in between have no step times.
 - **Changing a setting:** run `deploy/run.sh` with it, for example `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`;
   it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).

@@ -11,6 +11,7 @@ import { MEMORY_SERVER } from '../memoryTools.js';
 import { clip } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
+import { NO_STEPS, acpStepKind, acpThinking } from '../activity.js';
 
 /** Session updates that mean the agent is actively working (others, such as command lists, are just status). */
 const ACTIVITY_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
@@ -53,7 +54,8 @@ function mapStopReason(reason) {
  * Runs one Kimi session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true }) {
+export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
+  steps = NO_STEPS }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
   if (!cmd) {
@@ -93,6 +95,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   let lastActivity = Date.now();
   const openCalls = new Set();
   const calls = new Map();
+  const thoughts = acpThinking(steps);
 
   /** Resolves once Kimi has no tool running and has been quiet for QUIET_MS (or the run is being stopped). */
   const waitUntilIdle = async () => {
@@ -120,7 +123,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     if (!call || call.logged) return;
     call.logged = true;
     const entry = describeAcpTool(call);
-    log(entry.type, entry.content);
+    const logged = log(entry.type, entry.content);
+    steps.describe(id, { label: logged?.content, logSeq: logged?.seq, kind: acpStepKind(call.kind, call.title, entry.type) });
   };
 
   const onNotification = (method, params) => {
@@ -131,6 +135,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       lastActivity = Date.now();
       ctx.touch?.();
     }
+    thoughts.see(u.sessionUpdate);
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
         if (u.content?.type === 'text') textBuffer += u.content.text;
@@ -141,7 +146,10 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
         stepsThisTurn++;
         if (u.status !== 'completed' && u.status !== 'failed') openCalls.add(u.toolCallId);
         calls.set(u.toolCallId, { ...u, logged: false });
+        steps.start({ key: u.toolCallId, kind: acpStepKind(u.kind, u.title) });
         if (hasInput(u.rawInput)) logCall(u.toolCallId);
+        // Announced when it had already ended: its step starts and ends at once.
+        if (u.status === 'completed' || u.status === 'failed') steps.end(u.toolCallId, { status: u.status === 'failed' ? 'failed' : 'ok' });
         // No step limit (0 in Settings): maxTurns is null.
         if (limitActive && limits.maxTurns && stepsThisTurn > limits.maxTurns && !forcedLimit && !ctx.stopReason) {
           forcedLimit = true;
@@ -167,7 +175,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
         logCall(u.toolCallId);
         if (call) call.done = true;
         const text = toolResultText(u);
-        if (text) log(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(text, 1500));
+        const result = text ? log(u.status === 'failed' ? 'tool_error' : 'tool_result', clip(text, 1500)) : null;
+        steps.end(u.toolCallId, { status: u.status === 'failed' ? 'failed' : 'ok', outputChars: text.length, resultSeq: result?.seq });
         break;
       }
       case 'plan': {
@@ -276,6 +285,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     while (text && !ctx.stopReason) {
       let response;
       try {
+        steps.promptSent(); // feat/activity-log: start-up and session load were setup
         response = await rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] });
       } catch (err) {
         flush();
@@ -295,6 +305,10 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       lastActivity = Date.now();
       if (!forcedLimit) await waitUntilIdle();
       flush();
+      // The turn is over: the quiet wait is not the model's time, and steps that never reported an end end now.
+      thoughts.flush();
+      steps.idle(lastActivity, Date.now());
+      steps.closeOpen();
       if (out.turns > stepsAtAnswer) log('system', `Kimi kept working on its own for ${out.turns - stepsAtAnswer} more step(s) after its answer.`);
       const outcome = forcedLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' : mapStopReason(response?.stopReason);
       out.outcomes.push(outcome);

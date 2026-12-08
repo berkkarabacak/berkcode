@@ -14,6 +14,8 @@ import { getProject, setProjectFields, effectiveLimits, monthCost, budgetPaused,
 import { ensureStandardEntries, getEntry, memoryStore, parsePlan } from './memory.js';
 import { buildPrompt, buildChatPrompt, chatTurnPrompt, progressFollowUp, sessionStamp, SYSTEM_APPEND, CHAT_SYSTEM_APPEND } from './prompt.js';
 import { createRestorePoint, fingerprintFolder, diffFingerprints } from './restorePoints.js';
+// feat/activity-log: step records, run timing and why a run ended.
+import { createSteps, finishRunActivity, closeInterruptedSteps, runEndReason, setEndReason, stopEndReason, sessionUsageOf } from './activity.js';
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
@@ -416,6 +418,7 @@ function recordSkipped(project, trigger, reason, by) {
   const ts = now();
   const res = insertRun.run(project.id, trigger, ts, 'skipped', ts, reason, project.agent, effectiveLimits(project).model, by.started_by_kind, by.started_by, by.started_by_id);
   const runId = Number(res.lastInsertRowid);
+  setEndReason(runId, 'skipped'); // feat/activity-log
   emit('run-updated', { projectId: project.id, runId, status: 'skipped' });
   return { runId, status: 'skipped', reason };
 }
@@ -657,6 +660,7 @@ export async function stopAllRuns(timeoutMs = 20_000) {
   }
   for (const [projectId, ctx] of active) {
     ctx.abort.abort();
+    setEndReason(ctx.runId, stopEndReason(ctx.stopReason) ?? 'interrupted'); // feat/activity-log: let go of at shutdown
     if (ctx.stopReason === 'stopped') {
       transaction(() => {
         db.prepare("UPDATE runs SET status = 'stopped', ended_at = ?, error = 'Stopped by the owner.' WHERE id = ?").run(now(), ctx.runId);
@@ -705,6 +709,9 @@ async function executeRun(project, runId, ctx, initialLog) {
     publishLog(entry);
     return entry;
   };
+  // feat/activity-log: the step records of this run, and what the agent returned (for its timing and end reason).
+  const steps = createSteps({ runId, projectId, ctx });
+  let agentOutcome = null;
   let inFlight = { message: ctx.message, seq: chat && !ctx.restart ? initialLog.seq : 0, limited: true };
 
   let status = 'failed';
@@ -874,10 +881,12 @@ async function executeRun(project, runId, ctx, initialLog) {
       const prompt = resumeId && restartTurn() ? restartPrompt
         : resumeId && chat ? githubNote + chatTurnPrompt(fresh, ctx.message) : freshPrompt;
       log('prompt', prompt);
+      steps.agentStart(); // feat/activity-log
       r = await unlessAbandoned(ADAPTERS[project.agent]({
         ctx, projectId, folder: project.folder, limits: { ...limits, budgetUsd: budget.budgetUsd }, prompt, freshPrompt,
         freshPromptForTurn: () => buildFreshPrompt(getProject(projectId) ?? fresh),
-        resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend, home: account ? extraAccountHome(account) : undefined,
+        resumeId, runId, log, memoryWritten, onTurnEnd: steps.countTurns(onTurnEnd), systemAppend, home: account ? extraAccountHome(account) : undefined,
+        steps, usageBaseline: sessionUsageOf(fresh), // feat/activity-log
         initialTurnSteps, initialTurnLimited: inFlight.limited,
         onCost: (total, added) => {
           const wasPaused = budgetPaused('openrouter');
@@ -887,7 +896,11 @@ async function executeRun(project, runId, ctx, initialLog) {
           });
           if (!wasPaused && budgetPaused('openrouter')) emit('budget-paused', { agent: 'openrouter' });
         },
-      }), ctx);
+      }), ctx).catch((err) => {
+        steps.agentEnd(); // feat/activity-log: an adapter that threw ends its agent time now, not in the finally block
+        throw err;
+      });
+      steps.agentEnd(r); // feat/activity-log: steps still open end now
       if (!r) {
         log('warning', 'The agent had still not ended a minute after it was stopped, so the app let go of it.');
         r = { sessionId: null, resumed: Boolean(resumeId), outcomes: ['cancelled'], turns: 0 };
@@ -939,6 +952,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     }
 
     const main = project.agent === 'openrouter' ? r.outcomes.at(-1) : r.outcomes[0];
+    agentOutcome = main; // feat/activity-log
     if (ctx.stopReason) {
       // status set in finally
     } else if (quotaMessage) {
@@ -1060,6 +1074,11 @@ async function executeRun(project, runId, ctx, initialLog) {
       JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null,
       github ? JSON.stringify(github) : null, runId
     );
+    // feat/activity-log: timing parts, tokens and why the run ended, in the activity log's own update.
+    finishRunActivity(runId, {
+      steps, startedMs, projectId, agent: project.agent, keepSession: Boolean(sessionId && sessionWorked),
+      endReason: runEndReason({ status, stopReason: ctx.stopReason, quotaMessage, outcome: agentOutcome, error, outage }),
+    });
 
     const latest = getProject(projectId);
     if (latest) {
@@ -1167,6 +1186,8 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
 /** Resume the last turn of every interrupted run that has no replacement yet. */
 export function recoverInterruptedRuns() {
   if (stopping) return;
+  // feat/activity-log: steps cut off by the restart end at their run's last sign of life, not now.
+  closeInterruptedSteps();
   // A crash or forced process exit can leave a run marked as running.
   db.prepare("UPDATE runs SET status = 'interrupted', ended_at = ?, error = ? WHERE status = 'running'").run(now(), INTERRUPTED);
   const interrupted = db.prepare(`
@@ -1236,7 +1257,8 @@ export const KEEP_GOING_RESTARTED = 'The app restarted during this automatic ses
  * says anything about progress). Marking it ends its recovery, so it is not resumed later either.
  */
 function endAutomaticRun(run, project) {
-  db.prepare("UPDATE runs SET status = 'limit_reached', ended_at = COALESCE(ended_at, ?), error = ? WHERE id = ?").run(now(), KEEP_GOING_RESTARTED, run.id);
+  // Integration: the restart ended it, so its end reason is 'interrupted' (also for a run an older version let go of).
+  db.prepare("UPDATE runs SET status = 'limit_reached', ended_at = COALESCE(ended_at, ?), error = ?, end_reason = COALESCE(end_reason, 'interrupted') WHERE id = ?").run(now(), KEEP_GOING_RESTARTED, run.id);
   console.log(redact(`Keep going session #${run.id} of project "${project?.name ?? run.project_id}" was interrupted by the restart and is not resumed.`));
   noteIfIdle(run.project_id);
 }
@@ -1248,7 +1270,8 @@ function endAutomaticRun(run, project) {
  */
 function waitAfterRestart(run, message, seq, waiting) {
   transaction(() => {
-    db.prepare("UPDATE runs SET status = 'limit_reached', error = ? WHERE id = ?").run(redact(waiting.note), run.id);
+    // Integration: the restart ended it (end_reason 'interrupted', also for a run an older version let go of).
+    db.prepare("UPDATE runs SET status = 'limit_reached', error = ?, end_reason = COALESCE(end_reason, 'interrupted') WHERE id = ?").run(redact(waiting.note), run.id);
     if (message) {
       const id = queueAtFront(run.project_id, `${RESTART_PROMPT}\n\nOriginal request:\n${message}`, attributionFields(attributionFromRow(run)), waiting.note);
       repointTickets(run.id, seq, id);

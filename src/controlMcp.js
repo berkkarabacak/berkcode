@@ -30,7 +30,7 @@ import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
 import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
 // feat/agent-stand-in: messages that wait until an agent is back, and the agent that does a project's work meanwhile.
-import { HELD_WAITING_PREFIX, agentAvailability, newProjectNote, plannedAgent, reasonWords } from './availability.js';
+import { HELD_WAITING_PREFIX, agentAvailability, availabilityFacts, newProjectNote, plannedAgent, reasonWords } from './availability.js';
 // feat/idle-projects: wait_for_idle, for keeping the agents busy.
 import { idleFacts } from './idle.js';
 // feat/idle-projects: Stop turns keep going off.
@@ -42,6 +42,9 @@ import { SERVER_MODE } from './serverMode.js';
 import {
   drop, clip, scheduleText, outcome, queueItem, limitsOf, filesChanged, statusFacts, projectListFacts, projectFacts,
 } from './publicApi.js';
+// feat/activity-log: the activity report and each session's timing.
+import { activityReport, ACTIVITY_PERIODS } from './dailyStats.js';
+import { sessionTiming } from './activity.js';
 
 // Claude Code gives up on a call after 5 minutes without a progress notification (keep-alives do not count), and
 // Claude's desktop and web apps after 240 seconds. Progress is only possible when the client asks for it, so longer
@@ -78,6 +81,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - When an agent runs out of usage or credit, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
 - To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status lists idle_projects, and list_projects shows idle_since, idle_reason and open_plan_steps.
 - Keep going (set_schedule keep_going, off by default): when nothing waits, the project's agent continues its plan by itself, within the limits the owner sets. keep_going_note says why it does not continue now. Ask the user before turning it on.
+- activity shows how the agents spent their time, day by day for up to 90 days: sessions, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. A finished session's timing field splits its own time the same way. The parts nest: tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time. So the shares overlap and do not add up to 1. Its availability part shows, per agent, whether it takes new work now and how many hours it was out of usage, credit or its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -197,6 +201,9 @@ function sessionFacts(run, helpers) {
     github: row.github ?? undefined,
     error: row.status === 'success' ? undefined : row.error,
     next: nextAfter(row),
+    // feat/activity-log: how the session spent its time, and why it ended.
+    timing: sessionTiming(run),
+    end_reason: run.end_reason,
   });
 }
 
@@ -685,6 +692,20 @@ function buildServer(helpers, viewOnly) {
     readOnly
   );
 
+  // feat/activity-log: how the agents spent their time, from the daily history.
+  tool(
+    'activity',
+    "How the agents spent their time: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, day by day, the slowest steps, waits in the queue, idle time between sessions, and how long each agent was out of usage, credit or its monthly cap (availability). Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Default: the last 7 days.",
+    {
+      period: z.enum(Object.keys(ACTIVITY_PERIODS)).optional().describe('today, 7d, 30d or 90d (default 7d)'),
+      project: projectRef.optional(),
+      agent: z.enum(Object.keys(AGENTS)).optional().describe('Only this agent'),
+    },
+    async ({ period, project, agent }) =>
+      activityReport({ period: period ?? '7d', projectId: project == null ? null : resolveProject(project).id, agent: agent ?? null, labels: 'mcp', availabilityNow: availabilityFacts() }),
+    readOnly
+  );
+
   tool(
     'list_projects',
     'All projects with their agent, model, schedule, queued messages, last session, and since when and why a project is idle.',
@@ -951,7 +972,7 @@ function buildServer(helpers, viewOnly) {
             messages: runLogs
               .all(run.id)
               .filter((l) => l.type === 'user' || l.type === 'assistant')
-              .map((l) => ({ from: l.type === 'user' ? 'user' : 'agent', text: clip(l.content, 6000) })),
+              .map((l) => ({ from: l.type === 'user' ? 'user' : 'agent', text: clip(l.content, 6000), at: l.ts })), // at: feat/activity-log
           })
         ),
       });
