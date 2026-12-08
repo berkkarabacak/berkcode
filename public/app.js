@@ -110,6 +110,8 @@ async function refreshState() {
   state.monthCost = s.month_cost;
   state.openRouterBudgetPaused = s.openrouter_budget_paused;
   state.openRouterMonthCost = s.openrouter_month_cost;
+  state.openAiBudgetPaused = s.openai_budget_paused;
+  state.openAiMonthCost = s.openai_month_cost;
   state.canRestart = s.can_restart;
   state.trayAvailable = s.tray_available;
   // The web version (on a server, with a shared password) leaves out what only works on one's own computer.
@@ -117,7 +119,7 @@ async function refreshState() {
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
-  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0 };
+  state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0, openai: s.openai_projects ?? 0 };
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
   state.agentsAvailability = availabilityByAgent(s.agents_availability);
   renderBanner();
@@ -126,7 +128,7 @@ async function refreshState() {
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
   if (settingsPage) updateAvailability(settingsPage, settingsPage.dataset.settingsPage, { ...state, agents: agentsCache });
   // Subscription projects need their CLI set up on the computer that runs the app.
-  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.antigravity_projects > 0) &&
+  if (parseRoute().name !== 'settings' && (s.kimi_projects > 0 || s.codex_projects > 0 || s.antigravity_projects > 0 || s.openai_projects > 0) &&
       Date.now() - (state.agentsCheckedAt ?? 0) > 120_000) {
     state.agentsCheckedAt = Date.now();
     allAgentsLoaded = false;
@@ -171,9 +173,15 @@ function renderBanner() {
   if (counts.openrouter > 0 && !state.settings.openrouter_key_masked) {
     parts.push('<div class="banner"><span>Add an OpenRouter key in Settings to run your OpenRouter projects.</span><a class="btn small" href="#/settings/openrouter">Settings</a></div>');
   }
+  if (counts.openai > 0 && !state.settings.openai_key_masked) {
+    parts.push('<div class="banner"><span>Add an OpenAI API key in Settings to run your OpenAI API projects.</span><a class="btn small" href="#/settings/openai">Settings</a></div>');
+  }
   // feat/agent-stand-in: one amber line per agent that is out and has work; it replaces the red cap lines below.
   const out = availabilityBanners(state);
   parts.push(...out.html);
+  if (state.openAiBudgetPaused && !out.agents.has('openai')) {
+    parts.push(`<div class="banner danger"><span><b>OpenAI API monthly cap reached</b> (about ${fmtCost(state.openAiMonthCost)} of ${fmtCost(state.settings.openai_monthly_cap_usd)}). OpenAI API sessions can start again next month or when you raise the cap.</span><a class="btn small" href="#/settings/openai">Change cap</a></div>`);
+  }
   if (state.openRouterBudgetPaused && !out.agents.has('openrouter')) {
     parts.push(`<div class="banner danger"><span><b>OpenRouter monthly cap reached</b> (${fmtCost(state.openRouterMonthCost)} of ${fmtCost(state.settings.openrouter_monthly_cap_usd)}). OpenRouter sessions can start again next month or when you raise the cap.</span><a class="btn small" href="#/settings/openrouter">Change cap</a></div>`);
   }
@@ -1742,7 +1750,7 @@ function codexEffortOptions(codex, modelId, current, keepCurrent = false) {
 function wireCodexEffort(root, info) {
   const model = $('[data-codex-model]', root);
   const effort = $('[data-codex-effort]', root);
-  if (model && effort) model.addEventListener('change', () => (effort.innerHTML = codexEffortOptions(info?.codex, model.value, effort.value)));
+  if (model && effort) model.addEventListener('change', () => (effort.innerHTML = codexEffortOptions(info?.[model.dataset.agent || 'codex'], model.value, effort.value)));
 }
 
 /** Model and thinking effort fields for the chosen agent. */
@@ -1752,16 +1760,16 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
     const models = info?.claude?.models ?? state.models?.models ?? [];
     return `<label>Claude model</label><select name="model">${modelOptions(models, project.model || '', true)}</select>`;
   }
-  if (agent === 'codex') {
-    const codex = info?.codex;
+  if (agent === 'codex' || agent === 'openai') {
+    const codex = info?.[agent];
     const models = codex?.models ?? [];
     const best = codex?.preferredModel ? kimiModelName(codex, codex.preferredModel) : null;
     const current = project.model || '';
-    const options = [`<option value="">Codex default${best ? ` (${esc(best)})` : ''}</option>`]
+    const options = [`<option value="">${agent === 'openai' ? 'OpenAI API' : 'Codex'} default${best ? ` (${esc(best)})` : ''}</option>`]
       .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
       .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
     return `<div class="row" style="gap:28px;align-items:flex-start">
-        <div><label>ChatGPT model</label><select name="model" data-codex-model>${options.join('')}</select></div>
+        <div><label>${agent === 'openai' ? 'OpenAI API' : 'ChatGPT'} model</label><select name="model" data-codex-model data-agent="${agent}">${options.join('')}</select></div>
         <div><label>Reasoning</label><select name="effort" data-codex-effort>${codexEffortOptions(codex, current, project.effort || 'high', fromLevel)}</select></div>
       </div>`;
   }
@@ -1825,8 +1833,8 @@ async function renderNewProject() {
     const budget = $('[data-new-project-budget]', form);
     budget.hidden = !agent || isSubscription(agent);
     if (agent !== optionsAgent) {
-      form.budget_usd.value = state.settings?.[agent === 'openrouter' ? 'openrouter_default_budget_usd' : 'default_budget_usd'] ?? 5;
-      form.budget_usd.step = agent === 'openrouter' ? '0.01' : '0.1';
+      form.budget_usd.value = state.settings?.[agent === 'openrouter' ? 'openrouter_default_budget_usd' : agent === 'openai' ? 'openai_default_budget_usd' : 'default_budget_usd'] ?? 5;
+      form.budget_usd.step = agent === 'openrouter' || agent === 'openai' ? '0.01' : '0.1';
       optionsAgent = agent;
     }
     const options = $('#agent-options');
@@ -1977,7 +1985,7 @@ async function renderSetupTab(el) {
       <h2>Limits per run</h2>
       <div class="row" style="gap:28px">
         <div><label>Step limit</label><input type="number" name="turn_limit" min="0" value="${esc(p.turn_limit ?? '')}" placeholder="${esc(limitText(s.default_turn_limit))}"/></div>
-        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="${own === 'openrouter' ? '0.01' : '0.1'}" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(own === 'openrouter' ? s.openrouter_default_budget_usd : s.default_budget_usd))}"/></div>`}
+        ${subscription ? '' : `<div><label>Budget (USD)</label><input type="number" name="budget_usd" min="0" step="${own === 'openrouter' || own === 'openai' ? '0.01' : '0.1'}" value="${esc(p.budget_usd ?? '')}" placeholder="${esc(limitText(own === 'openrouter' ? s.openrouter_default_budget_usd : own === 'openai' ? s.openai_default_budget_usd : s.default_budget_usd))}"/></div>`}
         <div><label>Time limit (minutes)</label><input type="number" name="max_minutes" min="0" value="${esc(p.max_minutes ?? '')}" placeholder="${esc(limitText(s.default_max_minutes))}"/></div>
         <div><label>Fresh session every N runs</label><input type="number" name="fresh_every" min="1" value="${esc(p.fresh_every)}"/></div>
       </div>
@@ -2103,7 +2111,7 @@ async function renderSchedules() {
       <span>Let the app start by itself when you turn on the computer, so a restart does not stop the schedules?</span>
       <button class="small" id="enable-autostart">Yes, start with Windows</button></div>` : ''}
     ${projects.length ? `<div class="tasks">${projects.map(taskHtml).join('')}</div>` : `<div class="empty panel"><h2>No projects yet</h2><p>Add a project, then choose when its agent should work on it.</p><a class="btn primary" href="#/new">${icon('plus', 14)} Add a project</a></div>`}
-    <p class="muted small" style="margin-top:18px">Claude has spent ${fmtCost(state.monthCost)} of its ${fmtCost(state.settings?.monthly_cap_usd)} monthly cap. OpenRouter has spent ${fmtCost(state.openRouterMonthCost)} of its ${fmtCost(state.settings?.openrouter_monthly_cap_usd)} monthly cap.</p>`;
+    <p class="muted small" style="margin-top:18px">Claude has spent ${fmtCost(state.monthCost)} of its ${fmtCost(state.settings?.monthly_cap_usd)} monthly cap. OpenRouter has spent ${fmtCost(state.openRouterMonthCost)} of its ${fmtCost(state.settings?.openrouter_monthly_cap_usd)} monthly cap. OpenAI API has spent about ${fmtCost(state.openAiMonthCost)} of its ${fmtCost(state.settings?.openai_monthly_cap_usd)} monthly cap.</p>`;
   $('#enable-autostart')?.addEventListener('click', async () => {
     if (await attempt(() => api('PUT', '/api/settings', { start_with_windows: true }), 'The app will now start by itself when you log in to Windows.')) {
       await refreshState();
@@ -2126,7 +2134,7 @@ function taskHtml(p) {
   const when = p.enabled
     ? p.next_run
       ? ` · next run ${esc(fmtTime(p.next_run, p.timezone))}`
-      : (p.agent === 'openrouter' ? state.openRouterBudgetPaused : p.agent === 'claude' && state.budgetPaused) ? ' · held by the monthly budget cap' : ''
+      : (p.agent === 'openrouter' ? state.openRouterBudgetPaused : p.agent === 'openai' ? state.openAiBudgetPaused : p.agent === 'claude' && state.budgetPaused) ? ' · held by the monthly budget cap' : ''
     : '';
   // feat/agent-stand-in: " · runs on Kimi while ChatGPT is out" or " · waiting: ChatGPT is out of usage until …".
   const standIn = p.enabled ? scheduleAvailabilityNote(p, state.agentsAvailability, state.settings) : '';
@@ -2632,6 +2640,10 @@ async function renderSettings(route, focus) {
       if (root.isConnected) await refreshModels(root);
     },
     onOpenRouterKeyChanged() {
+      allAgentsLoaded = false;
+      return refresh();
+    },
+    onOpenAiKeyChanged() {
       allAgentsLoaded = false;
       return refresh();
     },

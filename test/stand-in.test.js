@@ -175,7 +175,7 @@ test('availability: each reason, an empty status cache, credit holds that double
   assert.ok(events.every((e) => !Number.isNaN(Date.parse(e.at)) && e.at.endsWith('Z')));
 
   const facts = availabilityFacts(now);
-  assert.deepEqual(facts.map((f) => f.agent), ['codex', 'antigravity', 'kimi', 'claude', 'openrouter']);
+  assert.deepEqual(facts.map((f) => f.agent), ['codex', 'antigravity', 'kimi', 'openai', 'claude', 'openrouter']);
   assert.deepEqual(Object.keys(facts[0]).sort(), ['agent', 'available', 'reason', 'takes_new_work_instead', 'until', 'until_known']);
 
   const at = Date.UTC(2026, 11, 10, 9, 0);
@@ -1119,7 +1119,7 @@ test('the app: a waiting message is accepted with 202, run_now waits, and a tick
   // and the project page has the note and the own agent's name.
   const page = await call('GET', '/api/state');
   const facts = Object.fromEntries(page.agents_availability.map((fact) => [fact.agent, fact]));
-  assert.deepEqual(Object.keys(facts).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openrouter']);
+  assert.deepEqual(Object.keys(facts).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openai', 'openrouter']);
   assert.equal(facts.codex.available, false);
   assert.equal(facts.codex.reason, 'usage');
   assert.equal(facts.codex.takes_new_work_instead, 'kimi');

@@ -7,7 +7,7 @@ import { idleProjectsHtml, loadIdleProjects, wireIdleProjects } from './idle.js'
 let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
 const cost = (value) => (value == null ? '—' : esc(fmtCost(value)));
-const agentCost = (row) => row.agent === 'antigravity' ? esc(runCost(row.agent, row.cost_usd)) : cost(row.cost_usd);
+const agentCost = (row) => ['antigravity', 'openai'].includes(row.agent) ? esc(runCost(row.agent, row.cost_usd)) : cost(row.cost_usd);
 const model = (row) => row.model || 'Model not recorded';
 const account = (row) => row.account_label ? ` · ${esc(row.account_label)}` : '';
 const agentAccount = (row) => `${agentBadge(row.agent)}${account(row)}`;
@@ -105,7 +105,7 @@ export async function renderUsage(el, period = 'today', { stale = () => false, o
   const [data, idle] = await Promise.all([api('GET', `/api/usage?period=${encodeURIComponent(period)}`), loadIdleProjects()]);
   if (stale()) return;
   el.innerHTML = `
-    <div class="page-head"><h1>Usage</h1><p class="muted">See who started each session, how long it took, and the recorded API cost for Claude and OpenRouter.</p></div>
+    <div class="page-head"><h1>Usage</h1><p class="muted">See who started each session, how long it took, the recorded API cost for Claude and OpenRouter, and estimated OpenAI API costs.</p></div>
     ${workingHtml(data.working_now)}
     ${idleProjectsHtml(idle)}
     <div class="usage-period" role="group" aria-label="Usage period">${PERIODS.map(([key, label]) => `<button type="button" class="small ${key === data.period ? 'primary' : ''}" data-period="${key}" aria-pressed="${key === data.period}">${label}</button>`).join('')}</div>

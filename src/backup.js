@@ -43,6 +43,8 @@ export const PORTABLE_SETTINGS = {
   monthly_cap_usd: 'Monthly budget cap for Claude',
   openrouter_monthly_cap_usd: 'Monthly budget cap for OpenRouter',
   openrouter_default_budget_usd: 'Budget per run (OpenRouter)',
+  openai_monthly_cap_usd: 'Monthly budget cap for OpenAI API',
+  openai_default_budget_usd: 'Budget per run (OpenAI API)',
   stuck_minutes: 'Stop a stuck run after (minutes without any sign of work)',
   loop_repeats: 'Stop a run that does the same thing (times in a row)',
   catch_up_missed: 'Run once at startup if a scheduled run was missed',
@@ -55,13 +57,14 @@ export const PORTABLE_SETTINGS = {
   keep_going_gap_minutes: 'Keep going: minutes between sessions',
   keep_going_max_failures: 'Keep going: turn off after this many failed sessions in a row',
   keep_going_max_parallel: 'Keep going: sessions at the same time',
-  keep_going_paid: 'Keep going: may use Claude and OpenRouter',
+  keep_going_paid: 'Keep going: may use Claude, OpenRouter and OpenAI API',
 };
 /** Secrets: never in a backup. The manifest names them, so that a restore can say what to set again. */
 export const SECRET_SETTINGS = {
   api_key: 'The Claude API key',
   github_token: 'The GitHub token',
   openrouter_key: 'The OpenRouter API key',
+  openai_key: 'The OpenAI API key',
   key_file_hash: 'The fingerprint of the Claude API key file',
   access_password_hash: 'The sign-in password of the web version (kept only as a hash)',
 };
@@ -76,12 +79,13 @@ const OTHER_SECRETS = {
   access_tokens: 'The access tokens for Claude Code',
   kimi_login: 'The Kimi Code CLI login',
   codex_login: 'The ChatGPT login (Codex CLI)',
+  openai_login: 'The OpenAI API login (Codex CLI)',
   antigravity_login: 'The Google login (Antigravity CLI)',
 };
 const NOT_INCLUDED = [
   'Run history and conversations.',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  'The logins of ChatGPT (Codex CLI), Kimi and Antigravity, the Claude and OpenRouter API keys and the sign-in password.',
+  'The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys and the sign-in password.',
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
@@ -151,7 +155,7 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
-      if (containsData && (samePath(full, DATA_DIR) || (/^openrouter\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
+      if (containsData && (samePath(full, DATA_DIR) || (/^(?:openrouter|openai)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
       let kind = item;
       if (item.isSymbolicLink()) {
         // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for
@@ -786,9 +790,9 @@ function settingText(key, value) {
     return order.length ? order.map((agent) => AGENTS[agent].label).join(', ') : 'none';
   }
   if (typeof value === 'boolean') return value ? 'on' : 'off';
-  if (['default_turn_limit', 'default_budget_usd', 'openrouter_default_budget_usd', 'default_max_minutes'].includes(key) && Number(value) === 0) return 'no limit';
+  if (['default_turn_limit', 'default_budget_usd', 'openrouter_default_budget_usd', 'openai_default_budget_usd', 'default_max_minutes'].includes(key) && Number(value) === 0) return 'no limit';
   if (['stuck_minutes', 'loop_repeats'].includes(key) && Number(value) === 0) return 'off';
-  if (['default_budget_usd', 'monthly_cap_usd', 'openrouter_default_budget_usd', 'openrouter_monthly_cap_usd'].includes(key)) return `$${value}`;
+  if (['default_budget_usd', 'monthly_cap_usd', 'openrouter_default_budget_usd', 'openrouter_monthly_cap_usd', 'openai_default_budget_usd', 'openai_monthly_cap_usd'].includes(key)) return `$${value}`;
   return String(value);
 }
 
@@ -1018,6 +1022,7 @@ function setAgain(report, manifest) {
   const lines = [];
   if (agents.has('claude') && !getSetting('api_key')) lines.push('The Claude API key: Settings → Claude. A backup never holds it.');
   if (agents.has('openrouter') && !getSetting('openrouter_key')) lines.push('Add your OpenRouter key in Settings → OpenRouter.');
+  if (agents.has('openai') && !getSetting('openai_key')) lines.push('Add your OpenAI API key in Settings → OpenAI API.');
   if (report.imported.some((p) => p.agent === 'kimi')) {
     lines.push('If Kimi is signed out after the restore, open Settings → Kimi and press Sign in.');
   }

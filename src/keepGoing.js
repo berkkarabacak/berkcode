@@ -13,7 +13,7 @@ import { planCounts } from './idle.js';
 import { redact } from './redact.js';
 
 const MINUTE = 60_000;
-const PAID = new Set(['claude', 'openrouter']);
+const PAID = new Set(['claude', 'openrouter', 'openai']);
 const label = (agent) => AGENTS[agent]?.label ?? agent;
 
 /** Who a keep-going session is started by: its own line under Usage → By person (not the schedule's). */

@@ -13,18 +13,18 @@ import {
 const inThreeHours = () => new Date(Date.now() + 3 * 3_600_000).toISOString();
 const usage = (extra = {}) => ({ agent: 'codex', available: false, reason: 'usage', until: inThreeHours(), until_known: true, ...extra });
 const signedIn = { installed: true, loggedIn: true };
-const agentsInfo = { codex: signedIn, kimi: signedIn, antigravity: signedIn, claude: { ready: true }, openrouter: { ready: true } };
+const agentsInfo = { codex: signedIn, kimi: signedIn, antigravity: signedIn, openai: { ready: true }, claude: { ready: true }, openrouter: { ready: true } };
 
-test('the order of the agents that may take over: free agents by default, paid ones only when chosen', () => {
-  assert.deepEqual(parseStandInOrder(undefined), ['codex', 'antigravity', 'kimi']);
+test('the stand-in order puts subscriptions first, then OpenAI API, with Claude and OpenRouter opt-in', () => {
+  assert.deepEqual(parseStandInOrder(undefined), ['codex', 'antigravity', 'kimi', 'openai']);
   assert.deepEqual(parseStandInOrder('[]'), []);
   assert.deepEqual(parseStandInOrder('["kimi","gemini","kimi","claude"]'), ['kimi', 'claude']);
   const rows = standInRows('["kimi","openrouter"]');
-  assert.deepEqual(rows.map(({ agent, on }) => [agent, on]), [['kimi', true], ['openrouter', true], ['codex', false], ['antigravity', false], ['claude', false]]);
+  assert.deepEqual(rows.map(({ agent, on }) => [agent, on]), [['kimi', true], ['openrouter', true], ['codex', false], ['antigravity', false], ['openai', false], ['claude', false]]);
   assert.deepEqual(standInOrderOf(rows), ['kimi', 'openrouter']);
   const moved = moveStandIn(rows, 'codex', -1);
   assert.deepEqual(standInOrderOf(moved), ['kimi', 'openrouter']);
-  assert.deepEqual(moved.map(({ agent }) => agent), ['kimi', 'codex', 'openrouter', 'antigravity', 'claude']);
+  assert.deepEqual(moved.map(({ agent }) => agent), ['kimi', 'codex', 'openrouter', 'antigravity', 'openai', 'claude']);
   assert.deepEqual(standInOrderOf(moveStandIn(rows, 'openrouter', -1)), ['openrouter', 'kimi']);
   // Moving past either end changes nothing.
   assert.equal(moveStandIn(rows, 'kimi', -1), rows);
@@ -66,29 +66,29 @@ test('the Task levels order row saves each change and puts the saved order back 
 
   // Adding Claude (it costs money, so it starts off).
   const adding = page.fire('change', { target: { dataset: { standInOn: 'claude' }, checked: true } });
-  assert.deepEqual(calls.at(-1), ['PUT', '/api/settings', { stand_in_order: ['codex', 'antigravity', 'kimi', 'claude'] }]);
+  assert.deepEqual(calls.at(-1), ['PUT', '/api/settings', { stand_in_order: ['codex', 'antigravity', 'kimi', 'openai', 'claude'] }]);
   assert.equal(page.status.textContent, 'Saving…');
   // A second change while saving waits for the first.
   page.fire('change', { target: { dataset: { standInOn: 'kimi' }, checked: false } });
   assert.equal(calls.length, 1);
-  respond.resolve({ stand_in_order: '["codex","antigravity","kimi","claude"]' });
+  respond.resolve({ stand_in_order: '["codex","antigravity","kimi","openai","claude"]' });
   await adding;
   assert.equal(page.status.textContent, 'Saved');
-  assert.deepEqual(shownOrder(page.list.innerHTML), ['codex*', 'antigravity*', 'kimi*', 'claude*', 'openrouter']);
-  assert.deepEqual(saved, [['stand_in_order', '["codex","antigravity","kimi","claude"]']]);
+  assert.deepEqual(shownOrder(page.list.innerHTML), ['codex*', 'antigravity*', 'kimi*', 'openai*', 'claude*', 'openrouter']);
+  assert.deepEqual(saved, [['stand_in_order', '["codex","antigravity","kimi","openai","claude"]']]);
   assert.deepEqual(page.focused.at(-1), '[data-stand-in-on="claude"]');
 
   // Moving Claude up fails: the list goes back to the saved order and says why.
   const claudeRow = { dataset: { standIn: 'claude' } };
   const up = { disabled: false, dataset: { standInMove: '-1' }, closest: () => claudeRow };
   const moving = page.fire('click', { target: { closest: () => up } });
-  assert.deepEqual(calls.at(-1), ['PUT', '/api/settings', { stand_in_order: ['codex', 'antigravity', 'claude', 'kimi'] }]);
-  assert.deepEqual(shownOrder(page.list.innerHTML), ['codex*', 'antigravity*', 'claude*', 'kimi*', 'openrouter']);
+  assert.deepEqual(calls.at(-1), ['PUT', '/api/settings', { stand_in_order: ['codex', 'antigravity', 'kimi', 'claude', 'openai'] }]);
+  assert.deepEqual(shownOrder(page.list.innerHTML), ['codex*', 'antigravity*', 'kimi*', 'claude*', 'openai*', 'openrouter']);
   respond.reject(new Error('Try again.'));
   await moving;
   assert.equal(page.status.textContent, 'Try again.');
   assert.match(page.status.className, /bad/);
-  assert.deepEqual(shownOrder(page.list.innerHTML), ['codex*', 'antigravity*', 'kimi*', 'claude*', 'openrouter']);
+  assert.deepEqual(shownOrder(page.list.innerHTML), ['codex*', 'antigravity*', 'kimi*', 'openai*', 'claude*', 'openrouter']);
   assert.equal(page.focused.at(-1), '[data-stand-in="claude"] [data-stand-in-move="-1"]');
 
   // A disabled button (the first row's "up") does nothing.

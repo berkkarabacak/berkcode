@@ -22,7 +22,7 @@ export function agentStatusHtml(agent, info, availability) {
   const cli = { codex: 'Codex CLI', kimi: 'Kimi Code CLI', antigravity: 'Antigravity CLI' }[agent];
   const [message, link] = {
     unknown: ['Could not check this agent.'],
-    key: ['No API key yet.', agent === 'claude' ? 'Add a Claude key' : 'Add an OpenRouter key'],
+    key: ['No API key yet.', agent === 'claude' ? 'Add a Claude key' : agent === 'openai' ? 'Add an OpenAI API key' : 'Add an OpenRouter key'],
     cap: ['Monthly cap reached.', 'Change the cap'],
     install: [`${cli} is not installed.`],
     signin: ['Not signed in.', 'Sign in from Settings'],

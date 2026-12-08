@@ -1,8 +1,10 @@
 import { db } from './db.js';
 import { appVersion } from './paths.js';
 import { getSetting } from './settings.js';
-import { AGENTS, listProjects, monthCost, openRouterMonthCost, budgetPaused, isSubscription } from './projects.js';
+import { AGENTS, listProjects, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, isSubscription } from './projects.js';
 import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
+import { checkOpenAiKey } from './openaiApi.js';
+import { openAiStatus } from './agents/codexInfo.js';
 import { listModels } from './anthropicApi.js';
 import { subscriptionStatus } from './accounts.js';
 import { usageReport, workingNow } from './usage.js';
@@ -67,9 +69,10 @@ const readiness = (agent, s, fact) => {
 export async function statusFacts({ includeTaskLevels = false } = {}) {
   const levels = includeTaskLevels ? getTaskLevels() : null;
   const needsOpenRouterModels = getSetting('openrouter_key') || (levels && Object.values(levels).some(({ agent }) => agent === 'openrouter'));
-  const [codex, kimi, antigravity, claudeModels, openrouter, openRouterModels] = await Promise.all([
+  const [codex, kimi, antigravity, claudeModels, openrouter, openRouterModels, openai, openAiKey] = await Promise.all([
     ...['codex', 'kimi', 'antigravity'].map((agent) => subscriptionStatus(agent).catch(() => null)), listModels().catch(() => null),
     checkOpenRouterKey(), needsOpenRouterModels ? listOpenRouterModels().catch(() => null) : null,
+    openAiStatus().catch(() => null), checkOpenAiKey(),
   ]);
   const projects = listProjects();
   const facts = Object.fromEntries(availabilityFacts().map((fact) => [fact.agent, fact]));
@@ -99,8 +102,20 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       paused_by_cap: budgetPaused('openrouter') || undefined,
       key_limit_remaining_usd: openrouter.remaining,
     }),
+    openai: drop({
+      ready: Boolean(openAiKey.ok && openai?.installed && openai.loggedIn && facts.openai.available),
+      available: facts.openai.available,
+      problem: openAiKey.ok ? outProblem('openai', facts.openai) : openAiKey.message,
+      ...availabilityOf(facts.openai),
+      default_model: openai?.preferredModel,
+      models: openai?.models?.map((model) => model.id),
+      spent_this_month_usd: openAiMonthCost(),
+      monthly_cap_usd: getSetting('openai_monthly_cap_usd'),
+      paused_by_cap: budgetPaused('openai') || undefined,
+    }),
     ...(levels && { task_levels: taskLevelFacts(levels, {
       codex, kimi, antigravity, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
+      openai: { ...openai, ...paidAgentStatus('openai'), ready: Boolean(openai?.installed && openai.loggedIn && getSetting('openai_key')) },
     }) }),
     stuck_check: {
       minutes_without_work: getSetting('stuck_minutes') || 'off',
@@ -166,7 +181,7 @@ export function projectListFacts(helpers) {
       name: p.name,
       agent: p.agent,
       home_agent: homeAgent(p),
-      model: p.agent === 'openrouter' ? p.model || s.last_run?.model : undefined,
+      model: ['openrouter', 'openai'].includes(p.agent) ? p.model || s.last_run?.model : undefined,
       github_repo: p.github_repo ?? undefined,
       github_base: p.github_base ?? undefined,
       working: Boolean(s.active_run_id),
@@ -193,7 +208,7 @@ export function projectFacts(p, helpers, { includeQueueText = true, initializeMe
     agent_note: standInText(p) ?? undefined,
     // feat/agent-stand-in: the task level it was made for (its agent and backup take its work first when it is out).
     task_level: p.task_level || undefined,
-    model: p.model || (p.agent === 'openrouter' ? s.last_run?.model : undefined),
+    model: p.model || (['openrouter', 'openai'].includes(p.agent) ? s.last_run?.model : undefined),
     effort: p.effort || undefined,
     github_repo: p.github_repo ?? undefined,
     github_base: p.github_base ?? undefined,

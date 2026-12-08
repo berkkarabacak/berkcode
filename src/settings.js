@@ -10,6 +10,7 @@ export const DEFAULTS = {
   api_key: '',
   github_token: '',
   openrouter_key: '',
+  openai_key: '',
   api_key_source: '',
   key_file_hash: '',
   default_model: 'claude-sonnet-5-5',
@@ -20,6 +21,8 @@ export const DEFAULTS = {
   monthly_cap_usd: 100,
   openrouter_monthly_cap_usd: 20,
   openrouter_default_budget_usd: 5,
+  openai_monthly_cap_usd: 50,
+  openai_default_budget_usd: 5,
   // A stuck agent stops by itself (src/stuck.js): after this many minutes without any sign of work, or when it does
   // the same thing this many times in a row with the same result. 0 turns that check off.
   stuck_minutes: 30,
@@ -57,12 +60,13 @@ export const DEFAULTS = {
 };
 
 const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid']);
-const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
+const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.
 const keyFiles = new Map([
   ['github_token', path.join(DATA_DIR, 'github-token.key')],
   ['openrouter_key', path.join(DATA_DIR, 'openrouter.key')],
+  ['openai_key', path.join(DATA_DIR, 'openai.key')],
 ]);
 const keys = new Map([...keyFiles].map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '']));
 
@@ -129,5 +133,6 @@ export function publicSettings() {
   return { ...out, task_levels: JSON.stringify(parseTaskLevels(all.task_levels)), has_api_key: Boolean(all.api_key), api_key_masked: maskKey(all.api_key),
     github_token_masked: all.github_token ? '••••••••' : '',
     openrouter_key_masked: all.openrouter_key ? '••••••••' : '',
+    openai_key_masked: all.openai_key ? '••••••••' : '',
   };
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { agentIcon } from '../public/js/agentIcons.js';
 
-const agents = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['kimi', 'Kimi'], ['openrouter', 'OpenRouter']];
+const agents = [['claude', 'Claude'], ['codex', 'ChatGPT'], ['kimi', 'Kimi'], ['openai', 'OpenAI API'], ['openrouter', 'OpenRouter']];
 
 test('agent icons use the vendor marks with their visible names', () => {
   for (const [agent, name] of agents) {

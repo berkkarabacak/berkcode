@@ -3,11 +3,11 @@
 // Plain functions only (no page, no database): the server re-exports the time words, the pages use the rest.
 import { AGENTS, agentProblem } from './agents.js';
 
-/** The agents a stand-in can be, in the order the owner sees them. Claude and OpenRouter cost money. */
-export const STAND_IN_AGENTS = ['codex', 'antigravity', 'kimi', 'claude', 'openrouter'];
-export const PAID_AGENTS = ['claude', 'openrouter'];
-/** Paid agents take part only when the owner adds them. */
-export const DEFAULT_STAND_IN_ORDER = ['codex', 'antigravity', 'kimi'];
+/** The agents a stand-in can be, in the order the owner sees them. OpenAI API, Claude and OpenRouter cost money. */
+export const STAND_IN_AGENTS = ['codex', 'antigravity', 'kimi', 'openai', 'claude', 'openrouter'];
+export const PAID_AGENTS = ['openai', 'claude', 'openrouter'];
+/** Subscriptions come first, then the prepaid OpenAI credits. The other paid agents are opt-in. */
+export const DEFAULT_STAND_IN_ORDER = ['codex', 'antigravity', 'kimi', 'openai'];
 /** The start of every held_reason of a message that waits for an agent to be back. */
 export const HELD_WAITING_PREFIX = 'Waiting for ';
 

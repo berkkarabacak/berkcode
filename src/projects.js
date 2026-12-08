@@ -38,6 +38,7 @@ export const AGENTS = {
   codex: { id: 'codex', label: 'ChatGPT', long: 'ChatGPT (Codex CLI, your ChatGPT subscription)', billing: 'subscription' },
   kimi: { id: 'kimi', label: 'Kimi', long: 'Kimi Code CLI (your Kimi subscription)', billing: 'subscription' },
   antigravity: { id: 'antigravity', label: 'Antigravity', long: 'Antigravity CLI (your Google AI plan)', billing: 'subscription' },
+  openai: { id: 'openai', label: 'OpenAI API', long: 'OpenAI API (Codex CLI, your OpenAI platform credits)', billing: 'api' },
   claude: { id: 'claude', label: 'Claude', long: 'Claude (Anthropic API key)', billing: 'api' },
   openrouter: { id: 'openrouter', label: 'OpenRouter', long: 'OpenRouter (your OpenRouter credits)', billing: 'api' },
 };
@@ -313,7 +314,8 @@ export function effectiveLimits(project) {
       efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
     providerSort: project.agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(project.provider_sort) && project.provider_sort !== 'automatic' ? project.provider_sort : null,
     maxTurns: limitOf(project.turn_limit, 'default_turn_limit'),
-    budgetUsd: subscription ? null : limitOf(project.budget_usd, project.agent === 'openrouter' ? 'openrouter_default_budget_usd' : 'default_budget_usd'),
+    budgetUsd: subscription ? null : limitOf(project.budget_usd,
+      project.agent === 'openrouter' ? 'openrouter_default_budget_usd' : project.agent === 'openai' ? 'openai_default_budget_usd' : 'default_budget_usd'),
     maxMinutes: limitOf(project.max_minutes, 'default_max_minutes'),
   };
 }
@@ -326,7 +328,7 @@ function monthStartIso() {
 export function monthCost(projectId = null) {
   const row = projectId
     ? db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ? AND project_id = ?').get(monthStartIso(), Number(projectId))
-    : db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ? AND COALESCE(agent, 'claude') != 'openrouter'").get(monthStartIso());
+    : db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM runs WHERE started_at >= ? AND COALESCE(agent, 'claude') NOT IN ('openrouter', 'openai')").get(monthStartIso());
   return row.c;
 }
 
@@ -339,13 +341,18 @@ export function openRouterMonthCost() {
   return db.prepare('SELECT cost_usd FROM openrouter_spending WHERE month = ?').get(currentMonthKey())?.cost_usd ?? 0;
 }
 
+export function openAiMonthCost() {
+  return db.prepare('SELECT cost_usd FROM openai_spending WHERE month = ?').get(currentMonthKey())?.cost_usd ?? 0;
+}
+
 export function budgetPaused(agent = 'claude') {
   if (agent === 'openrouter') return openRouterMonthCost() >= getSetting('openrouter_monthly_cap_usd') - 1e-9;
+  if (agent === 'openai') return openAiMonthCost() >= getSetting('openai_monthly_cap_usd') - 1e-9;
   return getSetting('budget_paused_month') === currentMonthKey();
 }
 
 export function monthlyCapReached(agent) {
-  if (agent === 'openrouter') return budgetPaused(agent);
+  if (agent === 'openrouter' || agent === 'openai') return budgetPaused(agent);
   if (agent !== 'claude') return false;
   const cap = getSetting('monthly_cap_usd');
   return budgetPaused() || (cap > 0 && monthCost() >= cap);

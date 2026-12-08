@@ -13,6 +13,8 @@ import { redact } from '../redact.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
 import { statusCache } from './statusCache.js';
+import { getSetting } from '../settings.js';
+import { OPENAI_NO_KEY, OPENAI_AUTH_ERROR, OPENAI_CREDIT_ERROR } from '../openaiApi.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -54,17 +56,22 @@ export function codexHome() {
   return process.env.RUNNER_CODEX_HOME ? path.resolve(process.env.RUNNER_CODEX_HOME) : path.join(DATA_DIR, 'codex');
 }
 
+/** The separate home used only by the paid OpenAI API agent. */
+export function openAiCodexHome() {
+  return process.env.RUNNER_CODEX_API_HOME ? path.resolve(process.env.RUNNER_CODEX_API_HOME) : path.join(DATA_DIR, 'codex-api');
+}
+
 /**
- * The environment for Codex: the app's Codex home, and never an OpenAI API key, with which Codex would bill per use
- * instead of using the ChatGPT subscription.
+ * The environment for Codex: the selected app-owned home, and never an API key from the parent process. The OpenAI
+ * API agent signs in explicitly with codex login --with-api-key; ChatGPT can therefore never bill per use by accident.
  */
-export function codexEnv(home) {
+export function codexEnv(home, { apiKey = false } = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL|CODEX_HOME)$/i.test(k)) continue;
     env[k] = v;
   }
-  const dir = home ?? codexHome();
+  const dir = home ?? (apiKey ? openAiCodexHome() : codexHome());
   fs.mkdirSync(dir, { recursive: true, ...(home ? { mode: 0o700 } : {}) });
   return { ...env, CODEX_HOME: dir, NO_COLOR: '1' };
 }
@@ -215,6 +222,24 @@ export function codexSetupScript(action, cmd = null) {
 }
 
 /** Turns a problem Codex reported into a plain-language message. */
+export function explainOpenAiCodexError(message, model = null) {
+  const msg = String(message ?? 'unknown error');
+  if (/insufficient_quota|exceeded your current quota|quota exceeded|check your plan and billing details/i.test(msg)) {
+    return { code: 'credit', errorKind: 'credit', fatal: true, text: OPENAI_CREDIT_ERROR };
+  }
+  if (/\b401\b|\b403\b|unauthori[sz]ed|forbidden|not logged in|please (log|sign) ?in|login again|sign in again|invalid api key|api key.{0,40}(revoked|expired|invalid)/i.test(msg)) {
+    return { code: 'auth', errorKind: 'auth', fatal: true, text: OPENAI_AUTH_ERROR };
+  }
+  if (/\b429\b|rate_limit_exceeded|rate limit reached|too many requests/i.test(msg)) {
+    return { code: 'rate_limit', fatal: false, text: 'OpenAI is limiting requests right now. This is a rate limit, not a credit problem. Try again later.' };
+  }
+  if (model && /model\b.{0,80}\b(not (supported|available|found)|does not exist|unsupported|not have access)|unknown model|invalid model/i.test(msg)) {
+    return { code: 'model', fatal: true, text: `The saved OpenAI API key cannot use the model "${model}". Choose another model in the project's Setup tab.` };
+  }
+  return { code: 'error', fatal: false, text: `Codex CLI reported a problem: ${redact(msg)}` };
+}
+
+/** Turns a problem Codex reported into a plain-language message. */
 export function explainCodexError(message, model = null) {
   const msg = String(message ?? 'unknown error');
   if (/\b401\b|unauthori[sz]ed|not logged in|please (log|sign) ?in|login again|sign in again|refresh token|token (has )?(expired|is invalid|was revoked)/i.test(msg)) {
@@ -257,21 +282,25 @@ async function probe(cmd, env) {
 }
 
 /** "codex login status", for Codex versions without the app server: true, false, or null when it cannot tell. */
-async function loginStatus(cmd, env) {
+async function loginStatus(cmd, env, apiKey = false) {
   try {
     const { stdout, stderr } = await execFileAsync(cmd.command, [...cmd.args, ...codexBaseArgs(), 'login', 'status'], { timeout: 20_000, windowsHide: true, env });
-    return /chatgpt/i.test(`${stdout}${stderr}`);
+    return apiKey ? /api key/i.test(`${stdout}${stderr}`) : /chatgpt/i.test(`${stdout}${stderr}`);
   } catch (err) {
     return /not logged in/i.test(`${err.stdout ?? ''}${err.stderr ?? ''}`) ? false : null;
   }
 }
 
-export const { status: codexStatus, invalidate: invalidateCodexStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache(check);
+export const { status: codexStatus, invalidate: invalidateCodexStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache((home) => check(home, false));
+export const { status: openAiStatus, invalidate: invalidateOpenAiStatus, peek: peekOpenAiStatus, age: openAiStatusAge } = statusCache((home) => check(home, true));
 
-async function check(home) {
+async function check(home, apiKey) {
   const cmd = codexCommand();
-  if (!cmd) return { installed: false, loggedIn: false, models: [], preferredModel: null, message: MESSAGES.notInstalled };
-  const env = codexEnv(home);
+  const notInstalled = apiKey
+    ? 'Codex CLI is not installed. Under Settings → ChatGPT, press "Install Codex CLI", then save the key under Settings → OpenAI API.'
+    : MESSAGES.notInstalled;
+  if (!cmd) return { installed: false, loggedIn: false, models: [], preferredModel: null, message: notInstalled };
+  const env = codexEnv(home, { apiKey });
   let version = null;
   try {
     const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], { timeout: 20_000, windowsHide: true, env });
@@ -280,14 +309,60 @@ async function check(home) {
     /* still try the handshake */
   }
   const base = { installed: true, path: [cmd.command, ...cmd.args].join(' '), version };
+  const notLoggedIn = apiKey ? OPENAI_NO_KEY : MESSAGES.notLoggedIn;
+  if (apiKey && !getSetting('openai_key')) return { ...base, loggedIn: false, models: [], preferredModel: null, message: notLoggedIn };
   try {
     const { account, models } = await probe(cmd, env);
     const preferredModel = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
-    if (account?.type === 'chatgpt') return { ...base, loggedIn: true, plan: account.planType ?? null, models, preferredModel, message: 'Ready.' };
-    return { ...base, loggedIn: false, models, preferredModel, message: account?.type === 'apiKey' ? MESSAGES.apiKey : MESSAGES.notLoggedIn };
+    if ((!apiKey && account?.type === 'chatgpt') || (apiKey && account?.type === 'apiKey')) {
+      return { ...base, loggedIn: true, plan: account.planType ?? null, models, preferredModel, message: 'Ready.' };
+    }
+    const message = apiKey
+      ? 'Codex CLI is not signed in with the saved OpenAI API key. Save the key again under Settings → OpenAI API.'
+      : account?.type === 'apiKey' ? MESSAGES.apiKey : MESSAGES.notLoggedIn;
+    return { ...base, loggedIn: false, models, preferredModel, message };
   } catch (err) {
-    const signedIn = await loginStatus(cmd, env);
-    if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : MESSAGES.notLoggedIn };
+    const signedIn = await loginStatus(cmd, env, apiKey);
+    if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : notLoggedIn };
     return { ...base, loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
   }
+}
+
+/** Signs in only the paid agent's isolated Codex home. The key is passed on stdin, never in argv or the environment. */
+export async function codexLoginWithApiKey(key, home = openAiCodexHome()) {
+  const cmd = codexCommand();
+  if (!cmd) throw new Error('Codex CLI is not installed. Under Settings → ChatGPT, press "Install Codex CLI" first.');
+  const child = spawn(cmd.command, [...cmd.args, ...codexBaseArgs(), 'login', '--with-api-key'], {
+    env: codexEnv(home, { apiKey: true }), stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true,
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr = (stderr + String(chunk)).slice(-8000); });
+  child.stdin.on('error', () => {});
+  const ended = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      killTree(child);
+      reject(new Error('Codex CLI did not finish the OpenAI API sign-in in time.'));
+    }, 20_000);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(new Error(`Could not start Codex CLI: ${redact(error.message)}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve();
+      const detail = stderr.trim().split('\n').filter(Boolean).at(-1) ?? `exit code ${code ?? 'unknown'}`;
+      reject(new Error(`Codex CLI could not save the OpenAI API sign-in: ${redact(detail).slice(0, 500)}`));
+    });
+  });
+  child.stdin.end(String(key));
+  await ended;
+  invalidateOpenAiStatus(home);
+  invalidateOpenAiStatus();
+}
+
+/** Removes the second copy of the key that Codex keeps in its own isolated home. */
+export function removeOpenAiLogin(home = openAiCodexHome()) {
+  fs.rmSync(path.join(home, 'auth.json'), { force: true });
+  invalidateOpenAiStatus(home);
+  invalidateOpenAiStatus();
 }

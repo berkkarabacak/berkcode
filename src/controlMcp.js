@@ -1,6 +1,6 @@
 // Claude Code (or any other MCP client) can use this app as its team of sub-agents: an MCP server at /api/mcp with
 // tools to manage projects and to chat with their agents, back and forth. The agents' work is paid by this app (its
-// Claude API key or the owner's ChatGPT, Kimi and Antigravity accounts).
+// Claude API key, OpenAI API key, OpenRouter credits or the owner's ChatGPT, Kimi and Antigravity accounts).
 //
 // Waiting for replies: an agent can work for many minutes. A tool call waits for the reply for up to wait_seconds
 // while its answer streams, so the client does not give up on it: a keep-alive comment every 15 seconds (an SSE line
@@ -60,7 +60,7 @@ const PROGRESS_MS = 5000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Antigravity (personal Google AI plan, agent "antigravity"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see which OpenRouter models support tools and pass the model ID to create_project.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Antigravity (personal Google AI plan, agent "antigravity"), OpenAI API (Codex CLI with an OpenAI platform key, agent "openai"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see each agent's models and pass the model ID to create_project.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
@@ -74,7 +74,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - For a GitHub project, a finished session's github field gives the pull request or explains why publishing failed. Use publish to retry or save edits made outside a session.
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
-- Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
+- Agents work in their project folder with step and time limits per session (set_limits changes them). Claude, OpenRouter and OpenAI API also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
 - When an agent runs out of usage or credit, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
 - To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status lists idle_projects, and list_projects shows idle_since, idle_reason and open_plan_steps.
 - Keep going (set_schedule keep_going, off by default): when nothing waits, the project's agent continues its plan by itself, within the limits the owner sets. keep_going_note says why it does not continue now. Ask the user before turning it on.
@@ -724,7 +724,7 @@ function buildServer(helpers, viewOnly) {
       effort: z
         .string().min(1).max(MAX_EFFORT_ID_LENGTH).refine(validEffortId)
         .optional()
-        .describe(`Thinking effort for Kimi (${KIMI_EFFORTS.join(', ')}, default max), ChatGPT (${CODEX_EFFORTS.join(', ')}, default high), or Antigravity (${EFFORTS.antigravity.options.join(', ')}, plus other levels shown in status).`),
+        .describe(`Thinking effort for Kimi (${KIMI_EFFORTS.join(', ')}, default max), ChatGPT and OpenAI API (${CODEX_EFFORTS.join(', ')}, default high), or Antigravity (${EFFORTS.antigravity.options.join(', ')}, plus other levels shown in status).`),
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
@@ -760,7 +760,7 @@ function buildServer(helpers, viewOnly) {
         id: created.id,
         name: created.name,
         agent: created.agent,
-        model: !level && created.agent === 'openrouter' ? created.model : undefined,
+        model: !level && ['openrouter', 'openai'].includes(created.agent) ? created.model : undefined,
         folder: created.folder,
         github_repo: created.github_repo ?? undefined,
         github_base: created.github_base ?? undefined,
@@ -811,7 +811,7 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'set_limits',
-    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. 0 means no limit; \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The owner changes Claude and OpenRouter budgets in the app.",
+    "Changes a project's limits per session: how many steps (tool calls) its agent may take, and how many minutes a session may last. A session that reaches a limit stops; its changes stay in the folder and a message lets it go on. 0 means no limit; \"default\" goes back to the app's setting. A session that is working now keeps the limits it started with. The owner changes Claude, OpenRouter and OpenAI API budgets in the app.",
     {
       project: projectRef,
       steps: z.union([stepsField, z.literal('default')]).optional().describe('1 to 500, 0 for no limit, or "default"'),
