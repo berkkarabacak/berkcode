@@ -293,6 +293,8 @@ function addColumnIfMissing(table, column, definition) {
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   return true;
 }
+// 'owner' (the shared password) or 'guest' (the view-only guest password).
+addColumnIfMissing('sessions', 'role', "TEXT NOT NULL DEFAULT 'owner'");
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');
 // The agent is chosen when the project is created and can later be changed by the confirmed voice tool. While it is

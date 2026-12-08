@@ -12,6 +12,7 @@ import { APP_ROOT, DATA_DIR } from './paths.js';
 import { PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
 import { acceptsOrigin, webOrigin } from './webAddress.js';
 import { oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
+import { redact } from './redact.js';
 
 export const SESSION_COOKIE = 'ar_session';
 const SESSION_DAYS = 30;
@@ -67,6 +68,31 @@ export function setPassword(password, { keepSessionHash = null } = {}) {
   }, 'IMMEDIATE');
   fs.rmSync(INITIAL_PASSWORD_FILE, { force: true });
 }
+
+// ---------- The view-only guest password (investor demos) ----------
+
+export const hasGuestPassword = () => Boolean(getSetting('guest_password_hash'));
+export const checkGuestPassword = (password) => hasGuestPassword() && verifyPassword(password, getSetting('guest_password_hash'));
+
+/** Makes a new guest password (shown once), and signs out guests who used the old one. */
+export function newGuestPassword() {
+  const password = generatePassword();
+  transaction(() => {
+    setSetting('guest_password_hash', hashPassword(password));
+    db.prepare("DELETE FROM sessions WHERE role = 'guest'").run();
+  }, 'IMMEDIATE');
+  return password;
+}
+
+/** Turns the guest login off and signs every guest out. */
+export function removeGuestPassword() {
+  transaction(() => {
+    setSetting('guest_password_hash', '');
+    db.prepare("DELETE FROM sessions WHERE role = 'guest'").run();
+  }, 'IMMEDIATE');
+}
+
+export const guestSessionCount = () => db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE role = 'guest' AND expires_at >= ?").get(now()).n;
 
 const WORDS = `apple arrow autumn badge baker bamboo banana beach berry birch blossom border bottle branch bread breeze brick
 bridge brook brush bubble bucket butter button cabin cactus camel candle canyon carpet carrot castle cedar chalk cherry
@@ -129,12 +155,12 @@ function readCookie(req, name) {
 }
 
 /** Starts a session for a browser that gave the right password. Returns the token for its cookie. */
-export function createSession(req) {
+export function createSession(req, role = 'owner') {
   const token = crypto.randomBytes(32).toString('base64url');
   const at = now();
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(at);
-  db.prepare('INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?)').run(
-    tokenHash(token), at, at, expiry(), String(req.ip ?? ''), String(req.headers?.['user-agent'] ?? '').slice(0, 300)
+  db.prepare('INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent, role) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    tokenHash(token), at, at, expiry(), String(req.ip ?? ''), String(req.headers?.['user-agent'] ?? '').slice(0, 300), role === 'guest' ? 'guest' : 'owner'
   );
   return token;
 }
@@ -359,13 +385,16 @@ export function mountAuth(app) {
       const minutes = Math.ceil(wait / 60);
       return res.status(429).json({ error: `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` });
     }
-    if (!checkPassword(req.body?.password)) {
+    const owner = checkPassword(req.body?.password);
+    const guest = !owner && checkGuestPassword(req.body?.password);
+    if (!owner && !guest) {
       loginFailed(address);
       return res.status(401).json({ error: 'That password is not right.' });
     }
     loginSucceeded(address);
-    const continuation = authorizeReturn(req.body?.continue);
-    res.set('Set-Cookie', sessionCookie(createSession(req), req)).json({ ok: true, ...(continuation && { continue: continuation }) });
+    // A guest cannot approve app connections, so the authorization page is not resumed for one.
+    const continuation = owner && authorizeReturn(req.body?.continue);
+    res.set('Set-Cookie', sessionCookie(createSession(req, owner ? 'owner' : 'guest'), req)).json({ ok: true, ...(continuation && { continue: continuation }) });
   });
 
   app.use((req, res, next) => {
@@ -386,6 +415,7 @@ export function mountAuth(app) {
   });
 
   app.post('/api/password', (req, res) => {
+    if (req.session?.role === 'guest') return res.status(403).json({ error: GUEST_REFUSAL });
     const { current, password } = req.body ?? {};
     if (!checkPassword(current)) return res.status(400).json({ error: 'The current password is not right.' });
     try {
@@ -409,4 +439,64 @@ export function mountAccessTokenSettings(app) {
   app.delete('/api/access-tokens/:id', requireBrowser, (req, res) =>
     revokeAccessToken(req.params.id) ? res.json({ ok: true }) : res.status(404).json({ error: 'This access token was already removed.' })
   );
+}
+
+// ---------- What a guest may do ----------
+
+export const GUEST_REFUSAL = 'This is a view-only demo login. Nothing can be changed with it.';
+/** The only requests that change something a guest may send: signing in or out, and talking to the voice assistant. */
+const GUEST_WRITES = new Set(['/api/login', '/api/logout', '/api/voice/session', '/api/voice/usage', '/api/voice/tool']);
+/** Pages and data a guest may not open even to look: downloads, backups, tokens, sign-ins, diagnostics and app connections. */
+const GUEST_HIDDEN = [
+  /^\/api\/backup/, /^\/api\/projects\/[^/]+\/download/, /^\/api\/access-tokens/, /^\/api\/diagnostics/, /^\/api\/connected-apps/,
+  /^\/api\/agents\/[^/]+\/accounts/, /^\/api\/guest-login/, /^\/api\/mcp/, /^\/oauth/, /^\/mcp/,
+];
+/** Files whose names suggest secrets are not shown to a guest. */
+const SECRET_FILE = /(^|[\\/])(\.env[^\\/]*|\.npmrc|\.netrc|id_[a-z0-9]+|[^\\/]*(secret|credential|password|token|private)[^\\/]*|[^\\/]*\.(pem|key|p12|pfx))$/i;
+
+const redactDeep = (value) => typeof value === 'string' ? redact(value)
+  : Array.isArray(value) ? value.map(redactDeep)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item)]))
+      : value;
+
+/** Whether a guest may make this request (the voice tool's apply and undo are refused by the voice routes). */
+export function guestAllows(method, requestPath, query = {}) {
+  const p = String(requestPath).replace(/\/+$/, '').toLowerCase() || '/';
+  if (GUEST_HIDDEN.some((pattern) => pattern.test(p))) return false;
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(String(method).toUpperCase())) return GUEST_WRITES.has(p);
+  if (/^\/api\/projects\/[^/]+\/files$/.test(p) && SECRET_FILE.test(String(query.path ?? ''))) return false;
+  return true;
+}
+
+/**
+ * The guest login (web version): a guest sees the app as the owner does, but changes nothing, opens no downloads,
+ * backups, tokens or sign-ins, and every answer has known key and token formats removed.
+ */
+export function mountGuestLimits(app) {
+  app.use((req, res, next) => {
+    if (req.headers.authorization !== undefined) return next();
+    const session = req.session ?? sessionOf(req);
+    if (session?.role !== 'guest') return next();
+    req.session = session;
+    if (!guestAllows(req.method, req.path, req.query)) {
+      return req.path.startsWith('/api/') || req.method !== 'GET'
+        ? res.status(403).json({ error: GUEST_REFUSAL, guest: true })
+        : res.redirect(302, '/');
+    }
+    const json = res.json.bind(res);
+    res.json = (body) => json(redactDeep(body));
+    const write = res.write.bind(res);
+    res.write = (chunk, ...rest) => write(typeof chunk === 'string' ? redact(chunk) : chunk, ...rest);
+    next();
+  });
+}
+
+export function mountGuestLoginSettings(app) {
+  const ownerOnly = (req, res, next) => req.session?.role === 'guest' ? res.status(403).json({ error: GUEST_REFUSAL }) : next();
+  app.get('/api/guest-login', requireBrowser, ownerOnly, (req, res) => res.set('Cache-Control', 'no-store').json({ on: hasGuestPassword(), signed_in: guestSessionCount() }));
+  app.post('/api/guest-login', requireBrowser, ownerOnly, (req, res) => res.set('Cache-Control', 'no-store').json({ on: true, password: newGuestPassword() }));
+  app.delete('/api/guest-login', requireBrowser, ownerOnly, (req, res) => {
+    removeGuestPassword();
+    res.json({ on: false });
+  });
 }

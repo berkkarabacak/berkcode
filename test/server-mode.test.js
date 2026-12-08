@@ -448,6 +448,71 @@ test("a web version's older database: its project folders were made by the app, 
   assert.ok(fs.existsSync(path.join(outside, 'index.html')));
 });
 
+test('the guest demo login: guests look at everything but change, download and see no secrets', async () => {
+  const owner = await signIn('203.0.113.20');
+  const { json: project } = await call(web, 'POST', '/api/projects', { cookie: owner, body: { name: 'Guest demo', agent: 'kimi' } });
+  fs.writeFileSync(path.join(project.folder, 'notes.md'), 'Key: sk-ant-api03-abcdefghijklmnop and token ghp_abcdefghijklmnopqrstuvwxyz0123');
+  fs.writeFileSync(path.join(project.folder, 'credentials.json'), '{"secret":1}');
+
+  assert.deepEqual((await call(web, 'GET', '/api/guest-login', { cookie: owner })).json, { on: false, signed_in: 0 });
+  const made = await call(web, 'POST', '/api/guest-login', { cookie: owner, body: {} });
+  assert.equal(made.status, 200);
+  const guestPassword = made.json.password;
+  assert.match(guestPassword, /^[a-z]+-[a-z]+-[a-z]+-\d{4}$/);
+  const login = await call(web, 'POST', '/api/login', { body: { password: guestPassword }, headers: { 'X-Forwarded-For': '203.0.113.21' } });
+  assert.equal(login.status, 200);
+  const guest = cookieOf(login);
+
+  const state = await call(web, 'GET', '/api/state', { cookie: guest });
+  assert.equal(state.json.guest, true);
+  assert.equal((await call(web, 'GET', '/api/state', { cookie: owner })).json.guest, false);
+  assert.equal((await call(web, 'GET', '/', { cookie: guest })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/projects', { cookie: guest })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/usage?period=today', { cookie: guest })).status, 200);
+  assert.deepEqual((await call(web, 'GET', '/api/guest-login', { cookie: owner })).json, { on: true, signed_in: 1 });
+
+  const files = `/api/projects/${project.id}/files`;
+  const notes = await call(web, 'GET', `${files}?path=notes.md`, { cookie: guest });
+  assert.equal(notes.status, 200);
+  assert.ok(!notes.text.includes('abcdefghijklmnop'), `keys are hidden from guests: ${notes.text}`);
+  assert.equal((await call(web, 'GET', `${files}?path=credentials.json`, { cookie: guest })).status, 403);
+  assert.equal((await call(web, 'GET', `${files}?path=credentials.json`, { cookie: owner })).status, 200, 'the owner still sees it');
+
+  for (const [method, url] of [
+    ['POST', '/api/projects'],
+    ['PATCH', `/api/projects/${project.id}`],
+    ['DELETE', `/api/projects/${project.id}`],
+    ['POST', '/api/settings'],
+    ['POST', '/api/password'],
+    ['POST', '/api/guest-login'],
+    ['DELETE', '/api/guest-login'],
+    ['GET', '/api/guest-login'],
+    ['GET', `/api/projects/${project.id}/download`],
+    ['GET', '/api/backup'],
+    ['GET', '/api/access-tokens'],
+    ['GET', '/api/diagnostics'],
+  ]) {
+    const res = await call(web, method, url, { cookie: guest, body: method === 'GET' ? undefined : {} });
+    assert.equal(res.status, 403, `${method} ${url}: ${res.status} ${res.text.slice(0, 120)}`);
+    assert.match(res.json.error, /view-only demo login/);
+  }
+  assert.equal((await call(web, 'GET', '/api/projects', { cookie: owner })).json.filter((p) => p.name === 'Guest demo').length, 1, 'nothing was changed');
+  const voice = (name, args = {}) => call(web, 'POST', '/api/voice/tool', { cookie: guest, body: { name, arguments: args, session_id: 'guest-voice' } });
+  assert.equal((await voice('get_settings')).status, 200, 'the voice assistant answers guests');
+  for (const name of ['apply_change', 'undo_last_change']) {
+    const refused = await voice(name, { change_id: 'change_x' });
+    assert.equal(refused.status, 403, name);
+    assert.match(refused.json.error, /view-only demo login/);
+  }
+
+  assert.equal((await call(web, 'POST', '/api/logout', { cookie: guest, body: {} })).status, 200, 'guests can sign out');
+  const again = cookieOf(await call(web, 'POST', '/api/login', { body: { password: guestPassword }, headers: { 'X-Forwarded-For': '203.0.113.22' } }));
+  assert.equal((await call(web, 'DELETE', '/api/guest-login', { cookie: owner, body: {} })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/projects', { cookie: again })).status, 401, 'turning it off signs guests out');
+  assert.equal((await call(web, 'POST', '/api/login', { body: { password: guestPassword }, headers: { 'X-Forwarded-For': '203.0.113.23' } })).status, 401);
+  assert.ok(!web.output().includes(guestPassword), 'the guest password never appears in the log');
+});
+
 test('without RUNNER_SERVER nothing changes: no sign-in, and only this computer may use the app', async () => {
   const ping = await call(desktop, 'GET', '/api/ping', { host: '127.0.0.1' });
   assert.ok(ping.json.root, 'the normal health check, as before');

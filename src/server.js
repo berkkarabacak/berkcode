@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { mountAuth, mountResourceAuth, mountAccessTokenSettings, ensurePassword, createSession, requireBrowser, sessionOf, sessionCookie } from './auth.js';
+import { mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensurePassword, createSession, requireBrowser, sessionOf, sessionCookie } from './auth.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
 import { acceptsHost, acceptsOrigin, normalizeWebAddress, webOrigin } from './webAddress.js';
@@ -123,7 +123,10 @@ app.use((err, req, res, next) => {
   res.set('Cache-Control', 'no-store').status(err.status === 413 ? 413 : 400).json({ error: 'Could not read the authorization code.' });
 });
 mountResourceAuth(app);
+// The view-only guest login: what a guest may not do or see is refused before any other route.
+if (SERVER_MODE) mountGuestLimits(app);
 mountAccessTokenSettings(app);
+if (SERVER_MODE) mountGuestLoginSettings(app);
 // The web version: everybody signs in with the shared password first.
 if (SERVER_MODE) mountAuth(app);
 else app.get(['/', '/index.html'], (req, res, next) => {
@@ -345,7 +348,7 @@ app.get('/api/ping', (req, res) =>
 /** Settings for the browser. "Start with Windows" shows whether the Startup entry starts THIS copy of the app. */
 const uiSettings = () => ({ ...publicSettings(), start_with_windows: getSetting('start_with_windows') && startWithWindowsHere() });
 
-app.get('/api/state', wrap(() => {
+app.get('/api/state', wrap((req) => {
   const projects = listProjects();
   return {
     settings: uiSettings(),
@@ -359,6 +362,7 @@ app.get('/api/state', wrap(() => {
     can_restart: process.env.RUNNER_LAUNCHER === '1' || SERVER_MODE,
     tray_available: trayAvailable(),
     server_mode: SERVER_MODE,
+    guest: req.session?.role === 'guest',
     public_url: SERVER_MODE ? PUBLIC_URL : null,
     project_count: projects.length,
     claude_projects: projects.filter((p) => p.agent === 'claude').length,
@@ -475,7 +479,7 @@ async function updateSettingsFromBody(input) {
       setSetting(key, wanted);
       continue;
     }
-    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'web_address'].includes(key)) setSetting(key, value);
+    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.

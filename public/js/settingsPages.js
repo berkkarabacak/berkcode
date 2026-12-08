@@ -254,7 +254,50 @@ function passwordPage({ settings, publicUrl, serverMode }) {
     </form>`,
     detail: webAddressSuggestion(settings.web_address || publicUrl),
   }) : '';
-  return settingsSection('Web app', password + address);
+  const guest = serverMode ? pageRow('password', 'guest-login', {
+    control: '<div class="setting-actions"><button type="button" id="guest-make">Make a guest password</button><button type="button" id="guest-off" hidden>Turn off</button></div>',
+    detail: '<div id="guest-result" role="status"></div>',
+  }) : '';
+  return settingsSection('Web app', password + address + guest);
+}
+
+function wireGuestLogin(root) {
+  const make = $('#guest-make', root);
+  const off = $('#guest-off', root);
+  const result = $('#guest-result', root);
+  if (!make) return;
+  const show = ({ on, signed_in: signedIn = 0 }) => {
+    off.hidden = !on;
+    make.textContent = on ? 'Make a new guest password' : 'Make a guest password';
+    if (!result.dataset.password) result.innerHTML = on
+      ? `<p class="settings-note">The guest login is on${signedIn ? ` (${signedIn} guest${signedIn === 1 ? '' : 's'} signed in)` : ''}. A new password signs guests out.</p>`
+      : '<p class="settings-note">Off. Nobody can sign in as a guest.</p>';
+  };
+  api('GET', '/api/guest-login').then(show).catch(() => {});
+  make.onclick = async () => {
+    make.disabled = true;
+    try {
+      const { password } = await api('POST', '/api/guest-login');
+      result.dataset.password = '1';
+      result.innerHTML = `<p>Give this password to your guests with the app address. It is shown only once.</p>${commandBox(password)}`;
+      show({ on: true });
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      make.disabled = false;
+    }
+  };
+  off.onclick = async () => {
+    off.disabled = true;
+    try {
+      delete result.dataset.password;
+      show(await api('DELETE', '/api/guest-login'));
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      off.disabled = false;
+    }
+  };
 }
 
 function wirePassword(root) {
@@ -494,6 +537,7 @@ export function wireSettingsPage(root, page, context) {
   if (page === 'password') {
     wirePassword(root);
     if (serverMode) wireWebAddress(root, context);
+    if (serverMode) wireGuestLogin(root);
   }
   if (page === 'share' && !serverMode) wireShare(root);
   if (page === 'backup') wireBackup(root, context);

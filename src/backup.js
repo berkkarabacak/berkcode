@@ -68,6 +68,7 @@ export const SECRET_SETTINGS = {
   openai_key: 'The OpenAI API key',
   key_file_hash: 'The fingerprint of the Claude API key file',
   access_password_hash: 'The sign-in password of the web version (kept only as a hash)',
+  guest_password_hash: 'The view-only guest password of the web version (kept only as a hash)',
 };
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [

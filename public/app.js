@@ -121,6 +121,9 @@ async function refreshState() {
   state.serverMode = Boolean(s.server_mode);
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
+  // The view-only guest login (investor demos): a note on every page, and the server refuses every change.
+  state.guest = Boolean(s.guest);
+  document.body.classList.toggle('guest-mode', state.guest);
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0, openai: s.openai_projects ?? 0 };
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
@@ -142,6 +145,7 @@ async function refreshState() {
 function renderBanner() {
   const b = $('#banner');
   const parts = [];
+  if (state.guest) parts.push('<div class="banner guest-banner"><span>Demo login: you can look at everything and ask the voice assistant, but nothing is changed or saved.</span></div>');
   const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, antigravity: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
