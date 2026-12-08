@@ -301,7 +301,7 @@ test('signed in: the app works; folders are chosen by the app; the website previ
   assert.equal(zip.buffer.subarray(0, 2).toString(), 'PK');
 });
 
-test('web projects and runs keep the browser label and a short session hash, including in Usage and chat', async () => {
+test('web projects and runs keep the signed-in person, including in Usage and chat', async () => {
   const cookie = await signIn('203.0.113.10', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36');
   const created = await call(web, 'POST', '/api/projects', {
     cookie,
@@ -309,15 +309,15 @@ test('web projects and runs keep the browser label and a short session hash, inc
   });
   assert.equal(created.status, 200, created.text);
   assert.equal(created.json.created_by_kind, 'web');
-  assert.equal(created.json.created_by, 'Web page · Chrome on Windows');
-  assert.match(created.json.created_by_id, /^[0-9a-f]{8}$/);
-  assert.equal(created.json.created_by_label, `Web page · Chrome on Windows · #${created.json.created_by_id}`);
+  assert.equal(created.json.created_by, 'Owner');
+  assert.match(created.json.created_by_id, /^user:\d+$/);
+  assert.equal(created.json.created_by_label, 'Owner');
 
   const started = await call(web, 'POST', `/api/projects/${created.json.id}/chat`, { cookie, body: { message: '[fake:echo] browser attribution' } });
   assert.equal(started.status, 200, started.text);
   const run = (await call(web, 'GET', `/api/runs/${started.json.runId}`, { cookie })).json;
   assert.equal(run.started_by_kind, 'web');
-  assert.equal(run.started_by, 'Web page · Chrome on Windows');
+  assert.equal(run.started_by, 'Owner');
   assert.equal(run.started_by_id, created.json.created_by_id);
   assert.equal(run.started_by_label, created.json.created_by_label);
 

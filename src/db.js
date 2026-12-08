@@ -180,6 +180,39 @@ CREATE TABLE IF NOT EXISTS mcp_tickets (
   run_id INTEGER,
   queue_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT UNIQUE COLLATE NOCASE,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_sign_in_at TEXT,
+  invited_by INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS invites (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL COLLATE NOCASE,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  used_by INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS reset_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id INTEGER NOT NULL,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+
 -- Signed-in browsers of the web version (src/auth.js). Only a hash of each session token is stored.
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -293,8 +326,10 @@ function addColumnIfMissing(table, column, definition) {
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   return true;
 }
-// 'owner' (the shared password) or 'guest' (the view-only guest password).
+// 'owner', 'member' or 'guest'. user_id is null for guests, desktop sessions and sessions made before accounts.
 addColumnIfMissing('sessions', 'role', "TEXT NOT NULL DEFAULT 'owner'");
+addColumnIfMissing('sessions', 'user_id', 'INTEGER');
+addColumnIfMissing('projects', 'created_by_user_id', 'INTEGER');
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');
 // The agent is chosen when the project is created and can later be changed by the confirmed voice tool. While it is

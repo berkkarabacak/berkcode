@@ -164,8 +164,8 @@ export function createProject(data, { id = null, restoring = false } = {}) {
   if (id != null && !(Number.isSafeInteger(id) && id > lastProjectNumber() && id <= MAX_PROJECT_NUMBER)) throw new Error(`Project number ${id} is not free.`);
   const res = db
     .prepare(
-      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_at, task_level)
-       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects(${id == null ? '' : 'id, '}name, folder, folder_by_app, task_prompt, agent, model, effort, provider_sort, schedule, timezone, enabled, restore_mode, fresh_every, turn_limit, budget_usd, max_minutes, github_repo, github_base, created_by_kind, created_by, created_by_id, created_by_user_id, created_at, task_level)
+       VALUES (${id == null ? '' : '?, '}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       ...(id == null ? [] : [id]),
@@ -190,6 +190,7 @@ export function createProject(data, { id = null, restoring = false } = {}) {
       data.created_by_kind ?? null,
       data.created_by ?? null,
       data.created_by_id ?? null,
+      data.created_by_user_id ?? null,
       now(),
       LEVELS.includes(data.task_level) ? data.task_level : null
     );

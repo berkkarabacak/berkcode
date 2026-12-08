@@ -67,16 +67,19 @@ export const SECRET_SETTINGS = {
   openrouter_key: 'The OpenRouter API key',
   openai_key: 'The OpenAI API key',
   key_file_hash: 'The fingerprint of the Claude API key file',
-  access_password_hash: 'The sign-in password of the web version (kept only as a hash)',
+  access_password_hash: "The main owner's original shared-password hash (kept for moving over and going back)",
   guest_password_hash: 'The view-only guest password of the web version (kept only as a hash)',
 };
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [
   'api_key_source', 'port', 'web_address', 'start_with_windows', 'tray_icon', 'autostart_prompted', 'budget_paused_month', 'heartbeat',
-  'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit',
+  'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit', 'signup_mode',
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {
+  users: 'People’s accounts, email addresses and password hashes',
+  invites: 'Invite email addresses and invite-token hashes',
+  reset_links: 'Password-reset token hashes',
   sessions: 'The signed-in browsers of the web version',
   access_tokens: 'The access tokens for Claude Code',
   kimi_login: 'The Kimi Code CLI login',
@@ -87,7 +90,7 @@ const OTHER_SECRETS = {
 const NOT_INCLUDED = [
   'Run history and conversations, and the daily activity history (it stays in app.db on this computer and in its daily copies).',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  'The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys and the sign-in password.',
+  "The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys, people's accounts, and sign-in, invite and reset credentials.",
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',

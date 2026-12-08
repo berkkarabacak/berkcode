@@ -55,10 +55,11 @@ export const DEFAULTS = {
   autostart_prompted: false,
   // The settings file of a shared copy (copy-settings.json) that was applied, so it is applied only once.
   copy_settings_hash: '',
-  // Web version: the shared sign-in password, as a scrypt hash (src/auth.js).
+  // Web version: kept for moving an older shared password to the main owner and for going back (src/auth.js).
   access_password_hash: '',
   // The view-only guest login of the web version (investor demos): a scrypt hash, '' when it is off.
   guest_password_hash: '',
+  signup_mode: 'invite',
   web_address: '',
 };
 

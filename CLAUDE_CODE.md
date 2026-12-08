@@ -25,9 +25,10 @@ When Agent Runner runs on this computer, use the local address shown in Settings
 1. In a Claude Code session, open `/mcp`, select **agent-runner**, and authenticate. If you have an older
    configuration that uses a header, remove it from the scope where you originally added it, then use the command
    above. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp#authenticate-with-remote-mcp-servers)
-2. In the browser, sign in with the app password if asked. **View projects, sessions and usage** is always on.
-   Review **Make changes** before pressing **Allow**. Keep it checked to let Claude Code send messages, stop
-   agents, undo work and manage projects. Clear it for view-only access.
+2. In the browser, sign in to an Owner account if asked (the main Owner's original password also works without an
+   email). **View projects, sessions and usage** is always on. Review **Make changes** before pressing **Allow**. Keep
+   it checked to let Claude Code send messages, stop agents, undo work and manage projects. Clear it for view-only
+   access. Members and Guests cannot approve app connections.
 3. Check that `/mcp` shows **agent-runner** as connected, then call `status`. View-only connections can read
    project files, memory and replies. The other tools appear when the user allows changes.
 
@@ -37,7 +38,7 @@ Complete the same browser approval. Anthropic's cloud needs to reach the address
 [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 
 To change an app's grant, disconnect it under Settings → **Claude Code → Connected apps** and connect again.
-Changing the app password disconnects all apps and removes script tokens.
+Changing the main Owner's password disconnects all apps and removes script tokens.
 
 **Permissions.** Each tool asks for permission at its first use. To allow all of them, add `"mcp__agent-runner"` to
 `permissions.allow` in `~/.claude/settings.json`. Ask the user before doing that.

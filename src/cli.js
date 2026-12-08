@@ -2,12 +2,14 @@
 //   docker exec -it agent-runner node src/cli.js set-password   asks for a new sign-in password (typing stays hidden)
 //   docker exec agent-runner node src/cli.js new-password       makes a new easy-to-say password and saves it in
 //                                                               data/initial-password.txt (never printed)
-// Both sign everybody out. The running app keeps working; it reads the password from the shared database.
+// Both set the main owner's password and sign everybody out. The running app reads the password from the shared database.
+//   docker exec agent-runner node src/cli.js people                lists accounts, never password hashes
+//   docker exec agent-runner node src/cli.js make-owner <email>    makes an existing account an owner
 //   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now, plus 1
 //                                                               while a backup is restored
 import fs from 'node:fs';
 import readline from 'node:readline';
-import { setPassword, newPassword, MIN_PASSWORD_LENGTH } from './auth.js';
+import { ensureOwner, setPassword, newPassword, normalizeEmail, userByEmail, MIN_PASSWORD_LENGTH } from './auth.js';
 import { db } from './db.js';
 import { RESTORE_MARK } from './paths.js';
 
@@ -45,6 +47,7 @@ function restoreRunning() {
 
 async function main() {
   const command = process.argv[2];
+  if (['new-password', 'set-password', 'people', 'make-owner'].includes(command)) ensureOwner();
   if (command === 'new-password') {
     const file = newPassword();
     console.log(`A new sign-in password was saved in ${file}. Everybody has been signed out.`);
@@ -65,11 +68,28 @@ async function main() {
     console.log('The sign-in password was changed. Everybody has been signed out.');
     return 0;
   }
+  if (command === 'people') {
+    for (const person of db.prepare('SELECT id, role, email, last_sign_in_at FROM users ORDER BY id').all()) {
+      console.log(`${person.id}\t${person.role}\t${person.email ?? 'no email yet'}\t${person.last_sign_in_at ?? 'never signed in'}`);
+    }
+    return 0;
+  }
+  if (command === 'make-owner') {
+    const email = normalizeEmail(process.argv[3]);
+    const person = userByEmail(email);
+    if (!email || !person) {
+      console.error('No account has that email address.');
+      return 1;
+    }
+    db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(person.id);
+    console.log(`${email} is now an owner.`);
+    return 0;
+  }
   if (command === 'busy') {
     console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n + (restoreRunning() ? 1 : 0));
     return 0;
   }
-  console.log('Usage: node src/cli.js set-password | new-password | busy');
+  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy');
   return command ? 1 : 0;
 }
 

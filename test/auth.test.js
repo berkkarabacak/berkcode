@@ -1,4 +1,4 @@
-// Signing in for the web version: the shared password, sessions and the limit on wrong passwords.
+// Signing in for the web version: the main owner's password, sessions and the limit on wrong passwords.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
