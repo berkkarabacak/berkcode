@@ -66,6 +66,7 @@ export function projectIndicator(project, agent, settings, availability, now = D
   if (Object.hasOwn(failedSessions, outcome)) return { kind: 'failed', label: failedSessions[outcome] };
   if (project.agent === 'claude' && settings?.has_api_key === false) return { kind: 'unavailable', label: 'Claude API key is missing' };
   if (project.agent === 'openrouter' && settings && !settings.openrouter_key_masked) return { kind: 'unavailable', label: 'OpenRouter API key is missing' };
+  if (project.agent === 'openai' && settings && !settings.openai_key_masked) return { kind: 'unavailable', label: 'OpenAI API key is missing' };
   if (agent?.installed === false) return { kind: 'unavailable', label: agent.message || 'Agent is not installed' };
   if (agent?.loggedIn === false) return { kind: 'unavailable', label: agent.message || 'Agent is not signed in' };
   return idleIndicator(project, now);

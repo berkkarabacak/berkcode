@@ -6,7 +6,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { codexUsageLimit } from './usageLimit.js';
-import { codexCommand, codexEnv, codexStatus, codexBaseArgs, explainCodexError, invalidateCodexStatus } from './codexInfo.js';
+import {
+  codexCommand, codexEnv, codexStatus, openAiStatus, codexBaseArgs, explainCodexError, explainOpenAiCodexError,
+  invalidateCodexStatus, invalidateOpenAiStatus,
+} from './codexInfo.js';
+import { openAiUsageCost } from '../openaiApi.js';
+import { budgetPaused } from '../projects.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
@@ -88,32 +93,35 @@ function codexUsage(usage) {
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
 export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
-  steps = NO_STEPS, usageBaseline = null }) {
-  const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
+  steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null }) {
+  const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
+  const statusCheck = apiKey ? openAiStatus : codexStatus;
   const cmd = codexCommand();
   if (!cmd) {
     out.fatal = true;
-    out.error = (await codexStatus({ home }).catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings → ChatGPT and press "Install Codex CLI", then start the run again.';
+    out.error = (await statusCheck({ home }).catch(() => null))?.message ?? 'Codex CLI is not installed. Open Settings → ChatGPT and press "Install Codex CLI", then start the run again.';
     out.outcomes.push('error');
     return out;
   }
 
-  let status = await codexStatus({ home }).catch(() => null);
-  if (status?.installed && !status.loggedIn) status = await codexStatus({ refresh: true, home }).catch(() => null);
+  let status = await statusCheck({ home }).catch(() => null);
+  if (status?.installed && !status.loggedIn) status = await statusCheck({ refresh: true, home }).catch(() => null);
   // Not signed in with ChatGPT (or signed in with an API key, which is billed per use): say so right away, instead of
   // after Codex has retried for half a minute. When the check itself did not get an answer, the run still tries.
   if (status?.installed && !status.loggedIn && !/did not respond/i.test(status.message ?? '')) {
     out.fatal = true;
+    if (apiKey) out.errorKind = 'auth';
     out.error = status.message;
     out.outcomes.push('error');
     return out;
   }
 
-  // The model and reasoning level: what the project chose, if this ChatGPT plan offers it, else Codex's default.
+  // The model and reasoning level: what the project chose, if this login offers it, else Codex's default.
+  const agentName = apiKey ? 'OpenAI API' : 'ChatGPT';
   const offered = status?.models ?? [];
   let model = limits.model || null;
   if (model && offered.length && !offered.some((m) => m.id === model)) {
-    log('warning', `ChatGPT does not offer the model "${model}" right now, so its default model is used.`);
+    log('warning', `${agentName} does not offer the model "${model}" right now, so its default model is used.`);
     model = null;
   }
   const info = offered.find((m) => m.id === model) ?? offered.find((m) => m.isDefault) ?? null;
@@ -126,7 +134,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
 
   const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
   const instructions = `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
-  const env = codexEnv(home);
+  const env = codexEnv(home, { apiKey });
 
   let current = null;
   let lastAssistant = '';
@@ -298,7 +306,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
               ctx.rememberSession?.(turn.threadId);
               announced = true;
               const name = offered.find((m) => m.id === out.model)?.name ?? out.model ?? 'default';
-              log('system', `ChatGPT ${threadId ? 'continues its previous session' : 'started a new session'} · model ${name} · reasoning ${effort ?? 'default'} · session ${turn.threadId}`);
+              log('system', `${agentName} ${threadId ? 'continues its previous session' : 'started a new session'} · model ${name} · reasoning ${effort ?? 'default'} · session ${turn.threadId}`);
             }
             break;
           case 'turn.started':
@@ -362,10 +370,11 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       out.interruptedSteps = stepsThisTurn;
       return;
     }
-    const e = explainCodexError(message, out.model);
+    const e = apiKey ? explainOpenAiCodexError(message, out.model) : explainCodexError(message, out.model);
     out.error = e.text;
     out.fatal = e.fatal;
-    if (e.code === 'auth') invalidateCodexStatus(home);
+    if (apiKey && e.errorKind) out.errorKind = e.errorKind;
+    if (e.code === 'auth') (apiKey ? invalidateOpenAiStatus : invalidateCodexStatus)(home);
   };
 
   ctx.conversation = { interrupt: () => current && stop(current) };
@@ -384,19 +393,36 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       // previous reading (in this run, or at the end of the run that left this thread).
       steps.closeOpen();
       const thread = turn.threadId ?? threadId;
+      let turnUsage = null;
       if (turn.usage && thread) {
         const previous = threadTotals.get(thread) ?? (usageBaseline?.session === thread ? usageBaseline : null);
         // A continued thread without the reading from the end of the last run (the first run after an update that
         // brought the activity log): its counters hold the earlier runs too, so this run's share is not known.
         if (!previous && thread === resumeId) out.usageUnknown = true;
-        else out.usage = addUsage(out.usage ?? {}, usageSince(turn.usage, previous));
+        else {
+          turnUsage = usageSince(turn.usage, previous);
+          out.usage = addUsage(out.usage ?? {}, turnUsage);
+        }
         threadTotals.set(thread, turn.usage);
         out.sessionUsage = { session: thread, ...turn.usage };
       }
+      if (apiKey && turn.usage) {
+        // Codex reports the thread's running totals, so only this turn's share is priced. Without the earlier reading
+        // the whole total is priced: the estimate can then only be too high, which keeps the spending caps safe.
+        const used = turnUsage ?? turn.usage;
+        const priced = await openAiUsageCost(out.model, { input_tokens: used.input, cached_input_tokens: used.cached, output_tokens: used.output });
+        out.costTotal = (out.costTotal ?? 0) + priced.cost;
+        onCost?.(out.costTotal, priced.cost);
+      } else if (apiKey && turn.completed) {
+        log('warning', 'Codex did not report token usage for one turn, so its cost is missing from the estimate.');
+      }
+      out.monthlyLimit = apiKey && budgetPaused('openai');
+      const budgetReached = apiKey && turn.completed && !ctx.stopReason && !forcedLimit &&
+        (out.monthlyLimit || (limits.budgetUsd != null && out.costTotal >= limits.budgetUsd));
       const usageLimit = turn.completed ? null : limitOf(turn);
       if (first && threadId && (turn.switched || !turn.started) && !ctx.stopReason) {
         const reason = turn.switched ? `Codex opened a new session instead of ${threadId}` : problemOf(turn);
-        const kind = turn.switched ? 'error' : explainCodexError(reason, out.model).code;
+        const kind = turn.switched ? 'error' : (apiKey ? explainOpenAiCodexError : explainCodexError)(reason, out.model).code;
         if (kind === 'auth' || usageLimit) {
           out.outcomes.push('error');
           fail(reason, usageLimit);
@@ -404,7 +430,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
         }
         // The old thread could not be continued (for example its files are gone): start a fresh one.
         out.resumeFailedReason = reason;
-        log('warning', `The previous ChatGPT session could not be continued (${redact(reason)}). Starting a fresh session instead; memory carries the project state.`);
+        log('warning', `The previous ${agentName} session could not be continued (${redact(reason)}). Starting a fresh session instead; memory carries the project state.`);
         threadId = null;
         text = freshPrompt;
         announced = false;
@@ -417,10 +443,11 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       }
       threadId = turn.threadId ?? threadId;
       out.sessionId = threadId;
-      const outcome = forcedLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' : turn.completed ? 'success' : 'error';
+      const outcome = forcedLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' : budgetReached ? 'max_budget' : turn.completed ? 'success' : 'error';
       out.outcomes.push(outcome);
       if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
-      log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · included in your ChatGPT subscription`);
+      const billing = apiKey ? `about $${(out.costTotal ?? 0).toFixed(6)} from your OpenAI credits` : 'included in your ChatGPT subscription';
+      log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · ${billing}`);
       if (outcome === 'error') {
         fail(problemOf(turn), usageLimit);
         break;

@@ -276,7 +276,7 @@ test('overview shows a working project, its starter and queue count without queu
   const overview = (await v1('/api/v1/overview')).json;
   assert.equal(overview.mode, 'web');
   assert.ok(overview.version);
-  assert.deepEqual(Object.keys(overview.agents).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openrouter']);
+  assert.deepEqual(Object.keys(overview.agents).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openai', 'openrouter']);
   assert.equal(overview.agents.kimi.ready, true);
   assert.ok(overview.agents.claude.spent_this_month_usd > 0);
   assert.equal(overview.agents.claude.monthly_cap_usd, 100);
@@ -310,7 +310,7 @@ test("activity: v1 has the numbers without step labels, and the owner's own page
   const text = JSON.stringify(report);
   assert.equal(text.includes('private-step-label') || text.includes('private-test-label'), false, 'no step labels in v1');
   // Integration with feat/agent-stand-in: each agent's availability now and its time out in the period.
-  assert.equal(report.availability.length, 5);
+  assert.equal(report.availability.length, 6);
   assert.ok(report.availability.every((a) => typeof a.available === 'boolean' && typeof a.out_hours === 'number'), JSON.stringify(report.availability));
 
   const own = await call('GET', '/api/activity?period=7d', { cookie });

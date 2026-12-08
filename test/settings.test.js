@@ -21,7 +21,7 @@ function ids(html) {
 test('every settings menu item renders a titled page in the shared order', () => {
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
-    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'claude', 'openrouter', 'github', 'claude-code',
+    'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code',
     'password', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
@@ -45,6 +45,7 @@ test('existing controls and check targets are on the page that uses them', () =>
     kimi: ['kimi-check', 'kimi-info', 'kimi-actions', 'kimi-accounts'],
     antigravity: ['antigravity-check', 'antigravity-info', 'antigravity-actions', 'antigravity-accounts'],
     claude: ['test-key', 'key-msg'],
+    openai: ['openai-settings', 'openai-key', 'openai-run-budget', 'openai-monthly-cap'],
     openrouter: ['openrouter-settings', 'openrouter-key', 'openrouter-run-budget', 'openrouter-monthly-cap'],
     github: ['github-settings', 'github-token', 'github-remove', 'github-check', 'github-msg'],
     'claude-code': ['claude-code', 'token-name', 'token-make', 'token-result', 'token-list'],
@@ -91,6 +92,7 @@ test('Access and Claude Code offer the browser origin when it differs from the w
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {
   const credentials = [
     ['claude', 'api_key_masked', 'Add key', ['Test', 'Replace']],
+    ['openai', 'openai_key_masked', 'Add key', ['Check', 'Replace', 'Remove']],
     ['openrouter', 'openrouter_key_masked', 'Add key', ['Check', 'Replace', 'Remove']],
     ['github', 'github_token_masked', 'Add token', ['Check again', 'Replace', 'Remove']],
   ];
@@ -194,7 +196,7 @@ test('search finds row names, descriptions and keywords and skips unavailable co
   assert.deepEqual(searchSettings('Step LIMIT', desktop)[0], { page: 'limits', row: 'step-limit', title: 'Step limit' });
   assert.ok(searchSettings('startup', desktop).some(({ row }) => row === 'catch-up'));
   assert.ok(searchSettings('backup size limit', desktop).some(({ row }) => row === 'restore-size'));
-  for (const agent of ['claude', 'openrouter']) {
+  for (const agent of ['claude', 'openrouter', 'openai']) {
     assert.ok(searchSettings('monthly cap', desktop).some(({ page, row }) => page === agent && row === 'monthly-cap'));
   }
   assert.ok(searchSettings('github token', web).some(({ row }) => row === 'github-token'));
@@ -484,9 +486,9 @@ test('Task levels lets another agent take over, in an order the owner chooses', 
   assert.match(html, /<input type="checkbox" role="switch" name="auto_stand_in" id="auto_stand_in" data-instant-setting[^>]* checked>/);
   const order = html.match(/<ol class="stand-in-order"[^>]*>(.*?)<\/ol>/s)[1];
   const rows = [...order.matchAll(/<li class="stand-in-agent( off)?" data-stand-in="(\w+)">/g)].map(([, off, agent]) => [agent, !off]);
-  // Free agents first and on; the paid ones are off until the owner adds them, and say they cost money.
-  assert.deepEqual(rows, [['codex', true], ['antigravity', true], ['kimi', true], ['claude', false], ['openrouter', false]]);
-  assert.equal(order.match(/costs money/g).length, 2);
+  // Subscriptions come first, then OpenAI API. Claude and OpenRouter stay off until the owner adds them.
+  assert.deepEqual(rows, [['codex', true], ['antigravity', true], ['kimi', true], ['openai', true], ['claude', false], ['openrouter', false]]);
+  assert.equal(order.match(/costs money/g).length, 3);
   assert.match(order, /data-stand-in="codex">.*?aria-label="Move ChatGPT up" title="Move up" disabled/s);
   assert.match(order, /aria-label="Move OpenRouter down" title="Move down" disabled/);
   for (const level of ['hard', 'medium', 'easy']) assert.match(html, new RegExp(`data-task-now="${level}"`));
@@ -496,7 +498,7 @@ test('Task levels lets another agent take over, in an order the owner chooses', 
   const chosen = settingsPageHtml('task-levels', { ...desktop, settings: { auto_stand_in: false, stand_in_order: '["openrouter","kimi"]' } });
   assert.doesNotMatch(chosen, /id="auto_stand_in"[^>]* checked/);
   const chosenRows = [...chosen.matchAll(/<li class="stand-in-agent( off)?" data-stand-in="(\w+)">/g)].map(([, off, agent]) => [agent, !off]);
-  assert.deepEqual(chosenRows, [['openrouter', true], ['kimi', true], ['codex', false], ['antigravity', false], ['claude', false]]);
+  assert.deepEqual(chosenRows, [['openrouter', true], ['kimi', true], ['codex', false], ['antigravity', false], ['openai', false], ['claude', false]]);
 });
 
 // feat/agent-stand-in: after "Turn back on now", the agent's page checks again, so its accounts no longer show as resting.

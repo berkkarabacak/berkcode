@@ -3,6 +3,7 @@ import { monthlyCapReached } from './projects.js';
 import { subscriptionStatus } from './accounts.js';
 import { listModels } from './anthropicApi.js';
 import { listOpenRouterModels } from './openrouterApi.js';
+import { openAiStatus } from './agents/codexInfo.js';
 import { agentProblem, AGENT_PROBLEMS, EFFORTS } from '../public/js/agents.js';
 import {
   LEVELS, LEVEL_LABELS, MEANINGS, parseTaskLevels, taskAgent, taskBackupNote,
@@ -45,6 +46,10 @@ export async function knownModels(agent) {
     const catalog = await listOpenRouterModels().catch(() => null);
     return catalog ? catalog.models.map((model) => model.id) : null;
   }
+  if (agent === 'openai') {
+    const status = await openAiStatus().catch(() => null);
+    return status?.loggedIn && status.models?.length ? status.models.map((model) => model.id) : null;
+  }
   const status = await subscriptionStatus(agent).catch(() => null);
   return status?.loggedIn && status.models?.length ? status.models.map((model) => model.id) : null;
 }
@@ -77,14 +82,19 @@ export async function validateTaskLevels(input) {
 }
 
 export function paidAgentStatus(agent) {
+  const key = agent === 'claude' ? 'api_key' : agent === 'openai' ? 'openai_key' : 'openrouter_key';
   return {
-    ready: Boolean(getSetting(agent === 'claude' ? 'api_key' : 'openrouter_key')),
+    ready: Boolean(getSetting(key)),
     paused_by_cap: monthlyCapReached(agent),
     ...(agent === 'claude' && { default_model: getSetting('default_model') }),
   };
 }
 
 async function loadAgent(agent) {
+  if (agent === 'openai') {
+    const status = await openAiStatus().catch(() => null);
+    return { ...status, ...paidAgentStatus(agent), ready: Boolean(status?.installed && status.loggedIn && getSetting('openai_key')) };
+  }
   return taskAgent(agent).subscription
     ? subscriptionStatus(agent).catch(() => null)
     : paidAgentStatus(agent);

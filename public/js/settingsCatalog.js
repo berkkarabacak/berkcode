@@ -41,7 +41,7 @@ export const SETTINGS_PAGES = {
       row('keep-going-gap', 'Keep going: minutes between sessions', 'Wait this long after a session ends before keep going starts the next one.', { keywords: 'keep going continue plan automatic idle pause gap' }),
       row('keep-going-failures', 'Keep going: failed sessions in a row', 'Keep going turns itself off after this many failed sessions in a row.', { keywords: 'keep going continue plan automatic idle failed errors' }),
       row('keep-going-parallel', 'Keep going: sessions at the same time', 'Keep going runs at most this many sessions at once, across all projects.', { keywords: 'keep going continue plan automatic idle parallel' }),
-      row('keep-going-paid', 'Keep going: let Claude and OpenRouter keep going', 'These agents cost money. When off, keep going uses only ChatGPT, Kimi and Antigravity.', { keywords: 'keep going continue plan automatic idle paid cost money claude openrouter' }),
+      row('keep-going-paid', 'Keep going: let paid agents keep going', 'May use Claude, OpenRouter and OpenAI API. These agents cost money. When off, keep going uses only ChatGPT, Kimi and Antigravity.', { keywords: 'keep going continue plan automatic idle paid cost money claude openrouter openai' }),
     ],
   },
   'task-levels': {
@@ -73,6 +73,16 @@ export const SETTINGS_PAGES = {
       row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
       row('monthly-cap', 'Monthly cap', 'At this amount Claude takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, Claude schedules pause.', { keywords: 'USD budget spending' }),
       row('spending', 'Spent this month', '', { keywords: 'resume schedules cost usage' }),
+    ],
+  },
+  openai: {
+    title: 'OpenAI API', subtitle: 'Manage your OpenAI platform key and spending limits.', agent: 'openai',
+    rows: [
+      row('api-key', 'OpenAI API key', 'Pay per use from your OpenAI platform credits.', { keywords: 'key check replace remove credit codex' }),
+      row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
+      row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
+      row('monthly-cap', 'Monthly cap', 'At this amount OpenAI API takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, its sessions pause.', { keywords: 'USD budget spending' }),
+      row('spending', 'Spent this month', 'Estimated from Codex token usage and public model prices.', { keywords: 'cost usage credit estimate' }),
     ],
   },
   openrouter: {

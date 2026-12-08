@@ -14,8 +14,9 @@ export function agentReadiness(agent, settings, agents, availability) {
   const status = agents?.[agent];
   const resting = availability ? restingLabel(availability[agent])
     : status?.paused_by_cap ? 'Monthly cap reached' : status?.outOfUsage ? 'Out of usage' : null;
-  if (agent === 'claude' || agent === 'openrouter') {
-    if (!(agent === 'claude' ? settings?.has_api_key : settings?.openrouter_key_masked)) return ['needed', 'API key needed'];
+  if (agent === 'claude' || agent === 'openrouter' || agent === 'openai') {
+    const masked = agent === 'claude' ? settings?.has_api_key : agent === 'openai' ? settings?.openai_key_masked : settings?.openrouter_key_masked;
+    if (!masked) return ['needed', 'API key needed'];
     return resting ? ['resting', resting] : ['ready', 'Ready'];
   }
   if (!status) return resting ? ['resting', resting] : ['unknown', 'Status not checked'];

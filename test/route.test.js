@@ -11,7 +11,7 @@ test('the pages of the app', () => {
 });
 
 test('Settings has an index, a route for every page and row links for search', () => {
-  const pages = ['general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'claude', 'openrouter', 'github', 'claude-code', 'password', 'share', 'backup', 'move', 'help'];
+  const pages = ['general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code', 'password', 'share', 'backup', 'move', 'help'];
   assert.deepEqual(parseRoute('#/settings'), { name: 'settings', page: 'general', index: true });
   for (const page of pages) assert.deepEqual(parseRoute(`#/settings/${page}`), { name: 'settings', page, index: false });
   assert.deepEqual(parseRoute('#/settings/unknown'), { name: 'settings', page: 'general', index: false });

@@ -106,6 +106,35 @@ export function listOpenRouterModels({ refresh = false } = {}) {
   return loadingCatalog;
 }
 
+let priceCatalog;
+let priceCatalogAt = 0;
+let loadingPrices;
+
+/** Public OpenAI prices per million tokens, cached for a day. The model id is without OpenRouter's "openai/" prefix. */
+export function listOpenAiPrices({ refresh = false } = {}) {
+  if (!refresh && priceCatalog && Date.now() - priceCatalogAt < 24 * 60 * 60_000) return Promise.resolve(priceCatalog);
+  loadingPrices ??= (async () => {
+    try {
+      const { data } = await (await request('/models')).json();
+      const models = data.filter((m) => typeof m.id === 'string' && m.id.startsWith('openai/')).map((m) => ({
+        id: m.id.slice('openai/'.length),
+        input_price: pricePerMillion(m.pricing?.prompt),
+        cached_input_price: pricePerMillion(m.pricing?.input_cache_read),
+        output_price: pricePerMillion(m.pricing?.completion),
+      })).filter((m) => m.id);
+      priceCatalog = { models };
+      priceCatalogAt = Date.now();
+      return priceCatalog;
+    } catch (error) {
+      if (priceCatalog) return priceCatalog;
+      throw new Error('Could not load OpenAI model prices. Try again later.', { cause: error });
+    } finally {
+      loadingPrices = null;
+    }
+  })();
+  return loadingPrices;
+}
+
 export function openRouterCompletion(key, body, signal) {
   return request('/chat/completions', { key, body, signal });
 }

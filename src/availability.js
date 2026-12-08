@@ -9,10 +9,11 @@ import { AGENTS, effortFor, monthlyCapReached } from './projects.js';
 import { accountsFor, extraAccountHome, isResting, subscriptionStatus } from './accounts.js';
 import { recordAgentEvent } from './agentEvents.js';
 import { getTaskLevels } from './taskLevels.js';
-import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
+import { peekCodexStatus, codexStatusAge, peekOpenAiStatus, openAiStatus, openAiStatusAge } from './agents/codexInfo.js';
 import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
 import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey } from './openrouterApi.js';
+import { checkOpenAiKey } from './openaiApi.js';
 import { redact } from './redact.js';
 import { STAND_IN_AGENTS, HELD_WAITING_PREFIX, parseStandInOrder, localWhen, untilText, outageText } from '../public/js/availability.js';
 import { LEVELS } from '../public/js/taskLevels.js';
@@ -117,7 +118,7 @@ export function agentAvailability(agent, now = Date.now()) {
     const plural = usable.length > 1 ? 'All its accounts are resting.' : null;
     return { available: false, reason: 'usage', until, until_known: usable.some((account) => Boolean(account.reset_known)), detail: plural };
   }
-  if (agent === 'claude' || agent === 'openrouter') {
+  if (agent === 'claude' || agent === 'openrouter' || agent === 'openai') {
     if (monthlyCapReached(agent)) return { available: false, reason: 'cap', until: nextMonthStart(now), until_known: true, detail: null };
     const hold = activeHold(agent, now);
     if (hold) return { available: false, reason: hold.reason, until: hold.until, until_known: Boolean(hold.until_known), detail: hold.detail ?? null };
@@ -182,6 +183,10 @@ export function agentCandidateReady(agent, now = Date.now()) {
   if (!STAND_IN_AGENTS.includes(agent) || !agentAvailability(agent, now).available) return false;
   if (agent === 'claude') return Boolean(getSetting('api_key'));
   if (agent === 'openrouter') return Boolean(getSetting('openrouter_key'));
+  if (agent === 'openai') {
+    const status = peekOpenAiStatus();
+    return Boolean(getSetting('openai_key') && status?.installed && status.loggedIn);
+  }
   const { peek } = STATUS[agent];
   return accountsFor(agent).some((account) => {
     if (isResting(account, now)) return false;
@@ -205,6 +210,10 @@ export function refreshStaleStatuses(now = Date.now()) {
     if (now - (lastRefresh.get(agent) ?? -Infinity) < STATUS_REFRESH_MS) continue;
     lastRefresh.set(agent, now);
     started.push(subscriptionStatus(agent, { refresh: true }).catch(() => null));
+  }
+  if (getSetting('openai_key') && openAiStatusAge() >= STATUS_REFRESH_MS && now - (lastRefresh.get('openai') ?? -Infinity) >= STATUS_REFRESH_MS) {
+    lastRefresh.set('openai', now);
+    started.push(openAiStatus({ refresh: true }).catch(() => null));
   }
   return started;
 }
@@ -387,6 +396,7 @@ let soonTimer = null;
 let ticking = Promise.resolve();
 let timerBusy = false;
 let lastOpenRouterCheck = { setAt: null, at: 0 };
+let lastOpenAiCheck = { setAt: null, at: 0 };
 
 // The agent-level history the activity report counts outages from (src/dailyStats.js agentOutages). Every look writes
 // what differs from the agent's last written state: usage_out (every usable account of a subscription agent rests;
@@ -443,6 +453,17 @@ async function recheckOpenRouter(now) {
   return clearCreditHold('openrouter');
 }
 
+/** A valid OpenAI models response proves that the key works again after a credit hold. */
+async function recheckOpenAi(now) {
+  const hold = activeHold('openai', now);
+  if (!hold) return false;
+  const last = lastOpenAiCheck.setAt === hold.set_at ? lastOpenAiCheck.at : 0;
+  if (now < Math.max(last, Date.parse(hold.set_at) || 0) + OPENROUTER_RECHECK_MS) return false;
+  lastOpenAiCheck = { setAt: hold.set_at, at: now };
+  const key = await checkOpenAiKey().catch(() => null);
+  return key?.ok ? clearCreditHold('openai') : false;
+}
+
 /**
  * One look of the availability watcher. Every look, the first one after a start too, writes the agent-level events
  * where an agent's state differs from its last written one; `changes` lists only what changed since the previous look
@@ -454,7 +475,9 @@ async function recheckOpenRouter(now) {
 export async function availabilityTick({ now = Date.now(), hooks = watcherHooks } = {}) {
   const changes = noteChanges(now);
   if (deleteExpiredHolds.run(now).changes) emit('agents-changed', {});
-  if (await recheckOpenRouter(now)) changes.push(...noteChanges(Date.now()));
+  const openRouterBack = await recheckOpenRouter(now);
+  const openAiBack = await recheckOpenAi(now);
+  if (openRouterBack || openAiBack) changes.push(...noteChanges(Date.now()));
   // Sign-in status for the agents that may take over, while some agent is out or messages wait for one.
   const needed = STAND_IN_AGENTS.some((agent) => !agentAvailability(agent, now).available) ||
     Boolean(anyWaitingRow.get(`${HELD_WAITING_PREFIX}%`)) || Boolean(anyStandIn.get());
