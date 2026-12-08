@@ -414,7 +414,7 @@ test('OpenRouter: a tool call is a step, and every request\'s tokens are added u
 test("Claude: a subagent's own tool calls are not steps of their own", async () => {
   setSetting('api_key', 'sk-ant-fixture-only');
   const project = newProject('claude-subagent', 'claude');
-  const started = sendMessage(project.id, '[fake:activity] [fake:subagent] [fake:step-ms=200]');
+  const started = sendMessage(project.id, '[fake:activity] [fake:subagent] [fake:step-ms=400]');
   await waitIdle(project.id);
   const r = run(started.runId);
   assert.equal(r.status, 'success', r.error);
@@ -422,7 +422,7 @@ test("Claude: a subagent's own tool calls are not steps of their own", async () 
   assert.deepEqual(stepsOf(r.id).map((s) => [s.call_key, s.kind, s.label, s.status]), [['toolu_task', 'other', 'Sub-agent: Look around', 'ok']]);
   assert.equal(logsOf(r.id).some((l) => l.content === '$ ls'), false);
   assert.equal(r.tool_calls, 1);
-  assert.ok(r.tool_ms >= 150, `tool ${r.tool_ms}`);
+  assert.ok(r.tool_ms >= 200, `tool ${r.tool_ms}`);
   // The subagent's tokens (its own model in modelUsage) count with the main loop's.
   assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [160 + 30, 20 + 6, null, 50]);
 });
