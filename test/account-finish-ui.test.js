@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  accountPromptNeeded, accountFinishBannerHtml, finishAccountHtml, finishAccount, showFinishAccount,
+  accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, finishAccountHtml, finishAccount, showFinishAccount,
 } from '../public/js/account.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const login = readFileSync(new URL('../public/js/login.js', import.meta.url), 'utf8');
 
 test('only a web account that needs an email is prompted, never desktop mode or a guest', () => {
   assert.equal(accountPromptNeeded({ serverMode: true, guest: false, me: { needs_email: true } }), true);
@@ -13,6 +14,33 @@ test('only a web account that needs an email is prompted, never desktop mode or 
   assert.equal(accountPromptNeeded({ serverMode: true, guest: true, me: { needs_email: true } }), false);
   assert.equal(accountPromptNeeded({ serverMode: true, guest: false, me: { needs_email: false } }), false);
   assert.equal(accountPromptNeeded({ serverMode: true, guest: false, me: null }), false);
+});
+
+test('a page load without the post-login mark shows only the banner, and the mark is consumed once', () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    removeItem: (key) => values.delete(key),
+  };
+  const state = { serverMode: true, guest: false, me: { needs_email: true } };
+  let opened = false;
+  if (accountPromptNeeded(state) && takeFinishAccountPrompt(storage)) opened = true;
+  assert.equal(opened, false);
+  assert.match(accountFinishBannerHtml(), /Finish your account/);
+
+  values.set('subcrew-finish-account', '1');
+  assert.equal(accountPromptNeeded(state) && takeFinishAccountPrompt(storage), true);
+  assert.equal(values.has('subcrew-finish-account'), false, 'opening consumes the mark');
+  assert.equal(takeFinishAccountPrompt(storage), false, 'Later does not reopen on the next refresh');
+  assert.equal(takeFinishAccountPrompt({ getItem() { throw new Error('blocked'); } }), false);
+});
+
+test('only a needs_email login sets the mark before leaving the sign-in page', () => {
+  assert.match(login, /route\.page === 'login' && data\.needs_email === true/);
+  assert.match(login, /sessionStorage\.setItem\('subcrew-finish-account', '1'\)/);
+  const mark = login.indexOf("sessionStorage.setItem('subcrew-finish-account', '1')");
+  const redirect = login.indexOf('location.replace(destination(data))');
+  assert.ok(mark >= 0 && mark < redirect, 'the mark is set before navigation');
 });
 
 test('the small account dialog labels both fields and Later leaves a quiet banner', () => {
@@ -97,9 +125,9 @@ test('an API refusal stays in the dialog’s role=alert and allows another try',
   assert.equal(dialog.submit.disabled, false);
 });
 
-test('the app loads me from state, shows the prompt once and keeps the banner action wired', () => {
+test('the app loads me from state, opens only for a consumed post-login mark and keeps the banner action wired', () => {
   assert.match(app, /state\.me = s\.me \?\? null/);
-  assert.match(app, /accountPromptNeeded\(state\) && !accountPromptShown/);
+  assert.match(app, /accountPromptNeeded\(state\) && !accountPromptShown && takeFinishAccountPrompt\(\)/);
   assert.match(app, /if \(accountPromptNeeded\(state\)\) parts\.push\(accountFinishBannerHtml\(\)\)/);
   assert.match(app, /#finish-account-open.*addEventListener\('click', openFinishAccount\)/);
   assert.match(app, /showFinishAccount\(state\.me \?\? \{\}/);

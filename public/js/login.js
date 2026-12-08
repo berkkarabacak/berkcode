@@ -68,6 +68,9 @@ async function submit(form, action) {
   state.error = null;
   try {
     const data = await action();
+    if (route.page === 'login' && data.needs_email === true) {
+      try { sessionStorage.setItem('subcrew-finish-account', '1'); } catch {}
+    }
     location.replace(destination(data));
   } catch (error) {
     state.error = error;
@@ -135,7 +138,12 @@ center.addEventListener('submit', (event) => {
     submit(form, () => signIn({ email: state.email, password, continuation }));
     return;
   }
-  if (form.id === 'shared-form' || form.id === 'demo-form') {
+  if (form.id === 'shared-form') {
+    const password = value('password');
+    submit(form, () => signIn({ password, continuation }));
+    return;
+  }
+  if (form.id === 'demo-form') {
     const password = value('password');
     submit(form, () => signIn({ password }));
     return;

@@ -914,8 +914,6 @@ details.steps > summary:hover { color: var(--text); }
 .signin-hint.good { color: var(--green); }
 .signin-switch { text-align: center; font-size: 14px; color: var(--muted); margin: 20px 0 0; }
 .signin-switch a { color: var(--accent-dark); font-weight: 600; text-decoration: none; }
-.signin-switch.faint { color: var(--faint); }
-.signin-switch.spaced { margin-top: 10px; }
 .signin-shared-link { align-self: center; margin-top: 12px; color: var(--muted); font-weight: 500; }
 .signin-alert { display: flex; gap: 11px; padding: 13px 14px; border-radius: 10px; background: var(--signin-danger-soft); border: 1px solid var(--signin-danger-line); font-size: 14px; line-height: 1.45; margin-bottom: 20px; }
 .signin-alert svg { width: 19px; height: 19px; color: var(--signin-danger); flex: none; margin-top: 1px; }
@@ -941,9 +939,6 @@ details.steps > summary:hover { color: var(--text); }
 .signin-checks li { display: flex; gap: 10px; font-size: 14px; color: var(--muted); line-height: 1.45; }
 .signin-checks li svg { width: 18px; height: 18px; color: var(--green); flex: none; margin-top: 1px; }
 .signin-checks li.no svg { color: var(--faint); }
-.signin-bigmark { width: 60px; height: 60px; border-radius: 16px; background: var(--accent-soft); color: var(--accent-dark); display: flex; align-items: center; justify-content: center; margin-bottom: 22px; }
-.signin-bigmark svg { width: 28px; height: 28px; }
-.signin-email { color: var(--text); overflow-wrap: anywhere; }
 .signin-inviter { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
 .signin-avatar { width: 46px; height: 46px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: flex; align-items: center; justify-content: center; font-size: 19px; font-weight: 700; flex: none; }
 .signin-who { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); min-width: 0; }

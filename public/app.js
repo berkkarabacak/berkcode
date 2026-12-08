@@ -29,7 +29,7 @@ import { searchDialog } from './js/searchDialog.js';
 import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
 import { availabilityBanners, scheduleAvailabilityNote, updateAvailability } from './js/availabilityUi.js';
 import { mountVoiceAssistant } from './js/voice.js';
-import { accountPromptNeeded, accountFinishBannerHtml, showFinishAccount } from './js/account.js';
+import { accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, showFinishAccount } from './js/account.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -132,7 +132,7 @@ async function refreshState() {
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
   state.agentsAvailability = availabilityByAgent(s.agents_availability);
   renderBanner();
-  if (accountPromptNeeded(state) && !accountPromptShown) openFinishAccount();
+  if (accountPromptNeeded(state) && !accountPromptShown && takeFinishAccountPrompt()) openFinishAccount();
   settingsNav?.draw();
   const settingsPage = $('.settings-page', view);
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);

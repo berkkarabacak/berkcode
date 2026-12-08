@@ -2,6 +2,16 @@ import { api, esc, modal } from './util.js';
 
 export const accountPromptNeeded = (state) => Boolean(state.serverMode && !state.guest && state.me?.needs_email === true);
 
+export function takeFinishAccountPrompt(storage = globalThis.sessionStorage) {
+  try {
+    if (storage.getItem('subcrew-finish-account') !== '1') return false;
+    storage.removeItem('subcrew-finish-account');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function accountFinishBannerHtml() {
   return '<div class="banner account-finish-banner"><span>Add your name and email when you’re ready.</span><button class="small" id="finish-account-open" type="button">Finish your account</button></div>';
 }

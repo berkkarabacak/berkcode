@@ -88,7 +88,6 @@ const icons = {
   lock: lineIcon('<rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11"/>'),
   play: lineIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m10.5 8 4 2.5-4 2.5Z"/><path d="M8 20.5h8"/>'),
   user: lineIcon('<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>'),
-  mail: lineIcon('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/>'),
 };
 
 const or = '<div class="signin-or"><i></i><span>or</span><i></i></div>';
@@ -233,9 +232,9 @@ export function demoHtml({ error = null }) {
     </ul>`;
 }
 
-export function signupHtml({ name = '', email = '', passwordValid = false, error = null }) {
+export function signupHtml({ options = DEFAULT_LOGIN_OPTIONS, name = '', email = '', passwordValid = false, error = null }) {
   return `<h1 class="signin-title">Create your account</h1>
-    <p class="signin-lead">Start with GitHub or Google, or use your email.</p>
+    <p class="signin-lead">${options.github || options.google ? 'Start with GitHub or Google, or use your email.' : 'Use your email and a password.'}</p>
     <form id="signup-form">
       ${errorAlert(error)}
       <div class="signin-field"><div class="signin-label"><label for="name">Your name</label></div><div class="signin-input"><input id="name" name="name" type="text" autocomplete="name" maxlength="80" value="${esc(name)}" required autofocus /></div></div>
@@ -288,7 +287,7 @@ export function resetHtml({ email, passwordValid = false, error = null }) {
     <p class="signin-lead">Choose a new password for your Subcrew account.</p>
     <form id="reset-form">
       ${errorAlert(error)}
-      ${emailField(email, { locked: true, focus: false })}
+      ${email ? emailField(email, { locked: true, focus: false }) : ''}
       ${passwordField({ autocomplete: 'new-password' })}
       ${passwordHint(passwordValid)}
       <button class="signin-btn primary" type="submit">Save new password</button>
@@ -299,15 +298,6 @@ export function invalidLinkHtml(kind, message) {
   return `<h1 class="signin-title">${kind === 'invite' ? 'This invite is not available' : 'This link is not available'}</h1>
     <div class="signin-alert" role="alert">${icons.alert}<span>${esc(message)}</span></div>
     <a class="signin-btn" href="/login">${icons.back}<span>Back to sign in</span></a>`;
-}
-
-export function checkEmailHtml(email) {
-  return `<span class="signin-bigmark">${icons.mail}</span>
-    <h1 class="signin-title">Check your email</h1>
-    <p class="signin-lead">We sent a sign-in link to <b class="signin-email">${esc(email)}</b>. Open it on this device. It works for 15 minutes.</p>
-    <a class="signin-btn" href="/login">${icons.back}<span>Back to sign in</span></a>
-    <p class="signin-switch faint">You can send another link in 0:45</p>
-    <p class="signin-switch spaced">Nothing came? Look in your spam folder.</p>`;
 }
 
 export const loadingHtml = '<p class="signin-lead" role="status">Loading…</p>';

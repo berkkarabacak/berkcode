@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   DEFAULT_LOGIN_OPTIONS, normalizeLoginOptions, pageRoute, getLoginOptions, signIn, getInvite, acceptInvite, getReset,
   resetPassword, createAccount, providerStartHtml, emailOnlyHtml, passwordStepHtml, sharedPasswordHtml, demoHtml,
-  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, checkEmailHtml, passwordHint, oauthHref,
+  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref,
 } from '../public/js/signinPages.js';
 
 const page = readFileSync(new URL('../public/login.html', import.meta.url), 'utf8');
@@ -100,21 +100,24 @@ test('the shared-password and S9 demo forms contain no email field and show thei
   assert.doesNotMatch(demo, /name="email"/);
 });
 
-test('login requests use the Part 1 JSON shape, while shared and demo sign-in omit email', async () => {
+test('login requests use the Part 1 JSON shape: shared sign-in keeps continue and demo stays password-only', async () => {
   const calls = [];
   const fetcher = async (url, init) => {
     calls.push({ url, init, body: init.body ? JSON.parse(init.body) : undefined });
     return jsonResponse({ ok: true, needs_email: false });
   };
   await signIn({ email: 'alex@example.com', password: 'fixture password', continuation: '/oauth/authorize?state=one' }, fetcher);
-  await signIn({ password: 'shared fixture' }, fetcher);
+  await signIn({ password: 'shared fixture', continuation: '/oauth/authorize?state=one' }, fetcher);
   await signIn({ password: 'demo fixture' }, fetcher);
   assert.deepEqual(calls.map((call) => call.body), [
     { email: 'alex@example.com', password: 'fixture password', continue: '/oauth/authorize?state=one' },
-    { password: 'shared fixture' },
+    { password: 'shared fixture', continue: '/oauth/authorize?state=one' },
     { password: 'demo fixture' },
   ]);
   assert.ok(calls.every((call) => call.url === '/api/login' && call.init.method === 'POST'));
+  const controller = readFileSync(new URL('../public/js/login.js', import.meta.url), 'utf8');
+  assert.match(controller, /if \(form\.id === 'shared-form'\)[\s\S]*?signIn\(\{ password, continuation \}\)/);
+  assert.match(controller, /if \(form\.id === 'demo-form'\)[\s\S]*?signIn\(\{ password \}\)/);
 });
 
 test('today’s server or a network failure falls back to S5 without demo or provider choices', async () => {
@@ -127,6 +130,9 @@ test('today’s server or a network failure falls back to S5 without demo or pro
 test('S6 is the create-account form without provider buttons, with the live 8-character hint', async () => {
   const html = signupHtml({});
   assert.match(html, /Create your account/);
+  assert.match(html, /Use your email and a password\./);
+  assert.doesNotMatch(html, /GitHub|Google/);
+  assert.match(signupHtml({ options: options({ github: true }) }), /Start with GitHub or Google, or use your email\./);
   assert.match(html, /<label for="name">Your name<\/label>/);
   assert.match(html, /<label for="email">Email<\/label>/);
   assert.match(html, /<label for="password">Password<\/label>/);
@@ -185,6 +191,10 @@ test('the reset page shows its email and new-password rules and uses the token o
   assert.match(html, /value="alex@example\.com" readonly/);
   assert.match(html, /aria-label="Show password"/);
   assert.match(html, /At least 8 characters: good\./);
+  const withoutEmail = resetHtml({ email: null });
+  assert.doesNotMatch(withoutEmail, /name="email"|id="email"/);
+  assert.match(withoutEmail, /<label for="password">Password<\/label>/);
+  assert.equal((withoutEmail.match(/autofocus/g) ?? []).length, 1);
   const calls = [];
   const fetcher = async (url, init) => {
     calls.push({ url, body: init.body ? JSON.parse(init.body) : undefined });
@@ -199,12 +209,7 @@ test('the reset page shows its email and new-password rules and uses the token o
   assert.match(invalidLinkHtml('reset', 'This link has expired or was already used.'), /This link has expired or was already used\./);
 });
 
-test('S8 copy is ready for mail, and page parsing never puts a token in markup', () => {
-  const email = checkEmailHtml('alex@example.com');
-  assert.match(email, /Check your email/);
-  assert.match(email, /We sent a sign-in link to <b class="signin-email">alex@example\.com<\/b>/);
-  assert.match(email, /It works for 15 minutes\./);
-  assert.match(email, /You can send another link in 0:45/);
+test('page parsing never puts a token in markup', () => {
   assert.deepEqual(pageRoute('/invite/abc.def_123'), { page: 'invite', token: 'abc.def_123' });
   assert.deepEqual(pageRoute('/reset/abc%2Fdef'), { page: 'reset', token: 'abc/def' });
   assert.deepEqual(pageRoute('/signup'), { page: 'signup', token: '' });
