@@ -74,36 +74,40 @@ export async function openAiUsageCost(model, usage = {}, catalog = undefined) {
 
 const realtimeTokens = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
 
+/** OpenAI's published gpt-realtime prices per million tokens, used when the price catalog has no gpt-realtime entry. */
+export const REALTIME_PRICES = {
+  input_price: 4, cached_input_price: 0.4, output_price: 16,
+  audio_input_price: 32, cached_audio_input_price: 0.4, audio_output_price: 64,
+};
 /**
- * Realtime usage has separate text and audio token counts in current API responses. Older responses only have the
- * totals, which are priced with the catalog's ordinary input/output prices. Without gpt-realtime in the catalog, a
- * deliberately conservative per-minute estimate keeps the app's monthly cap effective.
+ * The on-screen captions of what the owner says come from gpt-4o-mini-transcribe, about $0.003 a minute. A minute of
+ * Realtime input audio is about 600 tokens, so this is that price per million new (uncached) input audio tokens.
  */
-export async function openAiRealtimeUsageCost(usage = {}, elapsedSeconds = 0, catalog = undefined) {
+const TRANSCRIBE_PRICE = 5;
+
+/**
+ * Dollar cost of one Realtime response from the token counts in its usage. New responses report text and audio tokens
+ * separately; older ones only have totals, which are priced as text. Nothing is charged for time without a response,
+ * so an open but quiet conversation costs nothing here (OpenAI bills tokens, not minutes).
+ */
+export async function openAiRealtimeUsageCost(usage = {}, catalog = undefined) {
   const prices = catalog === undefined ? await listOpenAiPrices().catch(() => null) : catalog;
-  const models = prices?.models ?? [];
-  const exact = models.find((item) => item.id === 'gpt-realtime' || item.id === 'openai/gpt-realtime');
-  if (!exact) return Math.max(0, Number(elapsedSeconds) || 0) / 60 * 0.60;
+  const listed = (prices?.models ?? []).find((item) => item.id === 'gpt-realtime' || item.id === 'openai/gpt-realtime');
+  const price = (key) => NUMBER_PRICE(listed?.[key], REALTIME_PRICES[key]);
   const inputDetails = usage.input_token_details ?? usage.input_tokens_details ?? {};
   const outputDetails = usage.output_token_details ?? usage.output_tokens_details ?? {};
   const cachedDetails = inputDetails.cached_tokens_details ?? {};
-  const audioInput = realtimeTokens(inputDetails.audio_tokens);
-  const audioOutput = realtimeTokens(outputDetails.audio_tokens);
-  if (exact.audio_input_price != null || exact.audio_output_price != null) {
-    const textInput = realtimeTokens(inputDetails.text_tokens);
-    const textOutput = realtimeTokens(outputDetails.text_tokens);
-    const cachedText = Math.min(textInput, realtimeTokens(cachedDetails.text_tokens));
-    const textCost = await openAiUsageCost('gpt-realtime', {
-      input_tokens: textInput, cached_input_tokens: cachedText, output_tokens: textOutput,
-    }, catalog);
-    const audioCost = (audioInput * NUMBER_PRICE(exact.audio_input_price, 32) + audioOutput * NUMBER_PRICE(exact.audio_output_price, 64)) / 1_000_000;
-    return Math.max(0, textCost.cost + audioCost);
-  }
-  const total = await openAiUsageCost('gpt-realtime', {
-    input_tokens: realtimeTokens(usage.input_tokens), cached_input_tokens: realtimeTokens(inputDetails.cached_tokens),
-    output_tokens: realtimeTokens(usage.output_tokens),
-  }, catalog);
-  return total.cost;
+  const audioIn = realtimeTokens(inputDetails.audio_tokens);
+  const audioOut = realtimeTokens(outputDetails.audio_tokens);
+  const split = audioIn || audioOut || realtimeTokens(inputDetails.text_tokens) || realtimeTokens(outputDetails.text_tokens);
+  const textIn = split ? realtimeTokens(inputDetails.text_tokens) : realtimeTokens(usage.input_tokens);
+  const textOut = split ? realtimeTokens(outputDetails.text_tokens) : realtimeTokens(usage.output_tokens);
+  const cachedText = Math.min(textIn, split ? realtimeTokens(cachedDetails.text_tokens) : realtimeTokens(inputDetails.cached_tokens));
+  const cachedAudio = Math.min(audioIn, realtimeTokens(cachedDetails.audio_tokens));
+  const cost = ((textIn - cachedText) * price('input_price') + cachedText * price('cached_input_price')
+    + (audioIn - cachedAudio) * (price('audio_input_price') + TRANSCRIBE_PRICE) + cachedAudio * price('cached_audio_input_price')
+    + textOut * price('output_price') + audioOut * price('audio_output_price')) / 1_000_000;
+  return Number.isFinite(cost) && cost > 0 ? cost : 0;
 }
 
 const NUMBER_PRICE = (value, fallback) => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : fallback;

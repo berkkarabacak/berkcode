@@ -5,7 +5,7 @@ import { requestAttribution } from './attribution.js';
 import { getSetting, DEFAULTS } from './settings.js';
 import { AGENTS, EFFORTS, currentMonthKey, getProject, listProjects, openAiMonthCost, setProjectOrder } from './projects.js';
 import { getTaskLevels, validateTaskLevels } from './taskLevels.js';
-import { LEVEL_LABELS, parseTaskLevels } from '../public/js/taskLevels.js';
+import { LEVEL_LABELS, parseTaskLevels, validTaskBackup } from '../public/js/taskLevels.js';
 import { SETTINGS_PAGES } from '../public/js/settingsCatalog.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { statusFacts, projectFacts, projectListFacts } from './publicApi.js';
@@ -195,8 +195,15 @@ function normalizeChange(raw, context) {
   if (type === 'task_level') {
     if (!Object.hasOwn(LEVEL_LABELS, change.level)) throw httpError(400, 'Choose easy, medium or hard.');
     const current = getTaskLevels()[change.level];
-    const entry = { ...current, ...cleanObject(change.value ?? change.values) };
+    const given = cleanObject(change.value ?? change.values);
+    const entry = { ...current, ...given };
     for (const key of Object.keys(entry)) if (!['agent', 'model', 'effort', 'backup'].includes(key)) throw httpError(400, `Unknown task-level field “${key}”.`);
+    if (entry.agent !== current.agent) {
+      // A new agent starts on its own default model and effort, and never keeps itself as its own backup.
+      if (!Object.hasOwn(given, 'model')) entry.model = '';
+      if (!Object.hasOwn(given, 'effort')) entry.effort = '';
+      if (!Object.hasOwn(given, 'backup') && !validTaskBackup(entry.agent, entry.backup)) entry.backup = replacementBackup(entry.agent, current.agent);
+    }
     return { type, level: change.level, entry };
   }
   if (type === 'project') {
@@ -239,6 +246,15 @@ function normalizeChange(raw, context) {
   const value = String(change.value ?? '');
   if (!['system', 'light', 'dark'].includes(value)) throw httpError(400, 'Appearance must be system, light or dark.');
   return { type, value, before: ['system', 'light', 'dark'].includes(context.appearance) ? context.appearance : 'system' };
+}
+
+/**
+ * The backup for a level whose new agent was its backup: the old agent when it can take work now, otherwise the first
+ * other agent that can, otherwise the old agent anyway. The proposal card shows the choice before anything is saved.
+ */
+function replacementBackup(agent, oldAgent) {
+  const candidates = [...new Set([oldAgent, ...Object.keys(AGENTS)])].filter((item) => validTaskBackup(agent, item));
+  return candidates.find((item) => agentAvailability(item).available) ?? candidates[0] ?? '';
 }
 
 function summarize(change) {
@@ -448,7 +464,7 @@ Before changing anything, call get_status or get_settings as needed, then propos
 
 Map words using tool data, not guesses. Gemini normally means agent antigravity with its current default Gemini model from get_status; "Gemini on OpenRouter" means agent openrouter and a google/gemini-* model from its current list. ChatGPT or Codex is codex; OpenAI credits or OpenAI API is openai; Claude is claude; Kimi is kimi. If genuinely ambiguous ask one short question; otherwise choose the obvious value and say what you picked. If the selected agent is out of usage, still allow the change and mention when it is back and which backup takes work meanwhile.
 
-For a task level use type task_level, level easy/medium/hard and value {agent, model, effort, backup}; preserve the current backup unless asked to change it. For app settings use type settings and values. For project changes use type project, project ID and fields. Use turn_limit and max_minutes for steps and minutes, enabled and schedule for a schedule, keep_going for keep going. A new project uses create_project with values including name, agent and a useful brief. Sending a message uses send_message and starts without waiting for the reply. Turn a resting agent back on with turn_on. Appearance is system, light or dark and affects this browser.
+For a task level use type task_level, level easy/medium/hard and value {agent, model, effort, backup}. Send only what the owner asked to change: a new agent gets its default model and effort, and if it was the level's backup the server picks another backup itself. Never ask about the backup; read the proposal back instead. For app settings use type settings and values. For project changes use type project, project ID and fields. Use turn_limit and max_minutes for steps and minutes, enabled and schedule for a schedule, keep_going for keep going. A new project uses create_project with values including name, agent and a useful brief. Sending a message uses send_message and starts without waiting for the reply. Turn a resting agent back on with turn_on. Appearance is system, light or dark and affects this browser.
 
 API keys, passwords, tokens, account sign-in or sign-out, deleting projects or files, restoring backups and undoing project files are never available by voice. Explain that they must be done by hand and offer to open the right page. open_page is for navigation and needs no proposal.`;
 
@@ -491,7 +507,7 @@ async function recordUsage(req, body) {
   const responseId = String(body.response_id ?? '');
   const duplicate = Boolean(responseId && session.responses.has(responseId));
   if (body.usage && responseId && !duplicate) session.responses.add(responseId);
-  const cost = await openAiRealtimeUsageCost(duplicate ? {} : cleanObject(body.usage), elapsed / 1000);
+  const cost = duplicate ? 0 : await openAiRealtimeUsageCost(cleanObject(body.usage));
   const seconds = elapsed / 1000;
   transaction(() => {
     if (seconds) db.prepare(`INSERT INTO voice_usage(day, seconds, cost_usd) VALUES (?, ?, 0)
