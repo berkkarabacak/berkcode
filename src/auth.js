@@ -398,7 +398,7 @@ export function resetLoginLimits() {
 const OPEN_PATHS = new Set([
   '/login', '/signup', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico',
   '/js/login.js', '/js/signinPages.js', '/js/agentIcons.js', '/js/theme.js',
-]);
+].map((openPath) => openPath.toLowerCase())); // isOpenPath compares lower-case paths.
 /** The invite and reset links: their pages and their own API routes, each open only for the method it has. */
 const OPEN_TOKEN_ROUTES = [
   ['GET', /^\/invite\/[^/]+$/],
