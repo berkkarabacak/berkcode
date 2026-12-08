@@ -394,10 +394,15 @@ export function resetLoginLimits() {
 
 // ---------- Routes ----------
 
-/** Reachable without signing in: the current sign-in page, the new account APIs and what they need, and the health check. */
-const OPEN_PATHS = new Set(['/login', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js', '/js/theme.js']);
-/** The invite and reset links' own routes, each open only for the method it has. */
+/** Reachable without signing in: the sign-in and account pages and their files, the new account APIs, and the health check. */
+const OPEN_PATHS = new Set([
+  '/login', '/signup', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico',
+  '/js/login.js', '/js/signinPages.js', '/js/agentIcons.js', '/js/theme.js',
+]);
+/** The invite and reset links: their pages and their own API routes, each open only for the method it has. */
 const OPEN_TOKEN_ROUTES = [
+  ['GET', /^\/invite\/[^/]+$/],
+  ['GET', /^\/reset\/[^/]+$/],
   ['GET', /^\/api\/invites\/[^/]+$/],
   ['POST', /^\/api\/invites\/[^/]+\/accept$/],
   ['GET', /^\/api\/reset\/[^/]+$/],

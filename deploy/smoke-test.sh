@@ -71,7 +71,7 @@ check "the health check reveals nothing about the server" no "$(has '"root"' "$b
 check "the app asks visitors to sign in first" 302 "$(req GET /)"
 check "... on the sign-in page" /login "$(header location)"
 check "the sign-in page loads" 200 "$(req GET /login)"
-check "the sign-in page shows its text" yes "$(has 'Enter the password you were given' "$body")"
+check "the sign-in page shows its text" yes "$(has 'Sign in to Subcrew' "$body")"
 check "the API is locked without signing in" 401 "$(req GET /api/projects)"
 check "live updates are locked without signing in" 401 "$(req GET /api/events)"
 check "the agents' memory service does not answer from outside" 404 "$(req POST /mcp/x)"

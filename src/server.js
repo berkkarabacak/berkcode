@@ -10,6 +10,7 @@ import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from '.
 import { mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
+import { mountSignInPages } from './signinPages.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
 import { acceptsHost, acceptsOrigin, normalizeWebAddress, webOrigin } from './webAddress.js';
@@ -133,11 +134,12 @@ if (SERVER_MODE) {
 }
 mountAccessTokenSettings(app);
 if (SERVER_MODE) mountGuestLoginSettings(app);
+// The web version protects the app, adds the account routes and serves the public sign-in and account pages.
 if (SERVER_MODE) {
   mountAuth(app);
   mountAccountRoutes(app);
-}
-else app.get(['/', '/index.html'], (req, res, next) => {
+  mountSignInPages(app);
+} else app.get(['/', '/index.html'], (req, res, next) => {
   // The desktop app already trusts its local browser without a password. Give that browser a session
   // to own its agent sign-ins, without changing how the rest of the desktop API is accessed.
   if (isLoopback(req.socket.remoteAddress) && !req.headers.authorization && !sessionOf(req)) {
