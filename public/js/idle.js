@@ -51,7 +51,7 @@ export function keepGoingFieldHtml(project, settings = {}, { disabled = false } 
   const perDay = settings.keep_going_sessions_per_day ?? 8;
   const failures = settings.keep_going_max_failures ?? 2;
   const own = project.home_agent || project.agent;
-  const paid = own === 'claude' || own === 'openrouter';
+  const paid = own === 'claude' || own === 'openrouter' || own === 'openai';
   const notes = [
     `When nothing is waiting, ${esc(agentName(own))} does the next open step of the plan, up to ${plural(perDay, 'session')} a day.`,
     `It turns itself off when you press Stop, after ${plural(failures, 'failed session')} in a row, or when 3 sessions in a row change nothing.`,

@@ -1,7 +1,7 @@
 # Claude Agent Runner, web version (server mode). See deploy/HANDOVER.md.
 # Everything that must survive an update lives in the /data volume: the app's database and backups, the projects,
 # and the agents' home (Kimi's login and sessions, npm and git settings), with ChatGPT's login and sessions (Codex) in
-# /data/app/codex and Antigravity in /data/app/antigravity.
+# /data/app/codex, OpenAI API in /data/app/codex-api and Antigravity in /data/app/antigravity.
 FROM node:24-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -76,6 +76,7 @@ ENV NODE_ENV=production \
     PATH=/opt/kimi-code/bin:$PATH \
     KIMI_CODE_NO_AUTO_UPDATE=1 \
     RUNNER_CODEX_HOME=/data/app/codex \
+    RUNNER_CODEX_API_HOME=/data/app/codex-api \
     CODEX_HOME=/data/app/codex \
     AGY_CLI_DISABLE_AUTO_UPDATE=true \
     RUNNER_ANTIGRAVITY_HOME=/data/app/antigravity

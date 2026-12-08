@@ -638,7 +638,7 @@ test('activity: how the agents spent their time, for the app, one project or one
   assert.ok(Array.isArray(week.idle_between_sessions));
   assert.ok(week.idle_between_sessions.some((p) => p.project_id === projectId && p.gaps >= 1));
   // Integration with feat/agent-stand-in: every agent's state now, and how long it took no new work.
-  assert.deepEqual(week.availability.map((a) => a.agent).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openrouter']);
+  assert.deepEqual(week.availability.map((a) => a.agent).sort(), ['antigravity', 'claude', 'codex', 'kimi', 'openai', 'openrouter']);
   for (const a of week.availability) {
     assert.equal(typeof a.available, 'boolean', a.agent);
     assert.equal(typeof a.out_hours, 'number', a.agent);

@@ -6,6 +6,7 @@ import { keepGoingSettingsHtml } from './idle.js';
 import { subscriptionSettingsHtml, wireSubscriptionSettings } from './subscriptionSettings.js';
 import { claudeKeyHtml, githubTokenHtml, wireClaudeKey, wireGitHubToken } from './credentialSettings.js';
 import { openRouterSettings, wireOpenRouterSettings } from './openrouter.js';
+import { openAiSettings, wireOpenAiSettings } from './openai.js';
 import { taskLevelsPage, wireTaskLevelSettings } from './taskLevelSettings.js';
 import { backupSettingsHtml, wireBackup } from './backupSettings.js';
 import { settingsIcon } from './icons.js';
@@ -52,40 +53,49 @@ function limitsPage({ settings }) {
     keepGoingSettingsHtml(settings);
 }
 
+const PAID_PAGES = {
+  claude: { cap: 'monthly_cap_usd', budget: 'default_budget_usd', cost: 'monthCost', paused: 'budgetPaused', label: 'Claude' },
+  openrouter: { cap: 'openrouter_monthly_cap_usd', budget: 'openrouter_default_budget_usd', cost: 'openRouterMonthCost', paused: 'openRouterBudgetPaused', label: 'OpenRouter' },
+  openai: { cap: 'openai_monthly_cap_usd', budget: 'openai_default_budget_usd', cost: 'openAiMonthCost', paused: 'openAiBudgetPaused', label: 'OpenAI API' },
+};
+
 export function updateSpending(root, page, context) {
   const summary = $('[data-spent]', root);
-  if (!summary) return;
-  const claude = page === 'claude';
-  const cap = context.settings[claude ? 'monthly_cap_usd' : 'openrouter_monthly_cap_usd'];
-  const cost = Number(context[claude ? 'monthCost' : 'openRouterMonthCost'] ?? 0);
-  summary.textContent = `${fmtCost(cost)} of ${fmtCost(cap)}`;
+  if (!summary || !PAID_PAGES[page]) return;
+  const config = PAID_PAGES[page];
+  const cap = context.settings[config.cap];
+  const cost = Number(context[config.cost] ?? 0);
+  summary.textContent = `${page === 'openai' ? 'about ' : ''}${fmtCost(cost)} of ${fmtCost(cap)}`;
   const bar = $('progress', root);
   bar.max = cap;
   bar.value = Math.min(cap, cost);
-  $('[data-cap-paused]', root).hidden = !context[claude ? 'budgetPaused' : 'openRouterBudgetPaused'];
+  $('[data-cap-paused]', root).hidden = !context[config.paused];
 }
 
 function paidAgentPage(page, context) {
   const { settings, modelOptions } = context;
+  const config = PAID_PAGES[page];
   const claude = page === 'claude';
   const field = (id, key, options = {}) => instantRow(page, id, key, settings[key], { unit: 'USD', ...options });
   const defaults = (claude ? instantRow(page, 'default-model', 'default_model', settings.default_model,
     { options: modelOptions, detail: '<div class="field-msg bad" data-model-error role="status"></div>' }) : '') +
-    field('run-budget', claude ? 'default_budget_usd' : 'openrouter_default_budget_usd', claude ? {} : { inputId: 'openrouter-run-budget' });
+    field('run-budget', config.budget, claude ? {} : { inputId: `${page}-run-budget` });
   const spending = pageRow(page, 'spending', {
     control: '<span data-spent></span>',
     detail: `<progress aria-label="Monthly spending"></progress>
       <div class="setting-cap-paused" data-cap-paused hidden>
-        <span>${claude ? 'Claude schedules are paused because they reached the monthly cap.' : 'OpenRouter sessions are paused. Raise the cap here to resume, or wait until next month.'}</span>
+        <span>${claude ? 'Claude schedules are paused because they reached the monthly cap.' : `${config.label} sessions are paused. Raise the cap here to resume, or wait until next month.`}</span>
         ${claude ? button('resume-claude-budget', 'Resume schedules') : ''}
       </div>`,
   });
   const keyHelp = claude ? 'Create a key in the <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>. Usage is billed to that account.'
+    : page === 'openai' ? 'Create a key on the <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">OpenAI platform</a>. Saving also signs in a separate Codex home for paid API use. Codex CLI is installed under Settings → ChatGPT. Your key is stored in this app’s data folder and is never included in backups.'
     : 'Create a key in <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">OpenRouter</a>. Your key is stored in this app’s data folder.';
-  return settingsSection('API key', claude ? claudeKeyHtml(settings) : openRouterSettings(settings), keyHelp) +
+  const credential = claude ? claudeKeyHtml(settings) : page === 'openai' ? openAiSettings(settings) : openRouterSettings(settings);
+  return settingsSection('API key', credential, keyHelp) +
     settingsSection('Defaults', defaults) +
-    settingsSection('Spending', availabilityBoxHtml(page, page, context) + field('monthly-cap', claude ? 'monthly_cap_usd' : 'openrouter_monthly_cap_usd',
-      claude ? {} : { inputId: 'openrouter-monthly-cap' }) + spending);
+    settingsSection('Spending', availabilityBoxHtml(page, page, context) + field('monthly-cap', config.cap,
+      claude ? {} : { inputId: `${page}-monthly-cap` }) + spending);
 }
 
 const githubPage = ({ settings }) => settingsSection('Repository access', githubTokenHtml(settings),
@@ -423,6 +433,7 @@ const pages = {
   kimi: (context) => subscriptionSettingsHtml('kimi', context),
   antigravity: (context) => subscriptionSettingsHtml('antigravity', context),
   claude: (context) => paidAgentPage('claude', context),
+  openai: (context) => paidAgentPage('openai', context),
   openrouter: (context) => paidAgentPage('openrouter', context),
   github: githubPage,
   'claude-code': claudeCodePage,
@@ -460,13 +471,15 @@ export function wireSettingsPage(root, page, context) {
   }
   const checkAgain = ['chatgpt', 'kimi', 'antigravity'].includes(page) ? wireSubscriptionSettings(root, page, context) : null;
   if (SETTINGS_PAGES[page].agent) wireAvailability(root, { ...context, afterTurnOn: checkAgain });
-  if (page === 'claude' || page === 'openrouter') {
+  if (PAID_PAGES[page]) {
     updateSpending(root, page, context);
     if (page === 'claude') {
       wireClaudeKey(root, { masked: settings.api_key_masked, onChange: () => context.onClaudeKeyChanged(root) });
       $('#resume-claude-budget', root).onclick = async () => {
         if (await attempt(() => api('POST', '/api/budget/resume'), 'Schedules resumed')) await refresh();
       };
+    } else if (page === 'openai') {
+      wireOpenAiSettings($('#openai-settings', root), { masked: settings.openai_key_masked, onChange: context.onOpenAiKeyChanged });
     } else {
       wireOpenRouterSettings($('#openrouter-settings', root), { masked: settings.openrouter_key_masked, onChange: context.onOpenRouterKeyChanged });
     }

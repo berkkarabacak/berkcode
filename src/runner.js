@@ -21,7 +21,9 @@ import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
 import { runCodexConversation } from './agents/codex.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
+import { runOpenAiConversation } from './agents/openai.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
+import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
@@ -41,7 +43,7 @@ export const LIMIT_CONTINUABLE = /^(Step|Time) limit|stopped at its own step lim
 export const LIMIT_STUCK_OR_LOOP = /seemed stuck/;
 export const LIMIT_BUDGET = /Budget limit|budget cap|cap for Claude/;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
-const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation };
+const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation, openai: runOpenAiConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
 
 /** projectId -> run context */
@@ -373,6 +375,8 @@ const recordRunAccounts = db.prepare('UPDATE runs SET account_label = ? WHERE id
 const recordRunCost = db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?');
 const addOpenRouterSpend = db.prepare(`INSERT INTO openrouter_spending(month, cost_usd) VALUES (?, ?)
   ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`);
+const addOpenAiSpend = db.prepare(`INSERT INTO openai_spending(month, cost_usd) VALUES (?, ?)
+  ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`);
 const handoffMessages = db.prepare(`
   SELECT l.type, SUBSTR(l.content, 1, 1000) AS content
   FROM runs r JOIN run_logs l ON l.run_id = r.id
@@ -465,7 +469,7 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
   const maxRuns = chat ? project.fresh_every * CHAT_SESSION_FACTOR : project.fresh_every;
   if (project.runs_on_session >= maxRuns) return `${project.runs_on_session} runs on the previous session`;
   // These agents bind the model to the session. Subscription agents also bind the thinking level.
-  if (isSubscription(project.agent) || project.agent === 'openrouter') {
+  if (isSubscription(project.agent) || project.agent === 'openrouter' || project.agent === 'openai') {
     const last = db
       .prepare('SELECT model, effort FROM runs WHERE project_id = ? AND session_id = ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1')
       .get(project.id, project.session_id);
@@ -565,7 +569,7 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   if (monthlyCapReached(project.agent)) {
     const reason = project.agent === 'openrouter'
       ? 'OpenRouter reached its monthly budget cap'
-      : 'skipped: monthly budget cap reached';
+      : project.agent === 'openai' ? 'OpenAI API reached its monthly budget cap' : 'skipped: monthly budget cap reached';
     return recordSkipped(project, trigger, reason, by);
   }
 
@@ -768,6 +772,7 @@ async function executeRun(project, runId, ctx, initialLog) {
     if (ctx.agentChanged) log('system', ctx.agentChanged.note);
     if (project.agent === 'claude' && !getSetting('api_key')) throw new RunError('No Claude API key is set. Open Settings and enter your API key.');
     if (project.agent === 'openrouter' && !getSetting('openrouter_key')) throw new RunError(OPENROUTER_NO_KEY);
+    if (project.agent === 'openai' && !getSetting('openai_key')) throw new RunError(OPENAI_NO_KEY);
     let stat = null;
     try {
       stat = fs.statSync(project.folder);
@@ -889,12 +894,14 @@ async function executeRun(project, runId, ctx, initialLog) {
         steps, usageBaseline: sessionUsageOf(fresh), // feat/activity-log
         initialTurnSteps, initialTurnLimited: inFlight.limited,
         onCost: (total, added) => {
-          const wasPaused = budgetPaused('openrouter');
+          if (!['openrouter', 'openai'].includes(project.agent)) return;
+          const wasPaused = budgetPaused(project.agent);
           transaction(() => {
             recordRunCost.run(total, runId);
-            addOpenRouterSpend.run(currentMonthKey(), added);
+            if (project.agent === 'openai') addOpenAiSpend.run(currentMonthKey(), added);
+            else addOpenRouterSpend.run(currentMonthKey(), added);
           });
-          if (!wasPaused && budgetPaused('openrouter')) emit('budget-paused', { agent: 'openrouter' });
+          if (!wasPaused && budgetPaused(project.agent)) emit('budget-paused', { agent: project.agent });
         },
       }), ctx).catch((err) => {
         steps.agentEnd(); // feat/activity-log: an adapter that threw ends its agent time now, not in the finally block
@@ -942,7 +949,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       }
     }
 
-    if (project.agent === 'openrouter') {
+    if (project.agent === 'openrouter' || project.agent === 'openai') {
       cost = r.costTotal ?? null;
     } else if (agent.billing === 'api') {
       lastTotalCost = r.costTotal;
@@ -951,7 +958,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       else if (turns > 0) log('warning', 'The cost of this run could not be read because it ended abruptly.');
     }
 
-    const main = project.agent === 'openrouter' ? r.outcomes.at(-1) : r.outcomes[0];
+    const main = project.agent === 'openrouter' || project.agent === 'openai' ? r.outcomes.at(-1) : r.outcomes[0];
     agentOutcome = main; // feat/activity-log
     if (ctx.stopReason) {
       // status set in finally
@@ -980,7 +987,9 @@ async function executeRun(project, runId, ctx, initialLog) {
     } else if (main === 'max_turns' || main === 'max_budget') {
       status = 'limit_reached';
       if (main === 'max_turns') error = limits.maxTurns ? `Step limit reached (${limits.maxTurns} steps).` : 'The agent stopped at its own step limit.';
-      else if (r.monthlyLimit) error = 'OpenRouter reached its monthly budget cap. Raise it under Settings → OpenRouter or wait until next month.';
+      else if (r.monthlyLimit) error = project.agent === 'openai'
+        ? 'OpenAI API reached its monthly budget cap. Raise it under Settings → OpenAI API or wait until next month.'
+        : 'OpenRouter reached its monthly budget cap. Raise it under Settings → OpenRouter or wait until next month.';
       else error = budget.fromCap ? `This month's cap for Claude ($${getSetting('monthly_cap_usd')}) was reached during the run.` : `Budget limit for one run reached ($${limits.budgetUsd}).`;
       // feat/agent-stand-in: the monthly cap (not a per-run budget) ends the agent's new work for this month.
       if (main === 'max_budget' && (r.monthlyLimit || budget.fromCap)) {
@@ -1069,7 +1078,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       `UPDATE runs SET ended_at = ?, status = ?, session_id = ?, session_mode = ?, turns = ?, cost_usd = ?, duration_ms = ?,
        summary = ?, changed_files = ?, memory_written = ?, error = ?, agent_note = ?, agent = ?, model = ?, effort = ?, github = ? WHERE id = ?`
     ).run(
-      now(), status, sessionId, sessionMode, turns, cost == null || project.agent === 'openrouter' ? cost : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
+      now(), status, sessionId, sessionMode, turns, cost == null || ['openrouter', 'openai'].includes(project.agent) ? cost : Math.round(cost * 10000) / 10000, Date.now() - startedMs,
       summary ? redact(summary) : null, changedFiles ? JSON.stringify(changedFiles) : null,
       JSON.stringify([...memoryWritten].sort()), error ? redact(error) : null, agentNote, project.agent, model ?? null, limits.effort ?? null,
       github ? JSON.stringify(github) : null, runId

@@ -6,7 +6,7 @@ import { listProjects, budgetPaused } from './projects.js';
 import { activeRunId } from './runner.js';
 import { nextRunFor } from './scheduler.js';
 import { peekKimiStatus, kimiStatusAge } from './agents/kimiInfo.js';
-import { peekCodexStatus, codexStatusAge } from './agents/codexInfo.js';
+import { peekCodexStatus, codexStatusAge, peekOpenAiStatus } from './agents/codexInfo.js';
 import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravityInfo.js';
 import { accountsFor, extraAccountHome, subscriptionStatus } from './accounts.js';
 
@@ -53,7 +53,7 @@ const antigravityReadiness = readinessOf('antigravity', peekAntigravityStatus, a
  * with a tooltip and menu lines ({ kind: attention | working | info, text }).
  * Tests can supply the readiness of each subscription agent.
  */
-export function trayStatus({ kimi, codex, antigravity, now = new Date() } = {}) {
+export function trayStatus({ kimi, codex, antigravity, openai, now = new Date() } = {}) {
   const projects = listProjects();
   const attention = [];
   const working = [];
@@ -65,6 +65,13 @@ export function trayStatus({ kimi, codex, antigravity, now = new Date() } = {}) 
   if (projects.some((p) => p.agent === 'openrouter')) {
     if (!getSetting('openrouter_key')) attention.push('No OpenRouter key is saved');
     if (budgetPaused('openrouter')) attention.push('Monthly OpenRouter budget cap reached');
+  }
+  if (projects.some((p) => p.agent === 'openai')) {
+    if (!getSetting('openai_key')) attention.push('No OpenAI API key is saved');
+    if (budgetPaused('openai')) attention.push('Monthly OpenAI API budget cap reached');
+    const status = openai === undefined ? peekOpenAiStatus() : openai;
+    if (status && !status.installed) attention.push('Codex CLI (OpenAI API) is not installed');
+    else if (status && !status.loggedIn && getSetting('openai_key')) attention.push('OpenAI API sign-in needs attention');
   }
   if (projects.some((p) => p.agent === 'kimi')) {
     const k = kimi === undefined ? kimiReadiness() : kimi;

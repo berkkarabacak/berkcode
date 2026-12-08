@@ -422,11 +422,12 @@ test('wait_for_idle: returns at once when none is working; returns on the first 
   });
   started = Date.now();
   const second = await tool('wait_for_idle', { projects: [a.id, b.id], since: first.checked_at, wait_seconds: 60 });
-  assert.deepEqual(names(second.became_idle), [b.name], 'the first project to finish');
+  const why = () => `${JSON.stringify(second)}\n${server.output().slice(-3000)}`;
+  assert.deepEqual(names(second.became_idle), [b.name], `the first project to finish: ${why()}`);
   assert.deepEqual(names(second.still_working), [a.name]);
   assert.deepEqual(second.already_idle, []);
   const quick = second.became_idle[0];
-  assert.match(quick.last_reply, /Echo \d+: quick/);
+  assert.match(quick.last_reply ?? '', /Echo \d+: quick/, why());
   assert.equal(quick.last_session.status, 'done');
   assert.equal(quick.idle, true);
   assert.ok(Date.parse(quick.idle_since) > Date.parse(first.checked_at));

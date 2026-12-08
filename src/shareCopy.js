@@ -56,6 +56,7 @@ function startHereText(withKey) {
     'For ChatGPT projects: in Settings → ChatGPT, press "Install Codex CLI", then "Sign in",',
     'and sign in with the ChatGPT account of the person who gave you the app.',
     'For OpenRouter projects: open Settings → OpenRouter and paste an OpenRouter API key.',
+    'For OpenAI API projects: open Settings → OpenAI API and paste an OpenAI platform API key.',
     '',
   ].join('\r\n');
 }

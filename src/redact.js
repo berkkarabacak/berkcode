@@ -2,10 +2,17 @@ import { getSetting } from './settings.js';
 
 const GITHUB_PATTERN = /(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+/g;
 const KEY_PATTERN = /sk-ant-[A-Za-z0-9_\-]*/g;
+const OPENAI_PATTERN = /\bsk-(?!ant-|or-)[A-Za-z0-9_-]{6,}/gi;
+
+export function redactOpenAI(text) {
+  const key = getSetting('openai_key');
+  const value = key ? String(text).replaceAll(key, '[REDACTED]') : String(text);
+  return value.replace(OPENAI_PATTERN, '[REDACTED]');
+}
 
 export function redactOpenRouter(text) {
   const key = getSetting('openrouter_key');
-  const value = key ? String(text).replaceAll(key, '[REDACTED]') : String(text);
+  const value = key ? redactOpenAI(text).replaceAll(key, '[REDACTED]') : redactOpenAI(text);
   return value.replace(/sk-or-[A-Za-z0-9_-]+/gi, '[REDACTED]');
 }
 

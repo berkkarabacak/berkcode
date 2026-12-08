@@ -125,7 +125,7 @@ export const agentBadge = (agent) => `<span class="agent-badge ${agentClass(agen
 /** These agents use account quotas. */
 export const isSubscription = (agent) => AGENTS.some(({ id, subscription }) => id === agent && subscription);
 /** Subscription runs show no dollar cost. */
-export const runCost = (agent, value) => (agent === 'antigravity' ? 'Google AI plan quota' : isSubscription(agent) ? 'Subscription' : fmtCost(value));
+export const runCost = (agent, value) => (agent === 'antigravity' ? 'Google AI plan quota' : isSubscription(agent) ? 'Subscription' : agent === 'openai' ? `about ${fmtCost(value)}` : fmtCost(value));
 export const statusChip = (s) => `<span class="status ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
 // ---------- Dialogs ----------

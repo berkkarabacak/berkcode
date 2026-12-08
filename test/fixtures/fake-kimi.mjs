@@ -12,6 +12,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
+import { readJson, writeJson } from './json-state.mjs';
 
 const args = process.argv.slice(2);
 const version = '2.8.1';
@@ -28,8 +29,8 @@ if (args[0] === 'login' && process.env.FAKE_LOGIN_CONTROL) {
 if (args[0] !== 'acp') process.exit(2);
 const extra = path.basename(path.dirname(home ?? '')) === 'kimi' && path.basename(path.dirname(path.dirname(home ?? ''))) === 'accounts';
 const stateFile = path.join(process.env.FAKE_KIMI_STATE, extra ? `sessions-${path.basename(home)}.json` : 'sessions.json');
-const loadState = () => (fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : { sessions: {}, loads: 0, counter: 0 });
-const saveState = (s) => fs.writeFileSync(stateFile, JSON.stringify(s, null, 2));
+const loadState = () => readJson(stateFile, () => ({ sessions: {}, loads: 0, counter: 0 }));
+const saveState = (s) => writeJson(stateFile, s);
 
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
 const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } });

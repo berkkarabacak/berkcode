@@ -8,7 +8,8 @@
 // FAKE_CODEX_APPSERVER=broken (the app server stops at once).
 // Markers in the prompt: [fake:answer], [fake:echo] <text> (reply "Echo <n>: <text>", n counting per thread),
 // [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:hang], [fake:loop], [fake:fail], [fake:usage-limit],
-// [fake:no-progress]. Activity log: [fake:activity] with [fake:think-ms=<ms>] and [fake:step-ms=<ms>] (see the
+// [fake:no-progress], [fake:no-credit], [fake:usage=input,cached,output] (this turn's tokens). "login --with-api-key"
+// reads the key on stdin. Activity log: [fake:activity] with [fake:think-ms=<ms>] and [fake:step-ms=<ms>] (see the
 // "activity markers" block). turn.completed reports the thread's running token totals, like the real CLI.
 // Output ends by itself (no process.exit), so nothing written to a pipe is lost.
 import fs from 'node:fs';
@@ -16,6 +17,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
+import { readJson, writeJson } from './json-state.mjs';
 
 const STATE = process.env.FAKE_CODEX_STATE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,7 +25,8 @@ const emit = (ev) => process.stdout.write(`${JSON.stringify(ev)}\n`);
 const HOME = process.env.CODEX_HOME;
 const EXTRA = path.basename(path.dirname(HOME ?? '')) === 'codex' &&
   path.basename(path.dirname(path.dirname(HOME ?? ''))) === 'accounts';
-const AUTH = fakeLoginReady(HOME) ? '1' : (EXTRA ? process.env.FAKE_CODEX_EXTRA_AUTH : undefined) ?? process.env.FAKE_CODEX_AUTH ?? '1';
+let AUTH = fakeLoginReady(HOME) ? '1' : (EXTRA ? process.env.FAKE_CODEX_EXTRA_AUTH : undefined) ?? process.env.FAKE_CODEX_AUTH ??
+  (HOME && fs.existsSync(path.join(HOME, 'auth.json')) ? 'apikey' : '1');
 
 // ---- Command line: -c key=value settings may come before or after the command.
 const VALUE_FLAGS = new Set(['--cd', '-C', '--sandbox', '-s', '--model', '-m']);
@@ -103,8 +106,8 @@ function appServer() {
 // ---- exec
 
 const threadsFile = path.join(STATE, 'codex-threads.json');
-const loadThreads = () => (fs.existsSync(threadsFile) ? JSON.parse(fs.readFileSync(threadsFile, 'utf8')) : {});
-const saveThreads = (threads) => fs.writeFileSync(threadsFile, JSON.stringify(threads, null, 2));
+const loadThreads = () => readJson(threadsFile, () => ({}));
+const saveThreads = (threads) => writeJson(threadsFile, threads);
 
 let itemNo = 0;
 const nextId = () => `item_${itemNo++}`;
@@ -144,17 +147,23 @@ const message = (text) => emit({ type: 'item.completed', item: { id: nextId(), t
 // The thread of this exec (its running token totals are kept in the threads file).
 let usageThread = null;
 const TURN_USAGE = { input_tokens: 1200, cached_input_tokens: 100, cache_write_input_tokens: 0, output_tokens: 80, reasoning_output_tokens: 20 };
-const completed = () => {
-  let usage = TURN_USAGE;
+// Reports the thread's running totals after adding this turn's tokens (TURN_USAGE, or the [fake:usage=...] numbers).
+const completed = (turnUsage = TURN_USAGE) => {
+  let usage = turnUsage;
   if (usageThread) {
     const threads = loadThreads();
     const thread = threads[usageThread] ?? {};
     const before = thread.usage ?? {};
-    usage = Object.fromEntries(Object.entries(TURN_USAGE).map(([k, v]) => [k, (before[k] ?? 0) + v]));
+    const fields = new Set([...Object.keys(before), ...Object.keys(turnUsage)]);
+    usage = Object.fromEntries([...fields].map((k) => [k, (before[k] ?? 0) + (turnUsage[k] ?? 0)]));
     threads[usageThread] = { ...thread, usage };
     saveThreads(threads);
   }
   emit({ type: 'turn.completed', usage });
+};
+const completedFor = (prompt) => {
+  const usage = prompt.match(/\[fake:usage=(\d+),(\d+),(\d+)\]/);
+  return completed(usage ? { input_tokens: Number(usage[1]), cached_input_tokens: Number(usage[2]), output_tokens: Number(usage[3]) } : undefined);
 };
 
 function failTurn(text, fields = {}) {
@@ -224,16 +233,20 @@ async function exec() {
   if (switched) await sleep(3000);
   if (prompt.startsWith('The app restarted while you were working.')) {
     message('Continued after restart.');
-    return completed();
+    return completedFor(prompt);
   }
 
-  if (AUTH === '0' || process.env.FAKE_CODEX_EXEC_AUTH === '0') {
+  if (AUTH === '0' || process.env.FAKE_CODEX_EXEC_AUTH === '0' || prompt.includes('[fake:auth]')) {
     const problem = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses';
     process.stderr.write('2026-01-01T10:00:00.000000Z ERROR codex_api::endpoint::responses_websocket: failed to connect to websocket: HTTP error: 401 Unauthorized\n');
     emit({ type: 'error', message: `Reconnecting... 1/5 (${problem})` });
     emit({ type: 'error', message: `Reconnecting... 2/5 (${problem})` });
     failTurn(problem);
     return;
+  }
+
+  if (prompt.includes('[fake:no-credit]') && AUTH === 'apikey') {
+    return failTurn('Quota exceeded. Check your plan and billing details.', { code: 'insufficient_quota', type: 'insufficient_quota' });
   }
 
   const wait = prompt.match(/\[fake:wait(?:=(\d+))?\]/);
@@ -259,17 +272,17 @@ async function exec() {
   if (prompt.includes('[fake:recovered-quota]')) {
     emit({ type: 'error', message: 'Reconnecting... 1/5 (usage_limit_reached)' });
     message('The retry recovered.');
-    return completed();
+    return completedFor(prompt);
   }
 
   if (/without appending a new entry/.test(prompt)) {
     await writeProgress(cwd, 'Progress written after reminder');
     message('Progress entry written.');
-    return completed();
+    return completedFor(prompt);
   }
   if (/\[fake:answer\]/.test(prompt)) {
     message('Here is my answer: the site has three pages.');
-    return completed();
+    return completedFor(prompt);
   }
   const echo = prompt.match(/\[fake:echo\]\s*([^\n]*)/);
   if (echo) {
@@ -277,7 +290,7 @@ async function exec() {
     latest[threadId].echoes = (latest[threadId].echoes ?? 0) + 1;
     saveThreads(latest);
     message(`Echo ${latest[threadId].echoes}: ${echo[1].trim()}`);
-    return completed();
+    return completedFor(prompt);
   }
 
   emit({ type: 'item.completed', item: { id: nextId(), type: 'reasoning', text: 'Thinking about the plan.' } });
@@ -290,19 +303,19 @@ async function exec() {
   if (/\[fake:hang\]/.test(prompt)) {
     // Like a command that never ends: no more events at all.
     await sleep(60_000);
-    return completed();
+    return completedFor(prompt);
   }
   if (/\[fake:slow\]/.test(prompt)) {
     for (let i = 0; i < 300; i++) await sleep(100);
     message('Slow work done.');
-    return completed();
+    return completedFor(prompt);
   }
   if (/\[fake:loop\]/.test(prompt)) {
     for (let i = 0; i < 100; i++) {
       command('cat index.html', '<html></html>');
       await sleep(20);
     }
-    return completed();
+    return completedFor(prompt);
   }
   // Codex's own transport notices: not problems for the owner.
   emit({ type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' });
@@ -314,7 +327,7 @@ async function exec() {
   emit({ type: 'item.completed', item: { id: nextId(), type: 'todo_list', items: [{ text: 'Write hello.txt', completed: true }, { text: 'Record progress', completed: false }] } });
   if (!/\[fake:no-progress\]/.test(prompt)) await writeProgress(cwd, 'Fake session work');
   message('Done: wrote hello.txt and recorded progress.');
-  completed();
+  completedFor(prompt);
 }
 
 const command0 = positionals[0];
@@ -326,6 +339,17 @@ if (flags['--version'] || flags['-V']) {
   record({ command: 'login status' });
   process.stderr.write(AUTH === '0' ? 'Not logged in\n' : AUTH === 'apikey' ? 'Logged in using an API key - sk-proj-***\n' : 'Logged in using ChatGPT\n');
   process.exitCode = AUTH === '0' ? 1 : 0;
+} else if (command0 === 'login' && flags['--with-api-key']) {
+  const key = await readStdin();
+  record({ command: 'login --with-api-key', keyStdin: true, keyInArguments: argv.includes(key) });
+  if (!/^sk-[A-Za-z0-9_-]{8,}$/.test(key)) {
+    process.stderr.write('Invalid API key\n');
+    process.exitCode = 1;
+  } else {
+    fs.mkdirSync(HOME, { recursive: true });
+    fs.writeFileSync(path.join(HOME, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: key }));
+    AUTH = 'apikey';
+  }
 } else if (command0 === 'login' && process.env.FAKE_LOGIN_CONTROL) {
   await fakeLogin('codex', HOME);
 } else if (command0 === 'exec') {

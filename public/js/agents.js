@@ -2,6 +2,7 @@ export const AGENTS = [
   { id: 'codex', page: 'chatgpt', label: 'ChatGPT', subscription: true, description: 'Uses your ChatGPT subscription through Codex CLI. No per-use cost.' },
   { id: 'kimi', page: 'kimi', label: 'Kimi', subscription: true, description: 'Uses your Kimi subscription through Kimi Code CLI. No per-use cost.' },
   { id: 'antigravity', page: 'antigravity', label: 'Antigravity', subscription: true, description: 'Uses your Google AI plan through Antigravity CLI.' },
+  { id: 'openai', page: 'openai', label: 'OpenAI API', subscription: false, description: 'Uses Codex CLI with your OpenAI API key. You pay per use from OpenAI platform credits.' },
   { id: 'claude', page: 'claude', label: 'Claude', subscription: false, description: 'Uses your Anthropic API key. You pay per use.' },
   { id: 'openrouter', page: 'openrouter', label: 'OpenRouter', subscription: false, description: 'Pays per use from your OpenRouter credits.' },
 ];
@@ -10,6 +11,7 @@ export const EFFORTS = {
   antigravity: { options: ['low', 'medium', 'high', 'xhigh', 'max'], default: null },
   kimi: { options: ['low', 'high', 'max'], default: 'max' },
   codex: { options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default: 'high' },
+  openai: { options: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], default: 'high' },
 };
 
 export const EFFORT_LABELS = {
@@ -28,10 +30,11 @@ export const EFFORT_LABELS = {
     max: 'Max (best results)',
   },
 };
+EFFORT_LABELS.openai = EFFORT_LABELS.codex;
 
 export function agentProblem(agent, status) {
   if (!status) return 'unknown';
-  if (agent === 'claude' || agent === 'openrouter') {
+  if (agent === 'claude' || agent === 'openrouter' || agent === 'openai') {
     if (!status.ready) return 'key';
     return status.paused_by_cap ? 'cap' : null;
   }

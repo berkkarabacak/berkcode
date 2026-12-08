@@ -1,13 +1,13 @@
 ---
 name: agent-runner
-description: Use ChatGPT (Codex), Kimi, Antigravity, Claude or OpenRouter through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
+description: Use ChatGPT (Codex), Kimi, Antigravity, OpenAI API, Claude, OpenRouter or OpenAI API through the agent-runner MCP tools. Set up the connection, delegate work, send messages, wait for replies, and check or undo changes.
 ---
 
 # Claude Agent Runner: a guide for Claude Code
 
 You are Claude Code. This guide shows how to use **Claude Agent Runner**, an app that runs AI coding agents on
 projects, as your team of sub-agents. You can give them coding work, chat with them back and forth, and check what
-they did. Their work uses the app's Anthropic or OpenRouter API key, or its ChatGPT, Kimi and Antigravity accounts. Hand implementation work to them and keep your own messages and reads short.
+they did. Their work uses the app's Anthropic, OpenRouter or OpenAI API key, or its ChatGPT, Kimi and Antigravity accounts. Hand implementation work to them and keep your own messages and reads short.
 
 The app belongs to Berk Karabacak. His family and friends use it too.
 
@@ -95,7 +95,7 @@ never their text.
   - `/memories/progress.md`: a note per session;
   - `/memories/decisions.md`, and notes in `/memories/notes/`.
 
-  Choose `codex` (ChatGPT), `kimi`, `antigravity`, `claude` or `openrouter` when creating a project. The project keeps that agent,
+  Choose `codex` (ChatGPT), `kimi`, `antigravity`, `openai` (OpenAI API), `claude` or `openrouter` when creating a project. The project keeps that agent,
   except while it is out of usage or credit: then another agent may do its work for a while (section 3).
 - **The agents** are full coding agents. Inside their project folder they read and write files and run commands:
   builds, tests, git, package installs.
@@ -105,10 +105,10 @@ never their text.
   defaults are:
   - 50 steps;
   - 60 minutes;
-  - a $5 budget for Claude and OpenRouter.
+  - a $5 budget for Claude, OpenRouter and OpenAI API.
 
   `set_limits` changes a project's steps and minutes (`get_project` shows them); 0, shown as "no limit", means none.
-  The user can change budgets and defaults in the app. A per-session budget of 0 leaves the monthly cap in effect. Claude’s monthly cap starts at $100 and OpenRouter’s at $20. The `status` tool shows spending for each.
+  The user can change budgets and defaults in the app. A per-session budget of 0 leaves the monthly cap in effect. Claude’s monthly cap starts at $100, OpenRouter’s at $20 and OpenAI API’s at $50. OpenAI API costs are estimates from Codex usage and public model prices. The `status` tool shows spending for each.
 
   The app also stops a session that seems stuck, with or without limits: no sign of work for 30 minutes (for example
   a command or a server that never ends), or the same step with the same result 25 times in a row. `status` shows
@@ -136,26 +136,25 @@ says which agent a new project at that level gets now, `backup_ready` whether th
 `main_available_again_at` when an agent that is out of usage or credit is expected back.
 You can override the model or effort in your call. Give `agent` instead of `level` when the user asks for a specific agent.
 
-| | ChatGPT (`codex`) | Kimi (`kimi`) | Antigravity (`antigravity`) | Claude (`claude`) | OpenRouter (`openrouter`) |
-|---|---|---|---|---|---|
-| Paid by | ChatGPT subscription quota | Kimi subscription quota | The owner's personal Google AI plan quota | Anthropic API use, counted against the monthly cap | OpenRouter credits, counted against the monthly cap |
+| | ChatGPT (`codex`) | Kimi (`kimi`) | Antigravity (`antigravity`) | OpenAI API (`openai`) | Claude (`claude`) | OpenRouter (`openrouter`) |
+|---|---|---|---|---|---|---|
+| Paid by | ChatGPT subscription quota | Kimi subscription quota | The owner's personal Google AI plan quota | OpenAI platform credits, with estimated cost counted against the monthly cap | Anthropic API use, counted against the monthly cap | OpenRouter credits, counted against the monthly cap |
 
-When giving an agent directly, leave `model` out for its default. For OpenRouter, you can pass a tool-capable model ID from `status`. Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. `effort` is the thinking level for `kimi` (`low`,
-`high` or `max`, default `max`) and for `codex` (`low`, `medium`, `high`, `xhigh`, `max` or `ultra`), as far as the model
+When giving an agent directly, leave `model` out for its default. For OpenRouter, you can pass a tool-capable model ID from `status`. Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. For OpenAI API, use a model ID from its `status` block; Codex's default is used otherwise. `effort` is the thinking level for `kimi` (`low`,
+`high` or `max`, default `max`) and for `codex` and `openai` (`low`, `medium`, `high`, `xhigh`, `max` or `ultra`), as far as the model
 offers them (default `high`; a level the model does not have falls back to the model's own default). Higher levels
-are slower and use more of the subscription's limits. Antigravity uses the CLI's current model and thinking level by default. Check `status` for the available Antigravity model IDs and thinking levels.
+are slower and use more of the subscription's limits or paid tokens. Antigravity uses the CLI's current model and thinking level by default. Check `status` for the available Antigravity model IDs and thinking levels.
 
 ### When an agent runs out of usage or credit
 
 - **Out** means:
   - ChatGPT, Kimi or Antigravity: every signed-in account has used up its usage for now;
-  - Claude or OpenRouter: the monthly cap is reached, or the provider says there is no credit. After no credit the
+  - Claude, OpenRouter or OpenAI API: the monthly cap is reached, or the provider says there is no credit. After no credit the
     app tries that agent again after 6 hours (longer if it happens again within a day), or earlier when the owner
-    presses **Turn back on now** or OpenRouter's key shows spending left again.
+    presses **Turn back on now**, OpenRouter's key shows spending left again, or OpenAI's key answers successfully again.
 - **An agent that is out takes no new work.** Another agent does its projects' new work meanwhile:
   - first the level's agent and its backup (for a project made with a `level`);
-  - then the owner's order in Settings → Task levels: ChatGPT, Antigravity, Kimi by default. Claude and OpenRouter
-    cost money, so they only take over when the owner adds them to that order or chose them for the project's level.
+  - then the owner's order in Settings → Task levels: ChatGPT, Antigravity, Kimi, then OpenAI API by default. OpenAI API takes over once its key is ready. Claude and OpenRouter cost money too, but they only take over when the owner adds them to that order or chose them for the project's level.
   - The owner can turn this off; then the project's own agent keeps all its work.
 - **The other agent continues the same conversation** with a hand-over of the recent messages. The memory, the
   limits and, for a GitHub project, the chat's branch and pull request stay the same.
@@ -194,7 +193,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `activity` | How the agents spent their time, day by day for up to 90 days: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. With a `project`, its idle time counts on days it worked or worked in the week before, and on every day it has keep going on. `availability` gives each agent's state now (as in `status`: `available`, `unavailable_reason`, `available_again_at`, `takes_new_work_instead`) and its time out in the period: `out_hours`, `times_out`, `out_hours_by_reason` (`usage`, `credit`, `cap`) and `stood_in` (how often it took over another agent's project). Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Only reads | [`period` (`today`/`7d`/`30d`/`90d`, default `7d`), `project`, `agent`] |
 | `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules, last sessions (with `ended_at`), and for an idle project `idle_since`, `idle_reason` and `open_plan_steps` | none |
 | `get_project` | Agent, folder, limits, plan steps, queue, recent conversations, and since when and why it is idle, for one project | `project` |
-| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
+| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`openai`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
 | `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
@@ -375,7 +374,7 @@ idle its next job. Pass the previous reply's `checked_at` as `since`.
   project's time zone), waits `keep_going_gap_minutes` after a session, and runs at most `keep_going_max_parallel` at
   once (Settings → Runs and limits). It turns itself off after Stop, an undo, `keep_going_max_failures` failed
   sessions in a row, a session that seemed stuck or reached its budget, or 3 automatic sessions that changed nothing.
-  Claude and OpenRouter keep going only when the owner allows paid agents and the project has a budget per session.
+  Claude, OpenRouter and OpenAI API keep going only when the owner allows paid agents and the project has a budget per session.
   An automatic session that the app's restart interrupts is not resumed: keep going starts a fresh one when it may.
   - `list_projects` and `get_project` show `keep_going_note`: why a project does not continue now, or why it was
     turned off. `status` lists the projects with keep going on in `keep_going`, each as `id`, `name` and `note` (the
@@ -437,7 +436,7 @@ for (;;) {
   - turning a schedule or keep going on: the agent then works, and spends, without anyone watching;
   - `delete_project`, unless the user asked for it: the conversations and memory cannot be brought back, nor the files
     with `delete_files`.
-- **Mind the cost.** Claude and OpenRouter charge for API use.
+- **Mind the cost.** Claude, OpenRouter and OpenAI API charge for API use.
   - check `status` before large batches;
   - avoid starting paid sessions in a loop;
   - tell the user when the monthly spending gets close to the cap.
@@ -460,8 +459,9 @@ for (;;) {
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude. |
 | "monthly budget cap reached" | The user can raise the agent’s cap in Settings or wait until next month. |
 | OpenRouter rejected its key, ran out of credit or could not use tools | Check the key under Settings → OpenRouter, check the credit or key limit in OpenRouter, or choose another model in Setup, depending on the error. |
+| OpenAI API rejected its key or ran out of credit | The user checks the key under Settings → OpenAI API or adds OpenAI platform credit. A plain rate limit is not a credit outage. |
 | "There is no project …" or "Several projects match …" | Call `list_projects` and use the id. |
-| `limit_reached` | The session hit its step, time or budget limit, or the app stopped it because it seemed stuck (`session.error` says which, and `session.next` what to do). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude and OpenRouter, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. After "seemed stuck", read `get_conversation` first and tell the agent what to do differently, so it does not get stuck the same way again. |
+| `limit_reached` | The session hit its step, time or budget limit, or the app stopped it because it seemed stuck (`session.error` says which, and `session.next` what to do). Its changes are in the folder: send a message such as "Continue where you stopped." If the work needs more, raise the steps or minutes with `set_limits`; for Claude, OpenRouter and OpenAI API, more steps can cost more, so raise only as far as the work needs. The budget is the user's to raise, in the project's Setup tab. After "seemed stuck", read `get_conversation` first and tell the agent what to do differently, so it does not get stuck the same way again. |
 | `failed` | Read `session.error`. The next session starts fresh from memory by itself, so send the task again with the context it needs. |
 | `held` | `queue` with `send_held`, then `wait_for_reply` with the same ticket. |
 | "Unknown ticket" | Check the ticket, or call `wait_for_reply` with the `project`. |
@@ -487,4 +487,4 @@ send_message      { "project": 7, "message": "Change the headline to 'Fresh brea
                   → { "status": "done", "reply": "Changed the headline in index.html.", "session": { "id": 42, "conversation_id": 41, ... } }
 ```
 
-Then tell the user what was built, where the files are, and what it cost. Claude and OpenRouter sessions show `cost_usd`. ChatGPT, Kimi and Antigravity use their named account's quota.
+Then tell the user what was built, where the files are, and what it cost. Claude, OpenRouter and OpenAI API sessions show `cost_usd` (an estimate for OpenAI API). ChatGPT, Kimi and Antigravity use their named account's quota.

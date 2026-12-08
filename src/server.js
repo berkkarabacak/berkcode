@@ -21,7 +21,7 @@ import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from '.
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
 import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterRestore } from './backup.js';
-import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
+import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
 // feat/activity-log: the daily history and the activity report.
@@ -29,9 +29,10 @@ import { activityReport, activityQuery, catchUpDays, snapshotRecentDays } from '
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
 import { startLogin, loginState, sendLoginCode, cancelLogin, dropAccountLogin, stopLogins } from './loginSessions.js';
 import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFolderOrder } from './sidebarFolders.js';
-import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from './agents/codexInfo.js';
+import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript, openAiStatus, invalidateOpenAiStatus, codexLoginWithApiKey, removeOpenAiLogin } from './agents/codexInfo.js';
 import { antigravityHome } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
+import { checkOpenAiKey, OPENAI_NO_KEY } from './openaiApi.js';
 // feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
 import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
@@ -351,6 +352,8 @@ app.get('/api/state', wrap(() => {
     month_cost: monthCost(),
     openrouter_budget_paused: budgetPaused('openrouter'),
     openrouter_month_cost: openRouterMonthCost(),
+    openai_budget_paused: budgetPaused('openai'),
+    openai_month_cost: openAiMonthCost(),
     version: appVersion(),
     can_restart: process.env.RUNNER_LAUNCHER === '1' || SERVER_MODE,
     tray_available: trayAvailable(),
@@ -362,6 +365,7 @@ app.get('/api/state', wrap(() => {
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
     antigravity_projects: projects.filter((p) => p.agent === 'antigravity').length,
     openrouter_projects: projects.filter((p) => p.agent === 'openrouter').length,
+    openai_projects: projects.filter((p) => p.agent === 'openai').length,
     // feat/agent-stand-in: which agents take new work now (database only, no CLI check), with the number of projects
     // each one is the own agent of (also those another agent works on meanwhile).
     agents_availability: availabilityFacts().map((fact) => ({
@@ -422,6 +426,30 @@ app.get('/api/agents/openrouter/models', wrap(async (req) => {
   }
 }));
 
+app.get('/api/settings/openai', wrap(() => checkOpenAiKey()));
+app.put('/api/settings/openai', wrap(async (req) => {
+  const key = String(req.body?.key ?? '').trim();
+  if (!/^sk-[A-Za-z0-9_-]{8,}$/.test(key) || key.length > 1024) throw httpError(400, 'Enter an OpenAI API key.');
+  const status = await checkOpenAiKey(key);
+  if (status.ok) {
+    try {
+      await codexLoginWithApiKey(key);
+    } catch (error) {
+      return { ok: false, masked: getSetting('openai_key') ? '••••••••' : '', message: error.message };
+    }
+    setSetting('openai_key', key);
+    invalidateOpenAiStatus();
+    emit('projects-changed', {});
+  }
+  return { ...status, masked: getSetting('openai_key') ? '••••••••' : '' };
+}));
+app.delete('/api/settings/openai', wrap(() => {
+  setSetting('openai_key', '');
+  removeOpenAiLogin();
+  emit('projects-changed', {});
+  return { masked: '' };
+}));
+
 app.put('/api/settings', wrap(async (req) => {
   const body = req.body ?? {};
   if (Object.hasOwn(body, 'task_levels')) body.task_levels = JSON.stringify(await validateTaskLevels(body.task_levels));
@@ -446,7 +474,7 @@ app.put('/api/settings', wrap(async (req) => {
       setSetting(key, wanted);
       continue;
     }
-    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'web_address'].includes(key)) setSetting(key, value);
+    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.
@@ -503,8 +531,8 @@ app.get('/api/agents', wrap(async (req) => {
     if (!isAccountAgent(agent)) throw httpError(404, 'This agent has no subscription status.');
     return { [agent]: await status(agent, SERVER_MODE || agent === 'antigravity') };
   }
-  const [claudeModels, codex, kimi, antigravity] = await Promise.all([
-    listModels(), status('codex'), status('kimi'), status('antigravity'),
+  const [claudeModels, codex, kimi, antigravity, openai] = await Promise.all([
+    listModels(), status('codex'), status('kimi'), status('antigravity'), openAiStatus({ refresh }).catch(() => null),
   ]);
   return {
     codex,
@@ -512,6 +540,10 @@ app.get('/api/agents', wrap(async (req) => {
     antigravity,
     claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
     openrouter: paidAgentStatus('openrouter'),
+    openai: {
+      ...openai, ...paidAgentStatus('openai'),
+      ready: Boolean(openai?.installed && openai.loggedIn && getSetting('openai_key')),
+    },
   };
 }));
 
@@ -708,9 +740,15 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
   const body = { ...input };
   if (!String(body.name ?? '').trim()) throw httpError(400, 'Give the project a name.');
   checkNameLength(body.name);
-  if (!Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose ChatGPT, Kimi, Antigravity, Claude or OpenRouter for this project.');
+  if (!Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose ChatGPT, Kimi, Antigravity, OpenAI API, Claude or OpenRouter for this project.');
   await checkAgentOptions(body.agent, body);
   if (body.agent === 'openrouter') await checkOpenRouterModel(body);
+  if (body.agent === 'openai' && body.model) {
+    const status = await openAiStatus();
+    if (status.loggedIn && status.models.length && !status.models.some((model) => model.id === body.model)) {
+      throw httpError(400, 'Choose a model that Codex offers with your OpenAI API key.');
+    }
+  }
   checkSchedule(body);
   // In the web version the app chooses the folder: a new one in its projects folder, named after the project.
   const ownFolder = SERVER_MODE || (appFolder && !String(body.folder ?? '').trim());
@@ -764,6 +802,12 @@ async function updateProjectFromBody(current, input) {
   if (body.enabled || body.keep_going) checkProjectCanRun(current);
   await checkAgentOptions(own.agent, body, own.effort);
   if (own.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, own.model);
+  if (own.agent === 'openai' && body.model && body.model !== own.model) {
+    const status = await openAiStatus();
+    if (status.loggedIn && status.models.length && !status.models.some((model) => model.id === body.model)) {
+      throw httpError(400, 'Choose a model that Codex offers with your OpenAI API key.');
+    }
+  }
   checkSchedule({ timezone: current.timezone, ...body });
   if (SERVER_MODE) delete body.folder;
   if (current.github_repo) body.restore_mode = 'zip';
@@ -852,6 +896,12 @@ async function ensureAgentReady(p) {
 async function probeAgent(agent) {
   if (agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
   if (agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
+  if (agent === 'openai') {
+    if (!getSetting('openai_key')) throw httpError(400, OPENAI_NO_KEY);
+    let status = await openAiStatus();
+    if (!status.installed || !status.loggedIn) status = await openAiStatus({ refresh: true });
+    if (!status.installed || !status.loggedIn) throw httpError(400, status.message);
+  }
   if (agent === 'kimi') {
     const kimi = await subscriptionStatus('kimi');
     if (!kimi.installed || !kimi.loggedIn) {
