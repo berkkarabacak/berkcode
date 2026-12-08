@@ -7,7 +7,7 @@ import {
   InvalidClientMetadataError, InvalidRequestError, InvalidTargetError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import {
-  appOrigin, browserSession, createSession, MCP_PATH, PUBLIC_API_PATH, requireBrowser, sessionCookie,
+  appOrigin, browserSession, createSession, MCP_PATH, PUBLIC_API_PATH, requireBrowser, requireOwner, sessionCookie,
 } from './auth.js';
 import { SERVER_MODE, isLoopback } from './serverMode.js';
 import {
@@ -104,6 +104,11 @@ function browserRoute(req, res, next) {
   });
   if (req.headers.authorization !== undefined) return res.status(401).send('Open this authorization request in your browser.');
   next();
+}
+
+function ownerAuthorization(req, res, next) {
+  if (!browserSession(req)) return next();
+  requireOwner(req, res, next);
 }
 
 function authorizeGet(req, res, next) {
@@ -203,8 +208,8 @@ export function mountOAuth(app) {
   });
   // Keep the client credential usable for the lifetime of a grant with sliding refresh expiry.
   app.use('/oauth/register', clientRegistrationHandler({ clientsStore, clientSecretExpirySeconds: 0 }));
-  app.use('/oauth/authorize', browserRoute, authorizeGet, authorizationHandler({ provider }));
-  app.post('/oauth/consent', browserRoute, requireBrowser, express.urlencoded({ extended: false, limit: '4kb' }), decideConsent);
+  app.use('/oauth/authorize', browserRoute, authorizeGet, ownerAuthorization, authorizationHandler({ provider }));
+  app.post('/oauth/consent', browserRoute, requireBrowser, requireOwner, express.urlencoded({ extended: false, limit: '4kb' }), decideConsent);
   app.use('/oauth/token', clientForm, tokenHandler({ provider }));
   app.use('/oauth/revoke', clientForm, revocationHandler({ provider }));
   app.use('/oauth', (err, req, res, next) => {
@@ -213,7 +218,7 @@ export function mountOAuth(app) {
     res.status(status).json({ error: status === 500 ? 'server_error' : 'invalid_request' });
   });
 
-  app.get('/api/connected-apps', requireBrowser, (req, res) => res.set('Cache-Control', 'no-store').json(listOAuthGrants()));
-  app.delete('/api/connected-apps/:id', requireBrowser, (req, res) => disconnectOAuthGrant(req.params.id)
+  app.get('/api/connected-apps', requireBrowser, requireOwner, (req, res) => res.set('Cache-Control', 'no-store').json(listOAuthGrants()));
+  app.delete('/api/connected-apps/:id', requireBrowser, requireOwner, (req, res) => disconnectOAuthGrant(req.params.id)
     ? res.json({ ok: true }) : res.status(404).json({ error: 'This app is already disconnected.' }));
 }

@@ -20,8 +20,10 @@ Then hand over to Berk (section 6) and report to him (section 11).
 - **Claude Agent Runner**: AI coding agents that build software projects for Berk, his family and his friends, by chat
   in the browser and on schedules. **Claude** uses Berk's Anthropic API key, **Kimi** and **ChatGPT** use his subscriptions,
   and **Antigravity** uses his personal Google AI plan for his own work.
-- **The web version**: everybody opens one address and signs in with **one shared password**. Everybody works on the
-  same projects. Claude Code and other MCP clients connect at `/api/mcp` and approve access in the browser.
+- **The web version**: everybody opens one address and signs in to an **Owner or Member account**. Owners manage the
+  server; Members run agents and change projects. The optional demo password gives a Guest read-only access. The old
+  shared password is the main Owner's password and still works without an email. Everybody works on the same projects.
+  Claude Code and other MCP clients connect at `/api/mcp` and an Owner approves access in the browser.
 - **Code**: <https://github.com/berkkarabacak/berkcode> (public, branch `main`, version 1.3.0 or newer). The web version
   is the app in *server mode*, packaged as one Docker image that is built on the server from this code.
 - **What it adds to a server, and nothing else:**
@@ -37,10 +39,11 @@ Then hand over to Berk (section 6) and report to him (section 11).
   never restart.
 - **Back up first.** Before changing any existing file: `cp file file.bak-$(date +%F)`, and write down how to undo it.
 - **Secrets.** Never print, paste into a chat or ticket, or commit:
-  - the sign-in password (`<data folder>/app/initial-password.txt`), except when you hand it to Berk privately
-    (section 6);
+  - the main Owner's sign-in password (`<data folder>/app/initial-password.txt`), except when you hand it to Berk
+    privately (section 6);
   - the Claude API key, Kimi's login (in `<data folder>/home/`), ChatGPT's login (in `<data folder>/app/codex/`), Antigravity's login and recovery copy (in `<data folder>/app/antigravity/`) and
-    Claude Code access tokens.
+    Claude Code access tokens;
+  - invite links, password-reset links and their tokens. Show a link only to the person it is for, once; never log it.
 
   Berk signs in with his agent accounts and supplies his Claude key (section 6).
 - **Load.** Start the first build while the server is quiet (a few minutes, up to 2 CPUs). Keep the container's
@@ -119,11 +122,15 @@ answers, for up to 10 minutes with a sign of life every 15 seconds. It sends `X-
 web servers stream without changes.
 
 ## 6. Handing over to Berk
-- **Password.**
+- **The main Owner's password.**
   - The app made one at its first start: three words and a number, in `/var/lib/agent-runner/app/initial-password.txt`
-    (with another data folder: `<data folder>/app/initial-password.txt`).
-  - Give it to Berk **privately**: a direct message to him, never a group, ticket or log.
-  - He changes it in the app (Settings → Password), which deletes the file.
+    (with another data folder: `<data folder>/app/initial-password.txt`). On an older server, the existing shared
+    password became this password; no new file was made and existing browser sessions stayed signed in.
+  - Give it to Berk **privately**: a direct message to him, never a group, ticket or log. It works with only the
+    password, even after Berk adds an email, so anyone who knows it signs in as the main Owner.
+  - He changes it in the app (Settings → Password), which deletes the file, ends his other sessions, and removes
+    access tokens and connected apps. `node src/cli.js new-password` does the same for every signed-in browser and
+    writes a new password to this file.
 - **Claude:** Berk signs in and enters his Claude API key under Settings → Claude → Replace → Save.
 - **Kimi:** Berk opens Settings → Kimi → **Sign in**, opens the link and confirms the code with his Kimi account.
 - **ChatGPT:** Berk enables *device code sign-in for Codex* in his ChatGPT Security settings. He opens Settings → ChatGPT → **Sign in** in the app, opens the link and enters the code.
@@ -133,7 +140,10 @@ web servers stream without changes.
 - **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Backup and restore → Download backup, then here Settings → Backup and restore → Restore from a backup. Nothing to do on the
   server, except that a web server in front must let the upload through (the nginx and Apache lines for
   `/api/backup/import` in section 9; Caddy needs nothing).
-- **Sharing:** Berk gives his family and friends the address and the password.
+- **Sharing:** each person should have their own account. Owners can use the invite and People APIs added in this
+  version (the People screens come in Part 3). Until then, anyone given the main Owner's password signs in as that
+  Owner, so share it only with someone who should have full control. The separate demo password is safe for read-only
+  Guest access.
 
 ## 7. Updates and going back
 **Nothing updates by itself**, unless automatic updates from GitHub are set up (below). Release a new version when
@@ -166,6 +176,10 @@ checks (the "CI" workflow) is brought to this server by itself.
 - Switching it off: `/opt/agent-runner/deploy/auto-deploy.sh uninstall` (or Berk disables the workflow on GitHub).
 - `deploy/https.sh` only needs to run again when the address changes.
 - **Going back:**
+  - **Before going back to a version from before accounts:** run
+    `docker exec agent-runner node src/cli.js new-password`. This signs everybody out and writes the main Owner's new
+    password to the usual file. Otherwise the old version treats Member sessions as Owner sessions. Then hand the new
+    password to Berk privately before starting the old version.
   - Find the commit: `git -C /opt/agent-runner log --oneline -5`.
   - Go back: `git -C /opt/agent-runner checkout <commit> && /opt/agent-runner/deploy/run.sh`.
   - Back to the newest: `git -C /opt/agent-runner checkout main && git -C /opt/agent-runner pull && /opt/agent-runner/deploy/run.sh`.
@@ -191,8 +205,10 @@ checks (the "CI" workflow) is brought to this server by itself.
 | Version | `curl -s http://127.0.0.1:4280/api/ping` |
 | Logs | `docker logs --tail 100 agent-runner` (Caddy: `docker logs --tail 50 agent-runner-https`) |
 | Restart | `docker restart agent-runner` (or Settings → Help and troubleshooting → Restart app in the app) |
-| New random password, signs everybody out | `docker exec agent-runner node src/cli.js new-password`. It is saved in the same file, never printed. |
-| Choose a password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
+| New random main-Owner password, signs everybody out | `docker exec agent-runner node src/cli.js new-password`. It is saved in the same file, never printed. |
+| Choose the main-Owner password, signs everybody out | `docker exec -it agent-runner node src/cli.js set-password` |
+| List people, email and last sign-in (never hashes) | `docker exec agent-runner node src/cli.js people` |
+| Make an existing account an Owner, for recovery | `docker exec agent-runner node src/cli.js make-owner <email>` |
 | Kimi signed out | Settings → Kimi → **Sign in** |
 | ChatGPT signed out | Settings → ChatGPT → **Sign in** |
 | Antigravity signed out | Settings → Antigravity → **Sign in** |
@@ -217,8 +233,8 @@ checks (the "CI" workflow) is brought to this server by itself.
   - **ChatGPT runs fail with "not signed in":** sign ChatGPT in again (section 6). **"usage limit"**: Berk's ChatGPT
     plan is used up for now; nothing to do on the server.
   - **A run fails with "API key was rejected" or a billing problem:** that is Berk's Anthropic account.
-  - **Berk's Claude Code shows `agent-runner` as failed:** the token was removed or the password was changed; Berk
-    makes a new one in the app.
+  - **Berk's Claude Code shows `agent-runner` as failed:** the token was removed or the main Owner's password was
+    changed; Berk makes a new one in the app.
   - **"Permission denied" on the data folder (Fedora/RHEL):** SELinux. `deploy/run.sh` labels the folder for
     containers, so run it again; `ausearch -m avc -ts recent` shows what was denied.
   - **`deploy/run.sh` notes that the kernel cannot limit CPU or memory:** the container runs without that limit (some
@@ -414,6 +430,6 @@ When you are done, send Berk:
 2. **The version** (`curl -s https://agents.example.com/api/ping`) and the last line of both smoke tests
    (`All checks passed.`).
 3. **How HTTPS is done** (5a, 5b or 5c), and that the certificate renews by itself.
-4. **Privately:** the password and which agent accounts still need to be signed in.
+4. **Privately:** the main Owner's password and which agent accounts still need to be signed in.
 5. **Backups:** whether the data folder is in the server's backups.
 6. **The update command** from section 7.

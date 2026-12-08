@@ -49,6 +49,20 @@ check() {
 }
 has() { grep -q -- "$1" "$2" && echo yes || echo no; }
 header() { awk -v name="$1" 'tolower($1) == tolower(name) ":" { sub(/\r$/, ""); print $2 }' "$headers" | tail -1; }
+password_json() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; print(json.dumps({"password": open(sys.argv[1]).read().strip()}))' "$1"
+  else
+    node -e 'const fs = require("fs"); console.log(JSON.stringify({ password: fs.readFileSync(process.argv[1], "utf8").trim() }))' "$1"
+  fi
+}
+token_header() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; t = json.load(open(sys.argv[1])); open(sys.argv[2], "w").write("Authorization: Bearer %s\n" % t["token"]); print(t["id"])' "$1" "$2"
+  else
+    node -e 'const fs = require("fs"); const t = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); fs.writeFileSync(process.argv[2], `Authorization: Bearer ${t.token}\n`); console.log(t.id)' "$1" "$2"
+  fi
+}
 
 echo "Checking $BASE"
 check "the health check answers" 200 "$(req GET /api/ping)"
@@ -67,8 +81,7 @@ check "a wrong password is refused" 401 "$(req POST /api/login -H 'Content-Type:
 
 if [ -r "$PASSWORD_FILE" ]; then
   # The password goes to curl through a pipe, so it never shows up in the list of running programs.
-  status="$(python3 -c 'import json, sys; print(json.dumps({"password": open(sys.argv[1]).read().strip()}))' "$PASSWORD_FILE" \
-    | req POST /api/login -H 'Content-Type: application/json' --data-binary @-)"
+  status="$(password_json "$PASSWORD_FILE" | req POST /api/login -H 'Content-Type: application/json' --data-binary @-)"
   check "the right password signs in" 200 "$status"
   cookie="$(header set-cookie | cut -d';' -f1)"
   check "signing in gives a session cookie" yes "$(case "$cookie" in ar_session=?*) echo yes ;; *) echo no ;; esac)"
@@ -79,7 +92,7 @@ if [ -r "$PASSWORD_FILE" ]; then
   # An access token for Claude Code: made, used once, removed again. curl reads it from a file, so it never shows up
   # in the list of running programs.
   check "an access token for Claude Code can be made" 200 "$(req POST /api/access-tokens -H "Cookie: $cookie" -H 'Content-Type: application/json' --data '{"name":"smoke test"}')"
-  python3 -c 'import json, sys; t = json.load(open(sys.argv[1])); open(sys.argv[2], "w").write("Authorization: Bearer %s\n" % t["token"]); print(t["id"])' "$body" "$work/auth" > "$work/token-id" 2>/dev/null
+  token_header "$body" "$work/auth" > "$work/token-id" 2>/dev/null
   check "with it, Claude Code's tools answer" 200 "$(req POST /api/mcp -H @"$work/auth" "${MCP_TYPES[@]}" --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}')"
   check "... from the web version" yes "$(has 'web version' "$body")"
   check "the token can be removed" 200 "$(req DELETE "/api/access-tokens/$(cat "$work/token-id")" -H "Cookie: $cookie")"

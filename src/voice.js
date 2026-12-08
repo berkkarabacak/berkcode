@@ -42,7 +42,7 @@ const SETTING_ROWS = {
 };
 const INTERNAL_SETTINGS = new Set([
   'api_key', 'github_token', 'openrouter_key', 'openai_key', 'api_key_source', 'key_file_hash', 'budget_paused_month',
-  'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'web_address',
+  'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address',
   // A wrong port by voice could lock the owner out of the app; it stays a by-hand setting.
   'port',
 ]);
@@ -529,6 +529,17 @@ async function recordUsage(req, body) {
   return { recorded: true, cost_usd: cost, ...voiceStatus() };
 }
 
+function refuseMemberSettingsChange(req, body, name) {
+  if (req.session?.role !== 'member' || !['apply_change', 'undo_last_change'].includes(name)) return;
+  const state = conversation(req, body.session_id);
+  const changes = name === 'apply_change'
+    ? state.proposals.get(String(body.change_id ?? ''))?.changes
+    : state.lastApplied?.changes;
+  if (changes?.some((change) => ['settings', 'task_level', 'turn_on'].includes(change.type))) {
+    throw httpError(403, 'Only the owner of this Subcrew can change settings.');
+  }
+}
+
 async function runTool(req, body, helpers) {
   const name = String(body.name ?? '');
   const allowed = new Set(VOICE_TOOLS.map((tool) => tool.name));
@@ -550,6 +561,7 @@ async function runTool(req, body, helpers) {
   if ((name === 'apply_change' || name === 'undo_last_change') && req.session?.role === 'guest') {
     throw httpError(403, 'This is a view-only demo login, so the change was not saved. Tell the guest the owner can make it with one yes.');
   }
+  refuseMemberSettingsChange(req, withSession, name);
   if (name === 'apply_change') return apply(req, withSession, helpers);
   if (name === 'undo_last_change') return undo(req, withSession, helpers);
   if (name === 'open_page') return { navigate: navigation(args.page, args.project) };

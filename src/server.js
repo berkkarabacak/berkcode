@@ -3,10 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensurePassword, createSession, requireBrowser, sessionOf, sessionCookie } from './auth.js';
+import { mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
+import { mountMemberLimits } from './memberLimits.js';
+import { mountAccountRoutes } from './accountRoutes.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
 import { acceptsHost, acceptsOrigin, normalizeWebAddress, webOrigin } from './webAddress.js';
@@ -78,7 +81,7 @@ const args = process.argv.slice(2);
 process.on('uncaughtException', (err) => console.error('Unexpected error (the app keeps running):', err));
 process.on('unhandledRejection', (err) => console.error('Unexpected error (the app keeps running):', err));
 
-const app = express();
+export const app = express();
 app.disable('x-powered-by');
 
 // Node's own time limit for receiving a whole request is off (`requestTimeout = 0` in listen()), because restoring a
@@ -123,12 +126,17 @@ app.use((err, req, res, next) => {
   res.set('Cache-Control', 'no-store').status(err.status === 413 ? 413 : 400).json({ error: 'Could not read the authorization code.' });
 });
 mountResourceAuth(app);
-// The view-only guest login: what a guest may not do or see is refused before any other route.
-if (SERVER_MODE) mountGuestLimits(app);
+// Guest and Member permissions are checked before the ordinary application routes.
+if (SERVER_MODE) {
+  mountGuestLimits(app);
+  mountMemberLimits(app);
+}
 mountAccessTokenSettings(app);
 if (SERVER_MODE) mountGuestLoginSettings(app);
-// The web version: everybody signs in with the shared password first.
-if (SERVER_MODE) mountAuth(app);
+if (SERVER_MODE) {
+  mountAuth(app);
+  mountAccountRoutes(app);
+}
 else app.get(['/', '/index.html'], (req, res, next) => {
   // The desktop app already trusts its local browser without a password. Give that browser a session
   // to own its agent sign-ins, without changing how the rest of the desktop API is accessed.
@@ -363,6 +371,7 @@ app.get('/api/state', wrap((req) => {
     tray_available: trayAvailable(),
     server_mode: SERVER_MODE,
     guest: req.session?.role === 'guest',
+    me: SERVER_MODE && req.session?.user_id != null ? personInfo(userById(req.session.user_id)) : null,
     public_url: SERVER_MODE ? PUBLIC_URL : null,
     project_count: projects.length,
     claude_projects: projects.filter((p) => p.agent === 'claude').length,
@@ -479,7 +488,7 @@ async function updateSettingsFromBody(input) {
       setSetting(key, wanted);
       continue;
     }
-    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'web_address'].includes(key)) setSetting(key, value);
+    if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.
@@ -779,6 +788,7 @@ async function createProjectFromBody(input, { appFolder = false, changedBy = 'ow
     folder_by_app: ownFolder,
     task_prompt: String(body.task_prompt ?? '').trim() || DEFAULT_TASK_PROMPT,
     ...attributionFields(attribution, 'created_by'),
+    created_by_user_id: attribution.kind === 'web' && /^user:\d+$/.test(attribution.id ?? '') ? Number(attribution.id.slice(5)) : null,
   });
   ensureStandardEntries(project.id);
   if (String(body.brief ?? '').trim()) memoryStore(project.id, { changedBy }).save('/memories/brief.md', buildBrief(body.brief));
@@ -894,7 +904,13 @@ async function deleteProjectFromApp(p, { deleteFiles = false } = {}) {
   return result;
 }
 
-app.delete('/api/projects/:id', wrap((req) => deleteProjectFromApp(requireProject(req.params.id))));
+app.delete('/api/projects/:id', wrap((req) => {
+  const project = requireProject(req.params.id);
+  if (req.session?.role === 'member' && Number(project.created_by_user_id) !== Number(req.session.user_id)) {
+    throw httpError(403, 'Only the owner of this Subcrew can delete a project someone else made.');
+  }
+  return deleteProjectFromApp(project);
+}));
 
 function checkProjectCanRun(p) {
   const reason = projectRunBlock(p.agent);
@@ -1593,6 +1609,7 @@ async function checkDefaultModel() {
   }
 }
 
+async function start() {
 const portArg = args.find((a) => a.startsWith('--port='));
 const firstPort = Number(portArg?.split('=')[1]) || Number(process.env.PORT) || getSetting('port') || 4280;
 
@@ -1607,9 +1624,9 @@ if (SERVER_MODE) {
   // folder, and the administrator may sign in before anybody has opened the app.
   fs.mkdirSync(os.homedir(), { recursive: true });
   fs.mkdirSync(codexHome(), { recursive: true });
-  const passwordFile = ensurePassword();
-  if (passwordFile) console.log(`A sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it under Settings → Password after signing in.`);
-  console.log(`Web version: ${PUBLIC_URL} (everybody signs in with the shared password).`);
+  const passwordFile = ensureOwner();
+  if (passwordFile) console.log(`The main owner's sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it under Settings → Password after signing in.`);
+  console.log(`Web version: ${PUBLIC_URL} (people sign in to their accounts).`);
 }
 const running = await existingInstance();
 if (running) {
@@ -1687,3 +1704,6 @@ const historyDelay = Number(process.env.RUNNER_HISTORY_DELAY_MS || 10_000);
 setTimeout(() => catchUpDays(), Number.isFinite(historyDelay) ? Math.max(0, historyDelay) : 10_000).unref();
 setInterval(snapshotRecentDays, 3600_000).unref();
 checkDefaultModel().catch(() => {});
+}
+
+if (process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url))) await start();

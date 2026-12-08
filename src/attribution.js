@@ -40,6 +40,9 @@ export function requestAttribution(req) {
   if (req?.accessToken) return { kind: 'mcp', name: req.accessToken.name, id: String(req.accessToken.id) };
   if (req?.oauthGrant) return { kind: 'mcp', name: req.oauthGrant.name, id: `oauth:${req.oauthGrant.id}` };
   if (req?.session) {
+    if (req.session.user_id != null && req.session.name) {
+      return { kind: 'web', name: req.session.name, id: `user:${req.session.user_id}` };
+    }
     return {
       kind: 'web',
       name: `Web page · ${browserLabel(req.session.user_agent)}`,
@@ -63,5 +66,5 @@ export function attributionText(row, prefix = 'started_by') {
   const kind = row?.[`${prefix}_kind`];
   const id = row?.[`${prefix}_id`];
   if (!name) return 'Not recorded';
-  return `${name}${kind === 'web' && id ? ` · #${id}` : ''}`;
+  return `${name}${kind === 'web' && id && !String(id).startsWith('user:') ? ` · #${id}` : ''}`;
 }

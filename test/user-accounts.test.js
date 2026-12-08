@@ -1,0 +1,476 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PUBLIC = 'agents.example.test';
+const ORIGIN = `https://${PUBLIC}`;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-accounts-'));
+const children = [];
+const execFileAsync = promisify(execFile);
+process.env.RUNNER_DATA_DIR = path.join(tmp, 'route-app', 'data');
+process.env.RUNNER_PROJECTS_DIR = path.join(tmp, 'route-app', 'projects');
+process.env.RUNNER_SERVER = '1';
+process.env.RUNNER_PUBLIC_URL = ORIGIN;
+
+const { app } = await import('../src/server.js');
+const { db: routeDb, now } = await import('../src/db.js');
+const auth = await import('../src/auth.js');
+const { tokenHash } = await import('../src/oauthStore.js');
+const {
+  MEMBER_WRITE_ROUTES, OWNER_ONLY_WRITE_ROUTES, PUBLIC_WRITE_ROUTES, routeIn,
+} = await import('../src/memberLimits.js');
+
+function environment(dir, extraEnv = {}) {
+  return {
+    ...process.env,
+    RUNNER_DATA_DIR: path.join(dir, 'data'),
+    RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
+    RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-kimi.mjs')]),
+    FAKE_KIMI_STATE: dir,
+    FAKE_KIMI_VERSION_PATH: '1',
+    RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
+    FAKE_CODEX_STATE: dir,
+    RUNNER_PUBLIC_URL: ORIGIN,
+    RUNNER_SERVER: '1',
+    RUNNER_HOST: '127.0.0.1',
+    RUNNER_LAUNCHER: '',
+    ...extraEnv,
+  };
+}
+
+async function startServer(name, extraEnv = {}) {
+  const dir = path.join(tmp, name);
+  fs.mkdirSync(dir, { recursive: true });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const port = 30000 + Math.floor(Math.random() * 25000);
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
+      env: environment(dir, extraEnv), stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    let output = '';
+    const up = await new Promise((resolve) => {
+      let done = false;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const onData = (data) => {
+        output += data;
+        const match = output.match(/is running at http:\/\/127\.0\.0\.1:(\d+)/);
+        if (match) finish(Number(match[1]));
+      };
+      child.stdout.on('data', onData);
+      child.stderr.on('data', (data) => { output += data; });
+      child.once('exit', () => finish(null));
+      const timer = setTimeout(() => finish(null), 30_000);
+      timer.unref();
+    });
+    if (up) return { name, dir, child, port: up, output: () => output };
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    if (attempt === 3 || !output.includes('already in use')) throw new Error(`The server did not start:\n${output}`);
+  }
+  throw new Error('No free port was found.');
+}
+
+let addressNumber = 10;
+const nextAddress = () => `198.51.100.${addressNumber++}`;
+function call(server, method, urlPath, { body, cookie, headers = {}, host = PUBLIC } = {}) {
+  const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: server.port, method, path: urlPath,
+      headers: {
+        Host: host,
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-For': nextAddress(),
+        ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length, Origin: ORIGIN } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...headers,
+      },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const buffer = Buffer.concat(chunks);
+        let json = null;
+        try { json = JSON.parse(buffer.toString('utf8')); } catch { /* not JSON */ }
+        resolve({ status: res.statusCode, headers: res.headers, json, buffer, text: buffer.toString('utf8') });
+      });
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+const cookieOf = (res) => String(res.headers['set-cookie']?.[0] ?? '').split(';')[0];
+async function signIn(server, password, { email, ip } = {}) {
+  const response = await call(server, 'POST', '/api/login', {
+    body: { ...(email !== undefined ? { email } : {}), password },
+    headers: ip ? { 'X-Forwarded-For': ip } : {},
+  });
+  assert.equal(response.status, 200);
+  return { cookie: cookieOf(response), response };
+}
+function withDb(server, fn) {
+  const db = new DatabaseSync(path.join(server.dir, 'data', 'app.db'));
+  try { return fn(db); } finally { db.close(); }
+}
+
+let web;
+let ownerPassword;
+before(async () => {
+  web = await startServer('web');
+  ownerPassword = fs.readFileSync(path.join(web.dir, 'data', 'initial-password.txt'), 'utf8').trim();
+});
+
+after(async () => {
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+  }
+  routeDb.close();
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test('every non-GET Express route, including mounted routers, has an explicit permission', () => {
+  const routes = [];
+  const join = (prefix, routePath) => `/${[prefix, routePath].join('/').split('/').filter(Boolean).join('/')}`;
+  const walk = (stack, prefix = '') => {
+    for (const layer of stack) {
+      if (layer.route) {
+        for (const method of Object.keys(layer.route.methods)) routes.push({ method: method.toUpperCase(), path: join(prefix, layer.route.path) });
+      } else if (layer.handle?.stack) {
+        walk(layer.handle.stack, join(prefix, layer.rawPath ?? ''));
+      }
+    }
+  };
+  walk(app.router.stack);
+  assert.ok(routes.some((route) => route.method === 'POST' && route.path === '/api/invites/:token/accept'));
+  assert.ok(routes.some((route) => route.method === 'POST' && route.path === '/oauth/token'), 'mounted OAuth routers are walked');
+  const unclassified = routes.filter(({ method, path }) => method !== 'GET' &&
+    !routeIn(MEMBER_WRITE_ROUTES, method, path) && !routeIn(OWNER_ONLY_WRITE_ROUTES, method, path) &&
+    !routeIn(PUBLIC_WRITE_ROUTES, method, path));
+  assert.deepEqual(unclassified, []);
+});
+
+test('move-over keeps the shared password, owner sessions and guest password', async () => {
+  const dir = path.join(tmp, 'migration');
+  fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
+  const sharedPassword = 'old shared password 2026';
+  const guestPassword = 'old guest password 2026';
+  const oldToken = 'existing-browser-session-token';
+  const old = new DatabaseSync(path.join(dir, 'data', 'app.db'));
+  old.exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, created_at TEXT NOT NULL, last_seen TEXT NOT NULL,
+      expires_at TEXT NOT NULL, ip TEXT, user_agent TEXT, role TEXT NOT NULL DEFAULT 'owner');`);
+  const put = old.prepare('INSERT INTO settings(key, value) VALUES (?, ?)');
+  put.run('access_password_hash', auth.hashPassword(sharedPassword));
+  put.run('guest_password_hash', auth.hashPassword(guestPassword));
+  old.prepare(`INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent, role)
+    VALUES (?, ?, ?, ?, '', 'old browser', 'owner')`).run(tokenHash(oldToken), now(), now(), new Date(Date.now() + 86_400_000).toISOString());
+  old.close();
+
+  const server = await startServer('migration');
+  const login = await signIn(server, sharedPassword);
+  assert.equal(login.response.json.needs_email, true);
+  const owner = (await call(server, 'GET', '/api/me', { cookie: login.cookie })).json;
+  assert.equal(owner.email, null);
+  assert.equal(owner.role, 'owner');
+  const existing = await call(server, 'GET', '/api/me', { cookie: `ar_session=${oldToken}` });
+  assert.equal(existing.status, 200);
+  assert.equal(existing.json.id, owner.id);
+  const guest = await signIn(server, guestPassword);
+  assert.equal((await call(server, 'GET', '/api/me', { cookie: guest.cookie })).json.role, 'guest');
+  const people = withDb(server, (db) => db.prepare('SELECT email, role FROM users').all().map((row) => ({ ...row })));
+  assert.deepEqual(people, [{ email: null, role: 'owner' }]);
+});
+
+test('a brand-new server makes the main owner and a working password file', async () => {
+  const options = await call(web, 'GET', '/api/login/options');
+  assert.deepEqual(options.json, {
+    main_owner_needs_email: true, demo: false, signup: 'invite', github: false, google: false, mail: false,
+  });
+  const login = await signIn(web, ownerPassword);
+  assert.equal(login.response.json.needs_email, true);
+  const owner = withDb(web, (db) => ({ ...db.prepare('SELECT name, email, role FROM users').get() }));
+  assert.deepEqual(owner, { name: 'Owner', email: null, role: 'owner' });
+});
+
+test('email sign-in handles right, wrong and unknown emails alike, then locks the address out', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const updated = await call(web, 'PATCH', '/api/me', {
+    cookie: owner.cookie, body: { name: '  Main   Owner  ', email: ' Owner@Example.TEST ' },
+  });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.json, { id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false });
+  assert.equal((await signIn(web, ownerPassword, { email: 'OWNER@example.test' })).response.json.needs_email, false);
+
+  const wrong = await call(web, 'POST', '/api/login', { body: { email: 'owner@example.test', password: 'wrong password' } });
+  const unknown = await call(web, 'POST', '/api/login', { body: { email: 'nobody@example.test', password: 'wrong password' } });
+  assert.equal(wrong.status, 401);
+  assert.equal(unknown.status, 401);
+  assert.deepEqual(unknown.json, wrong.json);
+  const ip = '203.0.113.80';
+  for (let i = 0; i < 8; i++) {
+    const response = await call(web, 'POST', '/api/login', {
+      body: { email: 'nobody@example.test', password: 'wrong password' }, headers: { 'X-Forwarded-For': ip },
+    });
+    assert.equal(response.status, 401);
+  }
+  const held = await call(web, 'POST', '/api/login', {
+    body: { email: 'owner@example.test', password: ownerPassword }, headers: { 'X-Forwarded-For': ip },
+  });
+  assert.equal(held.status, 429);
+  assert.match(held.json.error, /Too many wrong passwords/);
+});
+
+let memberCookie;
+let memberPassword = 'member invite password';
+let memberId;
+let memberEmail = 'member@example.test';
+test('invites are owner-only, single-use, expiring and cannot duplicate an account', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const made = await call(web, 'POST', '/api/invites', {
+    cookie: owner.cookie, body: { email: ' Member@Example.test ', role: 'member' },
+  });
+  assert.equal(made.status, 200);
+  assert.equal(made.json.email, 'member@example.test');
+  const token = new URL(made.json.link).pathname.split('/').at(-1);
+  const shown = await call(web, 'GET', `/api/invites/${token}`);
+  assert.deepEqual(shown.json, {
+    email: memberEmail, role: 'member', inviter: 'Main Owner', expires_at: made.json.expires_at,
+  });
+  const accepted = await call(web, 'POST', `/api/invites/${token}/accept`, {
+    body: { name: 'Invite   Member', password: memberPassword },
+  });
+  assert.equal(accepted.status, 200);
+  memberCookie = cookieOf(accepted);
+  memberId = (await call(web, 'GET', '/api/me', { cookie: memberCookie })).json.id;
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).json.role, 'member');
+  assert.equal((await call(web, 'POST', `/api/invites/${token}/accept`, {
+    body: { name: 'Again', password: 'another password' },
+  })).status, 404);
+  assert.equal((await call(web, 'POST', '/api/invites', {
+    cookie: memberCookie, body: { email: 'other@example.test', role: 'member' },
+  })).status, 403);
+
+  const expired = await call(web, 'POST', '/api/invites', {
+    cookie: owner.cookie, body: { email: 'expired@example.test', role: 'member' },
+  });
+  withDb(web, (db) => db.prepare('UPDATE invites SET expires_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expired.json.id));
+  const expiredToken = new URL(expired.json.link).pathname.split('/').at(-1);
+  assert.equal((await call(web, 'GET', `/api/invites/${expiredToken}`)).status, 404);
+
+  const race = await call(web, 'POST', '/api/invites', {
+    cookie: owner.cookie, body: { email: 'race@example.test', role: 'member' },
+  });
+  withDb(web, (db) => db.prepare(`INSERT INTO users(email, name, role, password_hash, created_at)
+    VALUES ('race@example.test', 'Already here', 'member', ?, ?)`).run(auth.hashPassword('already here password'), now()));
+  const raceToken = new URL(race.json.link).pathname.split('/').at(-1);
+  assert.equal((await call(web, 'POST', `/api/invites/${raceToken}/accept`, {
+    body: { name: 'Too late', password: 'too late password' },
+  })).status, 409);
+  assert.equal((await call(web, 'POST', '/api/invites', {
+    cookie: owner.cookie, body: { email: memberEmail, role: 'member' },
+  })).status, 409);
+});
+
+test('password-only always finds the main owner, never a Member', async () => {
+  const owner = await signIn(web, ownerPassword);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: owner.cookie })).json.id, 1);
+  const member = await call(web, 'POST', '/api/login', { body: { password: memberPassword } });
+  assert.equal(member.status, 401);
+});
+
+test('Member limits allow project work but hide owner data and protect other people’s projects', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const ownerProject = (await call(web, 'POST', '/api/projects', {
+    cookie: owner.cookie, body: { name: 'Owner project', agent: 'kimi' },
+  })).json;
+  const mine = await call(web, 'POST', '/api/projects', {
+    cookie: memberCookie, body: { name: 'Member project', agent: 'kimi' },
+  });
+  assert.equal(mine.status, 200);
+  assert.equal(mine.json.created_by_user_id, memberId);
+  assert.equal(mine.json.created_by, 'Invite Member');
+  assert.equal(mine.json.created_by_label, 'Invite Member');
+  const chat = await call(web, 'POST', `/api/projects/${mine.json.id}/chat`, {
+    cookie: memberCookie, body: { message: '[fake:echo] member message' },
+  });
+  assert.equal(chat.status, 200);
+  const state = await call(web, 'GET', '/api/state', { cookie: memberCookie });
+  assert.equal(state.json.me.role, 'member');
+  assert.equal(state.json.me.id, memberId);
+
+  for (const [method, url, body] of [
+    ['GET', '/api/backup/info'], ['GET', '/api/access-tokens'], ['GET', '/api/diagnostics'],
+    ['GET', '/api/connected-apps'], ['GET', '/api/agents/kimi/accounts'], ['GET', '/api/guest-login'],
+    ['GET', '/api/people'], ['GET', '/oauth/authorize'], ['PUT', '/api/settings', {}],
+    ['POST', '/api/agents/kimi/turn-on', {}], ['POST', '/api/access-tokens', { name: 'not allowed' }],
+  ]) {
+    const response = await call(web, method, url, { cookie: memberCookie, body });
+    assert.equal(response.status, 403, `${method} ${url}`);
+    assert.equal(response.json.owner_only, true);
+  }
+  const refused = await call(web, 'DELETE', `/api/projects/${ownerProject.id}`, { cookie: memberCookie, body: {} });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.json.error, 'Only the owner of this Subcrew can delete a project someone else made.');
+
+  const disposable = await call(web, 'POST', '/api/projects', {
+    cookie: memberCookie, body: { name: 'Member disposable', agent: 'kimi' },
+  });
+  assert.equal((await call(web, 'DELETE', `/api/projects/${disposable.json.id}`, {
+    cookie: memberCookie, body: {},
+  })).status, 200);
+});
+
+test('a reset link ends other sessions, signs this browser in and works only once', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const other = await signIn(web, memberPassword, { email: memberEmail });
+  const made = await call(web, 'POST', `/api/people/${memberId}/reset-link`, { cookie: owner.cookie, body: {} });
+  assert.equal(made.status, 200);
+  const token = new URL(made.json.link).pathname.split('/').at(-1);
+  assert.deepEqual((await call(web, 'GET', `/api/reset/${token}`)).json, { email: memberEmail });
+  memberPassword = 'member reset password 2026';
+  const reset = await call(web, 'POST', `/api/reset/${token}`, { body: { password: memberPassword } });
+  assert.equal(reset.status, 200);
+  memberCookie = cookieOf(reset);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: other.cookie })).status, 401);
+  assert.equal((await call(web, 'POST', `/api/reset/${token}`, { body: { password: 'cannot reuse this link' } })).status, 404);
+});
+
+test('a person’s own password change ends their other sessions', async () => {
+  const other = await signIn(web, memberPassword, { email: memberEmail });
+  memberPassword = 'member own new password 2026';
+  const changed = await call(web, 'POST', '/api/me/password', {
+    cookie: memberCookie, body: { current: 'member reset password 2026', password: memberPassword },
+  });
+  assert.equal(changed.status, 200);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: other.cookie })).status, 401);
+});
+
+test('role changes and removal apply on the next request and never leave zero owners', async () => {
+  const owner = await signIn(web, ownerPassword);
+  for (const [method, url] of [['PATCH', '/api/people/1'], ['DELETE', '/api/people/1']]) {
+    const response = await call(web, method, url, { cookie: owner.cookie, body: method === 'PATCH' ? { role: 'member' } : {} });
+    assert.equal(response.status, 409);
+    assert.equal(response.json.error, 'Subcrew needs at least one owner.');
+  }
+  assert.equal((await call(web, 'PATCH', `/api/people/${memberId}`, {
+    cookie: owner.cookie, body: { role: 'owner' },
+  })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/people', { cookie: memberCookie })).status, 200);
+  assert.equal((await call(web, 'PATCH', `/api/people/${memberId}`, {
+    cookie: owner.cookie, body: { role: 'member' },
+  })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/people', { cookie: memberCookie })).status, 403);
+  assert.equal((await call(web, 'DELETE', `/api/people/${memberId}`, { cookie: owner.cookie, body: {} })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).status, 401);
+});
+
+test('sign-up modes open only on purpose and limit five new accounts per address per hour', async () => {
+  const owner = await signIn(web, ownerPassword);
+  for (const mode of ['invite', 'closed']) {
+    assert.equal((await call(web, 'PUT', '/api/signup', { cookie: owner.cookie, body: { mode } })).status, 200);
+    const response = await call(web, 'POST', '/api/signup', {
+      body: { name: 'Not Open', email: `${mode}@example.test`, password: 'not open password' },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(response.json.error, 'New accounts need an invite from the owner.');
+  }
+  assert.equal((await call(web, 'PUT', '/api/signup', { cookie: owner.cookie, body: { mode: 'open' } })).status, 200);
+  const opened = await call(web, 'POST', '/api/signup', {
+    body: { name: 'Open Member', email: 'open@example.test', password: 'open member password' },
+  });
+  assert.equal(opened.status, 200);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: cookieOf(opened) })).json.role, 'member');
+  const ip = '203.0.113.90';
+  for (let i = 0; i < 5; i++) {
+    const response = await call(web, 'POST', '/api/signup', {
+      body: { name: `Person ${i}`, email: `person-${i}@example.test`, password: 'new account password' },
+      headers: { 'X-Forwarded-For': ip },
+    });
+    assert.equal(response.status, 200);
+  }
+  const limited = await call(web, 'POST', '/api/signup', {
+    body: { name: 'One Too Many', email: 'one-too-many@example.test', password: 'new account password' },
+    headers: { 'X-Forwarded-For': ip },
+  });
+  assert.equal(limited.status, 429);
+});
+
+test('the main owner’s password change removes access tokens and app connections', async () => {
+  const mine = await signIn(web, ownerPassword);
+  const theirs = await signIn(web, ownerPassword);
+  const access = await call(web, 'POST', '/api/access-tokens', { cookie: mine.cookie, body: { name: 'Password cleanup' } });
+  assert.equal(access.status, 200);
+  const accessToken = access.json.token;
+  withDb(web, (db) => {
+    db.prepare(`INSERT INTO oauth_clients(id, name, metadata, last_seen) VALUES ('fixture-client', 'Fixture', '{}', ?)`)
+      .run(Date.now());
+    db.prepare(`INSERT INTO oauth_grants(id, client_id, resource, scope, created_at, access_hash, access_expires_at, refresh_hash, refresh_expires_at)
+      VALUES ('fixture-grant', 'fixture-client', ?, 'write', ?, ?, ?, ?, ?)`)
+      .run(`${ORIGIN}/api/mcp`, now(), tokenHash('fixture access'), Date.now() + 60_000, tokenHash('fixture refresh'), Date.now() + 60_000);
+  });
+  const nextPassword = 'new main owner password 2026';
+  const changed = await call(web, 'POST', '/api/me/password', {
+    cookie: mine.cookie, body: { current: ownerPassword, password: nextPassword },
+  });
+  assert.equal(changed.status, 200);
+  ownerPassword = nextPassword;
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: mine.cookie })).status, 200);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: theirs.cookie })).status, 401);
+  assert.deepEqual((await call(web, 'GET', '/api/access-tokens', { cookie: mine.cookie })).json, []);
+  assert.deepEqual((await call(web, 'GET', '/api/connected-apps', { cookie: mine.cookie })).json, []);
+  assert.equal(fs.existsSync(path.join(web.dir, 'data', 'initial-password.txt')), false);
+  const oldToken = await call(web, 'POST', '/api/mcp', {
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json, text/event-stream' },
+    body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+  });
+  assert.equal(oldToken.status, 401);
+});
+
+test('without RUNNER_SERVER there is still no account sign-in and /api/state has no person', async () => {
+  const desktop = await startServer('desktop', { RUNNER_SERVER: '' });
+  const state = await call(desktop, 'GET', '/api/state', { host: '127.0.0.1' });
+  assert.equal(state.status, 200);
+  assert.equal(state.json.me, null);
+  assert.equal((await call(desktop, 'GET', '/api/login/options', { host: '127.0.0.1' })).status, 404);
+  assert.equal(fs.existsSync(path.join(desktop.dir, 'data', 'initial-password.txt')), false);
+  assert.equal(withDb(desktop, (db) => db.prepare('SELECT COUNT(*) AS n FROM users').get().n), 0);
+});
+
+test('deploy/smoke-test.sh passes against a local server', { skip: process.platform === 'win32' }, async () => {
+  const server = await startServer('smoke');
+  const result = await execFileAsync('bash', [path.join(ROOT, 'deploy', 'smoke-test.sh')], {
+    env: {
+      ...process.env,
+      CONFIG_FILE: path.join(tmp, 'no-deploy-config'),
+      BASE: `http://127.0.0.1:${server.port}`,
+      HOST_HEADER: PUBLIC,
+      PASSWORD_FILE: path.join(server.dir, 'data', 'initial-password.txt'),
+    },
+    timeout: 30_000,
+  });
+  assert.match(result.stdout, /All checks passed\./);
+});

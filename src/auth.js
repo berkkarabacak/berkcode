@@ -1,7 +1,7 @@
-// Signing in, for the web version (server mode): one shared password for everybody. The password is kept only as a
-// scrypt hash; a signed-in browser holds a random session token in a cookie, of which only the SHA-256 is stored.
-// MCP clients and scripts use bearer tokens for /api/mcp and the read-only API (/api/v1).
-// Wrong passwords and wrong tokens are rate-limited per address and overall.
+// Signing in, for the web version (server mode): each person has an account and a scrypt password hash. The original
+// shared password becomes the main owner's password and still works without an email. A signed-in browser holds a
+// random session token in a cookie, of which only the SHA-256 is stored. MCP clients and scripts use bearer tokens for
+// /api/mcp and the read-only API (/api/v1). Wrong passwords and wrong tokens are rate-limited per address and overall.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,9 +24,10 @@ const MAX_ACCESS_TOKENS = 20;
 /** Where a newly made password is left for the server's administrator (readable by the app's own user only). */
 export const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, 'initial-password.txt');
 
-// ---------- The shared password ----------
+// ---------- Passwords and the main owner ----------
 
 const SCRYPT = { N: 16384, r: 8, p: 1 };
+const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$cnVubmVyLWR1bW15LXNhbHQ=$mQLT8pX7llbamS9+3bsl0arnjoymy62I/GmzdfF2ehc=';
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16);
@@ -47,19 +48,66 @@ export function verifyPassword(password, stored) {
   }
 }
 
-export const hasPassword = () => Boolean(getSetting('access_password_hash'));
-export const checkPassword = (password) => verifyPassword(password, getSetting('access_password_hash'));
+export const hasPassword = () => Boolean(mainOwner());
+export const mainOwner = () => db.prepare("SELECT * FROM users WHERE role = 'owner' ORDER BY id LIMIT 1").get();
+export const userById = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(Number(id));
+export const userByEmail = (email) => db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(normalizeEmail(email));
+export const checkPassword = (password) => verifyPassword(password, mainOwner()?.password_hash);
 
-/**
- * Sets the shared password and signs everybody out, except the session with `keepSessionHash` (the browser that
- * changed it). OAuth grants and script tokens are removed too. A
- * password file left from the first start no longer applies, so it is removed.
- */
-export function setPassword(password, { keepSessionHash = null } = {}) {
+export function normalizeEmail(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+export function cleanPersonName(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function validPersonName(value) {
+  const name = cleanPersonName(value);
+  return name.length >= 1 && name.length <= 80;
+}
+
+export function validEmail(value) {
+  const email = normalizeEmail(value);
+  return email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
+}
+
+export function checkNewPassword(password) {
   const value = String(password ?? '');
   if (value.trim().length < MIN_PASSWORD_LENGTH) throw new Error(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+  return value;
+}
+
+function removeMainOwnerAccess() {
+  db.prepare('DELETE FROM access_tokens').run();
+  revokeAllOAuthGrants();
+}
+
+/** Changes one person's password and ends their other sessions. The main owner's old shared-password hash stays in step. */
+export function changeOwnPassword(userId, password, { keepSessionHash = null, before = null } = {}) {
+  const value = checkNewPassword(password);
+  const user = userById(userId);
+  if (!user) throw new Error('This account no longer exists.');
   const hash = hashPassword(value);
+  const main = mainOwner();
   transaction(() => {
+    before?.();
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, user.id);
+    if (main?.id === user.id) setSetting('access_password_hash', hash);
+    if (keepSessionHash) db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(user.id, keepSessionHash);
+    else db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+    if (main?.id === user.id) removeMainOwnerAccess();
+  }, 'IMMEDIATE');
+  if (main?.id === user.id) fs.rmSync(INITIAL_PASSWORD_FILE, { force: true });
+}
+
+/** The administrator's password command: set the main owner's password and sign every browser out. */
+export function setPassword(password, { keepSessionHash = null } = {}) {
+  const value = checkNewPassword(password);
+  const hash = hashPassword(value);
+  const owner = mainOwner();
+  transaction(() => {
+    if (owner) db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, owner.id);
     setSetting('access_password_hash', hash);
     if (keepSessionHash) db.prepare('DELETE FROM sessions WHERE token_hash != ?').run(keepSessionHash);
     else db.prepare('DELETE FROM sessions').run();
@@ -131,9 +179,36 @@ export function newPassword() {
   return INITIAL_PASSWORD_FILE;
 }
 
-/** At the first start of a server there is no password yet: one is made (see newPassword). Returns its file, or null. */
+export function insertUser({ email = null, name, role, passwordHash, invitedBy = null, at = now(), lastSignInAt = null }) {
+  const result = db.prepare(`INSERT INTO users(email, name, role, password_hash, created_at, last_sign_in_at, invited_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(email, name, role, passwordHash, at, lastSignInAt, invitedBy);
+  return userById(Number(result.lastInsertRowid));
+}
+
+/** Moves an older shared password to the main owner once, or makes that owner on a brand-new server. */
+export function ensureOwner() {
+  if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) return null;
+  const sharedHash = getSetting('access_password_hash');
+  if (sharedHash) {
+    transaction(() => {
+      const owner = insertUser({ name: 'Owner', role: 'owner', passwordHash: sharedHash });
+      db.prepare("UPDATE sessions SET user_id = ? WHERE role = 'owner'").run(owner.id);
+    }, 'IMMEDIATE');
+    return null;
+  }
+  const password = generatePassword();
+  const hash = hashPassword(password);
+  transaction(() => {
+    insertUser({ name: 'Owner', role: 'owner', passwordHash: hash });
+    setSetting('access_password_hash', hash);
+  }, 'IMMEDIATE');
+  writePrivateFile(INITIAL_PASSWORD_FILE, `${password}\n`);
+  return INITIAL_PASSWORD_FILE;
+}
+
+// Kept for callers and tests of the desktop version; server startup uses ensureOwner.
 export function ensurePassword() {
-  return hasPassword() ? null : newPassword();
+  return ensureOwner();
 }
 
 // ---------- Sessions ----------
@@ -154,32 +229,49 @@ function readCookie(req, name) {
   return null;
 }
 
-/** Starts a session for a browser that gave the right password. Returns the token for its cookie. */
-export function createSession(req, role = 'owner') {
+export const personInfo = (user) => ({
+  id: Number(user.id), name: user.name, email: user.email ?? null, role: user.role,
+  needs_email: user.role === 'owner' && !user.email,
+});
+
+/** Starts a browser session. Without a person it keeps the desktop/OAuth behavior and the old role-string form. */
+export function createSession(req, options = {}) {
+  if (typeof options === 'string') options = { role: options };
+  const user = options.userId == null ? null : userById(options.userId);
+  if (options.userId != null && !user) throw new Error('This account no longer exists.');
+  const role = user?.role ?? (options.role === 'guest' ? 'guest' : options.role === 'member' ? 'member' : 'owner');
   const token = crypto.randomBytes(32).toString('base64url');
   const at = now();
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(at);
-  db.prepare('INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent, role) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    tokenHash(token), at, at, expiry(), String(req.ip ?? ''), String(req.headers?.['user-agent'] ?? '').slice(0, 300), role === 'guest' ? 'guest' : 'owner'
+  db.prepare('INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent, role, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    tokenHash(token), at, at, expiry(), String(req.ip ?? ''), String(req.headers?.['user-agent'] ?? '').slice(0, 300), role, user?.id ?? null
   );
   return token;
 }
 
-/** The session of a request, or null. A session in use is renewed, so people who use the app stay signed in. */
+export function createUserSession(req, user) {
+  const at = now();
+  db.prepare('UPDATE users SET last_sign_in_at = ? WHERE id = ?').run(at, user.id);
+  return createSession(req, { userId: user.id, role: user.role });
+}
+
+/** The session of a request, with the person's current role. A removed person's session ends on this request. */
 export function sessionOf(req) {
   const token = readCookie(req, SESSION_COOKIE);
   if (!token) return null;
   const hash = tokenHash(token);
-  const row = db.prepare('SELECT * FROM sessions WHERE token_hash = ?').get(hash);
+  const row = db.prepare(`SELECT s.*, u.id AS person_id, u.role AS person_role, u.name, u.email
+    FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`).get(hash);
   if (!row) return null;
-  if (row.expires_at < now()) {
+  if (row.expires_at < now() || (row.user_id != null && row.person_id == null)) {
     db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
     return null;
   }
   if (Date.now() - Date.parse(row.last_seen) > 3_600_000) {
     db.prepare('UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?').run(now(), expiry(), hash);
   }
-  return { ...row };
+  const { person_id, person_role, ...session } = row;
+  return { ...session, role: person_role ?? row.role };
 }
 
 export function endSession(req) {
@@ -282,8 +374,12 @@ export function resetLoginLimits() {
 
 // ---------- Routes ----------
 
-/** Reachable without signing in: the sign-in page and what it needs, and the health check. */
-const OPEN_PATHS = new Set(['/login', '/api/login', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js', '/js/theme.js']);
+/** Reachable without signing in: the current sign-in page, the new account APIs and what they need, and the health check. */
+const OPEN_PATHS = new Set(['/login', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js', '/js/theme.js']);
+export function isOpenPath(requestPath) {
+  const p = String(requestPath).replace(/\/+$/, '').toLowerCase() || '/';
+  return OPEN_PATHS.has(p) || /^\/api\/invites\/[^/]+(?:\/accept)?$/.test(p) || /^\/api\/reset\/[^/]+$/.test(p);
+}
 
 const rpcError = (message) => ({ jsonrpc: '2.0', error: { code: -32001, message }, id: null });
 const TOKEN_HELP = 'Sign in from your client, or make a script token under Settings → Claude Code and send Authorization: Bearer <token>.';
@@ -297,15 +393,29 @@ export function browserSession(req) {
   return sessionOf(req);
 }
 
-export function requireBrowser(req, res, next) {
+export function requireOrigin(req, res, next) {
   const origin = req.get('origin');
   if (origin && !(SERVER_MODE ? acceptsOrigin(origin) : origin === appOrigin(req))) {
     return res.status(403).json({ error: 'Forbidden' });
   }
-  req.session = browserSession(req);
-  if (!req.session) return res.status(401).json(SERVER_MODE
-    ? { error: 'Open the app in your browser and sign in.', sign_in: true }
-    : { error: 'Reload Claude Agent Runner in your browser.' });
+  next();
+}
+
+export function requireBrowser(req, res, next) {
+  requireOrigin(req, res, () => {
+    req.session = browserSession(req);
+    if (!req.session) return res.status(401).json(SERVER_MODE
+      ? { error: 'Open the app in your browser and sign in.', sign_in: true }
+      : { error: 'Reload Claude Agent Runner in your browser.' });
+    next();
+  });
+}
+
+export function requireOwner(req, res, next) {
+  const session = req.session ?? browserSession(req);
+  if (session?.role === 'guest') return res.status(403).json({ error: GUEST_REFUSAL, guest: true });
+  if (session?.role !== 'owner') return res.status(403).json({ error: OWNER_REFUSAL, owner_only: true });
+  req.session = session;
   next();
 }
 
@@ -368,7 +478,21 @@ function authorizeReturn(value) {
   return url?.origin === base && url.pathname === '/oauth/authorize' ? url.pathname + url.search : null;
 }
 
-/** Adds password sign-in and protects the web app. Internal agent memory routes have their own local credentials. */
+export function passwordWait(res, wait) {
+  const minutes = Math.ceil(wait / 60);
+  return res.status(429).json({ error: `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` });
+}
+
+export function sendLogin(req, res, user, continuation = null, guest = false) {
+  const token = guest ? createSession(req, { role: 'guest' }) : createUserSession(req, user);
+  return res.set('Set-Cookie', sessionCookie(token, req)).json({
+    ok: true,
+    ...(continuation && { continue: continuation }),
+    needs_email: guest ? false : personInfo(user).needs_email,
+  });
+}
+
+/** Adds account sign-in and protects the web app. Internal agent memory routes have their own local credentials. */
 export function mountAuth(app) {
   app.use('/.well-known', (req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -381,25 +505,30 @@ export function mountAuth(app) {
   app.post('/api/login', (req, res) => {
     const address = String(req.ip ?? '');
     const wait = loginWait(address);
-    if (wait) {
-      const minutes = Math.ceil(wait / 60);
-      return res.status(429).json({ error: `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` });
+    if (wait) return passwordWait(res, wait);
+    const body = req.body ?? {};
+    let user = null;
+    let guest = false;
+    if (Object.hasOwn(body, 'email')) {
+      user = userByEmail(body.email);
+      const valid = verifyPassword(body.password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
+      if (!valid) user = null;
+    } else {
+      const owner = mainOwner();
+      if (owner && verifyPassword(body.password, owner.password_hash)) user = owner;
+      else guest = checkGuestPassword(body.password);
     }
-    const owner = checkPassword(req.body?.password);
-    const guest = !owner && checkGuestPassword(req.body?.password);
-    if (!owner && !guest) {
+    if (!user && !guest) {
       loginFailed(address);
       return res.status(401).json({ error: 'That password is not right.' });
     }
     loginSucceeded(address);
-    // A guest cannot approve app connections, so the authorization page is not resumed for one.
-    const continuation = owner && authorizeReturn(req.body?.continue);
-    res.set('Set-Cookie', sessionCookie(createSession(req, owner ? 'owner' : 'guest'), req)).json({ ok: true, ...(continuation && { continue: continuation }) });
+    return sendLogin(req, res, user, user?.role === 'owner' ? authorizeReturn(body.continue) : null, guest);
   });
 
   app.use((req, res, next) => {
-    if (req.accessToken || req.oauthGrant || req.session || OPEN_PATHS.has(req.path) || req.path.startsWith('/mcp/')) return next();
-    const session = sessionOf(req);
+    if (req.accessToken || req.oauthGrant || req.session || isOpenPath(req.path) || req.path.startsWith('/mcp/')) return next();
+    const session = browserSession(req);
     if (session) {
       req.session = session;
       return next();
@@ -414,12 +543,12 @@ export function mountAuth(app) {
     res.set('Set-Cookie', clearedCookie()).json({ ok: true });
   });
 
-  app.post('/api/password', (req, res) => {
-    if (req.session?.role === 'guest') return res.status(403).json({ error: GUEST_REFUSAL });
+  app.post('/api/password', requireOwner, (req, res) => {
     const { current, password } = req.body ?? {};
-    if (!checkPassword(current)) return res.status(400).json({ error: 'The current password is not right.' });
+    const user = userById(req.session.user_id);
+    if (!user || !verifyPassword(current, user.password_hash)) return res.status(400).json({ error: 'The current password is not right.' });
     try {
-      setPassword(password, { keepSessionHash: req.session.token_hash });
+      changeOwnPassword(user.id, password, { keepSessionHash: req.session.token_hash });
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
@@ -443,6 +572,7 @@ export function mountAccessTokenSettings(app) {
 
 // ---------- What a guest may do ----------
 
+export const OWNER_REFUSAL = 'Only the owner of this Subcrew can change this.';
 export const GUEST_REFUSAL = 'This is a view-only demo login. Nothing can be changed with it.';
 /** The only requests that change something a guest may send: signing in or out, and talking to the voice assistant. */
 const GUEST_WRITES = new Set(['/api/login', '/api/logout', '/api/voice/session', '/api/voice/usage', '/api/voice/tool']);
