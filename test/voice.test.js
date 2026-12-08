@@ -178,6 +178,25 @@ test('a new hard-task agent gets its own defaults, and a new backup when it was 
   assert.deepEqual(JSON.parse((await call('GET', '/api/settings')).task_levels).hard, before.hard);
   const chosen = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'kimi', backup: 'openrouter' } }]);
   assert.match(chosen.summary, /Backup: OpenRouter\./, 'a backup the owner names is kept');
+  assert.doesNotMatch(chosen.summary, /The backup/);
+  const spending = (cost) => {
+    const db = new DatabaseSync(path.join(data, 'app.db'));
+    try {
+      db.prepare('INSERT INTO openrouter_spending(month, cost_usd) VALUES (?, ?) ON CONFLICT(month) DO UPDATE SET cost_usd = excluded.cost_usd')
+        .run(`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`, cost);
+    } finally { db.close(); }
+  };
+  await call('PUT', '/api/settings', { openrouter_monthly_cap_usd: 1 });
+  spending(1);
+  try {
+    const capped = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'kimi', backup: 'openrouter' } }]);
+    assert.match(capped.summary, /The backup OpenRouter is at its monthly cap until /, 'a backup that cannot work now is named on the card');
+    const swapped = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'openrouter' } }]);
+    assert.match(swapped.summary, /OpenRouter is at its monthly cap until [^.]+\. New hard tasks use their backup Kimi until then\./);
+  } finally {
+    spending(0);
+    await call('PUT', '/api/settings', { openrouter_monthly_cap_usd: 20 });
+  }
 });
 
 test('project edits, sidebar placement and agent changes are proposed, applied and undone together', async () => {
