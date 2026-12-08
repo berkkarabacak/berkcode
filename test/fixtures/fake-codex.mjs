@@ -17,6 +17,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
+import { readJson, writeJson } from './json-state.mjs';
 
 const STATE = process.env.FAKE_CODEX_STATE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -105,8 +106,8 @@ function appServer() {
 // ---- exec
 
 const threadsFile = path.join(STATE, 'codex-threads.json');
-const loadThreads = () => (fs.existsSync(threadsFile) ? JSON.parse(fs.readFileSync(threadsFile, 'utf8')) : {});
-const saveThreads = (threads) => fs.writeFileSync(threadsFile, JSON.stringify(threads, null, 2));
+const loadThreads = () => readJson(threadsFile, () => ({}));
+const saveThreads = (threads) => writeJson(threadsFile, threads);
 
 let itemNo = 0;
 const nextId = () => `item_${itemNo++}`;
