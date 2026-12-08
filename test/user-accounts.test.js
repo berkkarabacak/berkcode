@@ -300,6 +300,19 @@ test('password-only always finds the main owner, never a Member', async () => {
   assert.equal(member.status, 401);
 });
 
+test('wrong invite and reset tokens share the password lock-out', async () => {
+  const ip = '203.0.113.91';
+  const token = 'x'.repeat(43);
+  for (let i = 0; i < 8; i++) {
+    const kind = i % 2 ? 'reset' : 'invites';
+    const response = await call(web, 'GET', `/api/${kind}/${token}`, { headers: { 'X-Forwarded-For': ip } });
+    assert.equal(response.status, 404);
+  }
+  const held = await call(web, 'GET', `/api/invites/${token}`, { headers: { 'X-Forwarded-For': ip } });
+  assert.equal(held.status, 429);
+  assert.match(held.json.error, /Too many wrong passwords/);
+});
+
 test('Member limits allow project work but hide owner data and protect other people’s projects', async () => {
   const owner = await signIn(web, ownerPassword);
   const ownerProject = (await call(web, 'POST', '/api/projects', {
@@ -330,6 +343,24 @@ test('Member limits allow project work but hide owner data and protect other peo
     assert.equal(response.status, 403, `${method} ${url}`);
     assert.equal(response.json.owner_only, true);
   }
+  const proposed = await call(web, 'POST', '/api/voice/tool', {
+    cookie: memberCookie,
+    body: {
+      name: 'propose_change', session_id: 'member-settings-check',
+      arguments: { changes: [{ type: 'settings', values: { stuck_minutes: 31 } }] },
+    },
+  });
+  assert.equal(proposed.status, 200);
+  const voiceRefusal = await call(web, 'POST', '/api/voice/tool', {
+    cookie: memberCookie,
+    body: {
+      name: 'apply_change', session_id: 'member-settings-check',
+      arguments: { change_id: proposed.json.result.change_id },
+    },
+  });
+  assert.equal(voiceRefusal.status, 403);
+  assert.equal(voiceRefusal.json.error, 'Only the owner of this Subcrew can change settings.');
+
   const refused = await call(web, 'DELETE', `/api/projects/${ownerProject.id}`, { cookie: memberCookie, body: {} });
   assert.equal(refused.status, 403);
   assert.equal(refused.json.error, 'Only the owner of this Subcrew can delete a project someone else made.');
@@ -417,6 +448,21 @@ test('sign-up modes open only on purpose and limit five new accounts per address
     headers: { 'X-Forwarded-For': ip },
   });
   assert.equal(limited.status, 429);
+});
+
+test('the people and make-owner admin commands work without printing password hashes', async () => {
+  const listed = await execFileAsync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), 'people'], {
+    env: environment(web.dir), timeout: 30_000,
+  });
+  assert.match(listed.stdout, /owner@example\.test/);
+  assert.match(listed.stdout, /open@example\.test/);
+  assert.doesNotMatch(listed.stdout, /scrypt\$/);
+  const promoted = await execFileAsync(process.execPath, [path.join(ROOT, 'src', 'cli.js'), 'make-owner', 'open@example.test'], {
+    env: environment(web.dir), timeout: 30_000,
+  });
+  assert.match(promoted.stdout, /is now an owner/);
+  assert.equal(withDb(web, (db) => db.prepare("SELECT role FROM users WHERE email = 'open@example.test'").get().role), 'owner');
+  withDb(web, (db) => db.prepare("UPDATE users SET role = 'member' WHERE email = 'open@example.test'").run());
 });
 
 test('the main owner’s password change removes access tokens and app connections', async () => {
