@@ -271,17 +271,25 @@ function summarize(change) {
   return `Appearance: ${change.before} → ${change.value} in this browser.`;
 }
 
+/** "out of usage until Thu 10 Dec, 12:24" for an agent that cannot take new work now, or null. */
+function unavailableText(agent) {
+  const status = agentAvailability(agent);
+  if (status.available) return null;
+  const reason = status.reason === 'cap' ? 'at its monthly cap' : status.reason === 'credit' ? 'out of credit' : 'out of usage';
+  const until = status.until ? ` until ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until))}` : '';
+  return `${reason}${until}`;
+}
+
 function availabilityWarnings(changes) {
   const warnings = [];
   for (const change of changes) {
     const agent = change.type === 'task_level' ? change.entry.agent : change.type === 'project' ? change.fields.agent : change.type === 'create_project' ? change.values.agent : null;
     if (!agent) continue;
-    const status = agentAvailability(agent);
-    if (status.available) continue;
-    const reason = status.reason === 'cap' ? 'at its monthly cap' : status.reason === 'credit' ? 'out of credit' : 'out of usage';
-    const until = status.until ? ` until ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until))}` : '';
-    const backup = change.type === 'task_level' && change.entry.backup ? ` New ${change.level} tasks use their backup ${agentLabel(change.entry.backup)} until then.` : '';
-    warnings.push(`${agentLabel(agent)} is ${reason}${until}.${backup}`);
+    const backup = change.type === 'task_level' ? change.entry.backup : '';
+    const backupOut = backup ? unavailableText(backup) : null;
+    const out = unavailableText(agent);
+    if (out) warnings.push(`${agentLabel(agent)} is ${out}.${backup && !backupOut ? ` New ${change.level} tasks use their backup ${agentLabel(backup)} until then.` : ''}`);
+    if (backupOut) warnings.push(`The backup ${agentLabel(backup)} is ${backupOut}.`);
   }
   return [...new Set(warnings)];
 }
@@ -442,7 +450,7 @@ const changeSchema = {
     project: { type: ['string', 'number'], description: 'Project ID or exact name. For create_project, an object with its details may be used instead.' },
     fields: { type: 'object', description: 'Project fields: agent, model, effort, turn_limit, max_minutes, enabled, schedule, keep_going, sidebar_folder (folder ID, exact name or null).' },
     message: { type: 'string' }, new_chat: { type: 'boolean' }, agent: { type: 'string', enum: Object.keys(AGENTS) },
-    value: { description: 'For task_level, an entry with agent/model/effort/backup. For appearance: system, light or dark.' },
+    value: { description: 'For task_level: only the fields the owner asked to change (agent, model, effort, backup). Leave backup out unless the owner names one; the server keeps it or picks one that can work now. For appearance: system, light or dark.' },
   },
   required: ['type'],
 };
@@ -464,7 +472,7 @@ Before changing anything, call get_status or get_settings as needed, then propos
 
 Map words using tool data, not guesses. Gemini normally means agent antigravity with its current default Gemini model from get_status; "Gemini on OpenRouter" means agent openrouter and a google/gemini-* model from its current list. ChatGPT or Codex is codex; OpenAI credits or OpenAI API is openai; Claude is claude; Kimi is kimi. If genuinely ambiguous ask one short question; otherwise choose the obvious value and say what you picked. If the selected agent is out of usage, still allow the change and mention when it is back and which backup takes work meanwhile.
 
-For a task level use type task_level, level easy/medium/hard and value {agent, model, effort, backup}. Send only what the owner asked to change: a new agent gets its default model and effort, and if it was the level's backup the server picks another backup itself. Never ask about the backup; read the proposal back instead. For app settings use type settings and values. For project changes use type project, project ID and fields. Use turn_limit and max_minutes for steps and minutes, enabled and schedule for a schedule, keep_going for keep going. A new project uses create_project with values including name, agent and a useful brief. Sending a message uses send_message and starts without waiting for the reply. Turn a resting agent back on with turn_on. Appearance is system, light or dark and affects this browser.
+For a task level use type task_level, level easy/medium/hard and value {agent, model, effort, backup}. Send only what the owner asked to change: a new agent gets its default model and effort, and if it was the level's backup the server picks another backup itself. Leave backup out unless the owner names one, never ask about it, and read the proposal back instead, including any warning. For app settings use type settings and values. For project changes use type project, project ID and fields. Use turn_limit and max_minutes for steps and minutes, enabled and schedule for a schedule, keep_going for keep going. A new project uses create_project with values including name, agent and a useful brief. Sending a message uses send_message and starts without waiting for the reply. Turn a resting agent back on with turn_on. Appearance is system, light or dark and affects this browser.
 
 API keys, passwords, tokens, account sign-in or sign-out, deleting projects or files, restoring backups and undoing project files are never available by voice. Explain that they must be done by hand and offer to open the right page. open_page is for navigation and needs no proposal.`;
 
