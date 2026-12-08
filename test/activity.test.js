@@ -326,7 +326,7 @@ test('Antigravity: each tool call is a step', async () => {
 test('Claude: tool steps from tool_use and tool_result, thinking, and the session\'s token totals from modelUsage', async () => {
   setSetting('api_key', 'sk-ant-fixture-only');
   const project = newProject('claude-activity', 'claude');
-  const started = sendMessage(project.id, '[fake:activity] [fake:tools] [fake:think-ms=300] [fake:step-ms=400]');
+  const started = sendMessage(project.id, '[fake:activity] [fake:tools] [fake:think-ms=300] [fake:step-ms=800]');
   await sleep(150);
   assert.equal(sendMessage(project.id, 'and once more').queued, true);
   await waitIdle(project.id);
@@ -338,8 +338,9 @@ test('Claude: tool steps from tool_use and tool_result, thinking, and the sessio
     [1, 'toolu_1', 'command', '$ npm test', 1, 'failed'],
     [1, 'toolu_2', 'read', 'Read README.md', 0, 'ok'],
   ]);
-  // Each step waits 400 ms in the fake; on a slow runner its start can reach the app a little late (seen: 315 ms).
-  assert.ok(steps.every((s) => s.duration_ms >= 250), JSON.stringify(steps));
+  // Each step takes 800 ms in the fake. The app notes a step's start when it handles the tool call, and on a slow
+  // runner the second call of one message was handled 170 ms after the first, so the check leaves room for that.
+  assert.ok(steps.every((s) => s.duration_ms >= 350), JSON.stringify(steps));
   assertTimingParts(r);
   assert.equal(r.tool_calls, 2);
   assert.equal(r.tool_errors, 1);
