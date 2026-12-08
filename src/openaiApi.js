@@ -71,3 +71,39 @@ export async function openAiUsageCost(model, usage = {}, catalog = undefined) {
     fallback: !exact || exact.input_price == null || exact.cached_input_price == null || exact.output_price == null,
   };
 }
+
+const realtimeTokens = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
+
+/**
+ * Realtime usage has separate text and audio token counts in current API responses. Older responses only have the
+ * totals, which are priced with the catalog's ordinary input/output prices. Without gpt-realtime in the catalog, a
+ * deliberately conservative per-minute estimate keeps the app's monthly cap effective.
+ */
+export async function openAiRealtimeUsageCost(usage = {}, elapsedSeconds = 0, catalog = undefined) {
+  const prices = catalog === undefined ? await listOpenAiPrices().catch(() => null) : catalog;
+  const models = prices?.models ?? [];
+  const exact = models.find((item) => item.id === 'gpt-realtime' || item.id === 'openai/gpt-realtime');
+  if (!exact) return Math.max(0, Number(elapsedSeconds) || 0) / 60 * 0.60;
+  const inputDetails = usage.input_token_details ?? usage.input_tokens_details ?? {};
+  const outputDetails = usage.output_token_details ?? usage.output_tokens_details ?? {};
+  const cachedDetails = inputDetails.cached_tokens_details ?? {};
+  const audioInput = realtimeTokens(inputDetails.audio_tokens);
+  const audioOutput = realtimeTokens(outputDetails.audio_tokens);
+  if (exact.audio_input_price != null || exact.audio_output_price != null) {
+    const textInput = realtimeTokens(inputDetails.text_tokens);
+    const textOutput = realtimeTokens(outputDetails.text_tokens);
+    const cachedText = Math.min(textInput, realtimeTokens(cachedDetails.text_tokens));
+    const textCost = await openAiUsageCost('gpt-realtime', {
+      input_tokens: textInput, cached_input_tokens: cachedText, output_tokens: textOutput,
+    }, catalog);
+    const audioCost = (audioInput * NUMBER_PRICE(exact.audio_input_price, 32) + audioOutput * NUMBER_PRICE(exact.audio_output_price, 64)) / 1_000_000;
+    return Math.max(0, textCost.cost + audioCost);
+  }
+  const total = await openAiUsageCost('gpt-realtime', {
+    input_tokens: realtimeTokens(usage.input_tokens), cached_input_tokens: realtimeTokens(inputDetails.cached_tokens),
+    output_tokens: realtimeTokens(usage.output_tokens),
+  }, catalog);
+  return total.cost;
+}
+
+const NUMBER_PRICE = (value, fallback) => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : fallback;

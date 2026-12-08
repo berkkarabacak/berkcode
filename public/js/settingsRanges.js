@@ -8,6 +8,7 @@ export const SETTINGS_RANGES = {
   openrouter_default_budget_usd: [0, 1000],
   openai_monthly_cap_usd: [1, 100000],
   openai_default_budget_usd: [0, 1000],
+  voice_minutes_per_day: [0, 24 * 60],
   stuck_minutes: [0, 24 * 60],
   loop_repeats: [0, 1000],
   port: [1024, 65535],

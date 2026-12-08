@@ -23,6 +23,7 @@ export const DEFAULTS = {
   openrouter_default_budget_usd: 5,
   openai_monthly_cap_usd: 50,
   openai_default_budget_usd: 5,
+  voice_minutes_per_day: 30,
   // A stuck agent stops by itself (src/stuck.js): after this many minutes without any sign of work, or when it does
   // the same thing this many times in a row with the same result. 0 turns that check off.
   stuck_minutes: 30,

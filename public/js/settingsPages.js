@@ -79,7 +79,8 @@ function paidAgentPage(page, context) {
   const field = (id, key, options = {}) => instantRow(page, id, key, settings[key], { unit: 'USD', ...options });
   const defaults = (claude ? instantRow(page, 'default-model', 'default_model', settings.default_model,
     { options: modelOptions, detail: '<div class="field-msg bad" data-model-error role="status"></div>' }) : '') +
-    field('run-budget', config.budget, claude ? {} : { inputId: `${page}-run-budget` });
+    field('run-budget', config.budget, claude ? {} : { inputId: `${page}-run-budget` }) +
+    (page === 'openai' ? field('voice-minutes', 'voice_minutes_per_day', { unit: 'minutes', inputId: 'voice-minutes-per-day' }) : '');
   const spending = pageRow(page, 'spending', {
     control: '<span data-spent></span>',
     detail: `<progress aria-label="Monthly spending"></progress>

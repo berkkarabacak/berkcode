@@ -1,0 +1,237 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import express from 'express';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const fixture = (name) => path.join(root, 'test', 'fixtures', name);
+const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-voice-'));
+const data = path.join(temp, 'data');
+const fakeState = path.join(temp, 'fake');
+await fs.mkdir(fakeState, { recursive: true });
+const key = 'sk-voice-fixture-only';
+let app;
+let fake;
+let base;
+let cookie;
+let output = '';
+let fakeOutput = '';
+let sessionBody;
+
+before(async () => {
+  const api = express();
+  api.use(express.json());
+  api.post('/v1/realtime/client_secrets', (req, res) => {
+    assert.equal(req.headers.authorization, `Bearer ${key}`);
+    sessionBody = req.body;
+    res.json({ client_secret: { value: 'ephemeral-fixture-token', expires_at: 1_900_000_000 } });
+  });
+  api.get('/v1/models', (req, res) => {
+    if (req.headers.authorization !== `Bearer ${key}`) return res.status(401).json({ error: { message: 'Wrong key' } });
+    res.json({ data: [{ id: 'gpt-realtime' }] });
+  });
+  api.get('/api/v1/models', (req, res) => res.json({ data: [] }));
+  fake = api.listen(0, '127.0.0.1');
+  fake.on('error', () => {});
+  await once(fake, 'listening');
+  const port = 49000 + Math.floor(Math.random() * 1000);
+  app = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
+    cwd: root,
+    env: {
+      ...process.env,
+      RUNNER_DATA_DIR: data,
+      RUNNER_PROJECTS_DIR: path.join(temp, 'projects'),
+      RUNNER_SERVER: '', RUNNER_LAUNCHER: '', RUNNER_AUTO_STAND_IN: 'off',
+      RUNNER_OPENAI_BASE_URL: `http://127.0.0.1:${fake.address().port}/v1`,
+      RUNNER_OPENROUTER_BASE_URL: `http://127.0.0.1:${fake.address().port}/api/v1`,
+      RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, fixture('fake-codex.mjs')]),
+      RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, fixture('fake-kimi.mjs')]),
+      RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, fixture('not-installed-agy.mjs')]),
+      RUNNER_CLAUDE_CLI: fixture('fake-claude.mjs'),
+      RUNNER_CODEX_HOME: path.join(data, 'codex'), RUNNER_CODEX_API_HOME: path.join(data, 'codex-api'),
+      FAKE_CODEX_STATE: fakeState, FAKE_KIMI_STATE: fakeState, FAKE_AGY_STATE: fakeState,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  for (const stream of [app.stdout, app.stderr]) stream.on('data', (chunk) => { output += chunk; });
+  const deadline = Date.now() + 30_000;
+  while (!base && Date.now() < deadline) {
+    base = output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+    if (!base) await sleep(50);
+  }
+  assert.ok(base, output);
+  const page = await fetch(base + '/');
+  cookie = page.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+});
+
+after(async () => {
+  if (app?.exitCode === null && app.signalCode === null) {
+    const exited = once(app, 'close');
+    app.kill();
+    await exited;
+  }
+  if (fake) {
+    fake.closeAllConnections();
+    await new Promise((resolve) => fake.close(resolve));
+  }
+  assert.equal(output.includes(key), false, 'the saved OpenAI key never reaches app logs');
+  assert.equal(fakeOutput.includes(key), false, 'the fake does not log authorization headers');
+  await fs.rm(temp, { recursive: true, force: true });
+});
+
+async function call(method, route, body, expected = 200, signed = true) {
+  const response = await fetch(base + route, {
+    method,
+    headers: { ...(signed ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json();
+  assert.equal(response.status, expected, JSON.stringify(data));
+  assert.equal(JSON.stringify(data).includes(key), false, 'the key never appears in a response');
+  return data;
+}
+
+async function tool(name, args = {}, expected = 200, sessionId = 'voice-test') {
+  const response = await call('POST', '/api/voice/tool', { name, arguments: args, session_id: sessionId }, expected);
+  return expected === 200 ? response.result : response;
+}
+
+async function propose(changes, sessionId = 'voice-test') {
+  return tool('propose_change', { changes }, 200, sessionId);
+}
+
+test('voice sessions require the signed-in browser and a saved key, and return only an ephemeral credential', async () => {
+  await call('POST', '/api/voice/session', { session_id: 'voice-test' }, 401, false);
+  const missing = await call('POST', '/api/voice/session', { session_id: 'voice-test' }, 400);
+  assert.match(missing.error, /Add your OpenAI API key/);
+  assert.match(missing.error, /Settings → OpenAI API/);
+  const saved = await call('PUT', '/api/settings/openai', { key });
+  assert.equal(saved.ok, true, saved.message);
+  const session = await call('POST', '/api/voice/session', { session_id: 'voice-test' });
+  assert.deepEqual(session, { ephemeral_token: 'ephemeral-fixture-token', expires_at: 1_900_000_000 });
+  assert.equal(sessionBody.session.type, 'realtime');
+  assert.equal(sessionBody.session.model, 'gpt-realtime');
+  assert.equal(sessionBody.session.audio.output.voice, 'marin');
+  assert.equal(sessionBody.session.tool_choice, 'auto');
+  assert.ok(sessionBody.session.tools.some(({ name }) => name === 'propose_change'));
+  assert.match(sessionBody.session.instructions, /Only after one clear yes/);
+});
+
+test('tool allowlist, safe reads and navigation reject secrets, deletion and unknown pages', async () => {
+  await tool('not_a_tool', {}, 400);
+  const settings = await tool('get_settings');
+  assert.equal(settings.settings.voice_minutes_per_day.value, 30);
+  assert.equal(settings.settings.task_levels.value.hard.agent, 'codex');
+  assert.ok(settings.settings.default_turn_limit.allowed_values === undefined);
+  assert.deepEqual(settings.settings.default_turn_limit.minimum, 0);
+  assert.equal('openai_key' in settings.settings, false);
+  assert.equal('access_password_hash' in settings.settings, false);
+  assert.equal((await tool('open_page', { page: 'task-levels' })).navigate, '#/settings/task-levels');
+  assert.equal((await tool('open_page', { page: 'usage' })).navigate, '#/usage');
+  await tool('open_page', { page: 'https://example.com' }, 400);
+  for (const name of ['openai_key', 'api_key', 'github_token', 'access_password_hash']) {
+    const denied = await tool('propose_change', { changes: [{ type: 'settings', values: { [name]: 'not-allowed' } }] }, 400);
+    assert.match(denied.error, /cannot be changed by voice/);
+  }
+  const deleted = await tool('propose_change', { changes: [{ type: 'delete_project', project: 1 }] }, 400);
+  assert.match(deleted.error, /must be done by hand/);
+});
+
+test('a hard-task proposal applies once and undo restores the complete previous level', async () => {
+  await tool('apply_change', { change_id: 'change_not_proposed' }, 400);
+  const before = JSON.parse((await call('GET', '/api/settings')).task_levels);
+  const proposal = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'antigravity', model: 'gemini-4-hydrogen', effort: 'high', backup: 'kimi' } }]);
+  assert.match(proposal.summary, /Hard tasks: ChatGPT → Antigravity gemini-4-hydrogen/);
+  assert.match(proposal.summary, /Backup: Kimi/);
+  assert.equal(JSON.parse((await call('GET', '/api/settings')).task_levels).hard.agent, before.hard.agent, 'proposing does not save');
+  const applied = await tool('apply_change', { change_id: proposal.change_id });
+  assert.equal(applied.applied, true);
+  assert.match(applied.card.summary, /ChatGPT → Antigravity/);
+  const changed = JSON.parse((await call('GET', '/api/settings')).task_levels);
+  assert.deepEqual(changed.hard, { agent: 'antigravity', model: 'gemini-4-hydrogen', effort: 'high', backup: 'kimi' });
+  await tool('apply_change', { change_id: proposal.change_id }, 400);
+  const undone = await tool('undo_last_change');
+  assert.equal(undone.undone, true);
+  assert.deepEqual(JSON.parse((await call('GET', '/api/settings')).task_levels).hard, before.hard);
+  await tool('undo_last_change', {}, 400);
+});
+
+test('project edits, sidebar placement and agent changes are proposed, applied and undone together', async () => {
+  const created = await call('POST', '/api/projects', { name: 'Voice project', folder: path.join(temp, 'voice-project'), agent: 'codex', model: 'gpt-5.6-sol', effort: 'high' });
+  const folder = await call('POST', '/api/sidebar-folders', { name: 'Voice folder' });
+  const proposal = await propose([{ type: 'project', project: created.id, fields: { agent: 'kimi', model: 'kimi-code/k3.1-pro', effort: 'max', turn_limit: 12, max_minutes: 34, sidebar_folder: folder.name } }]);
+  const applied = await tool('apply_change', { change_id: proposal.change_id });
+  assert.equal(applied.applied, true);
+  let project = await call('GET', `/api/projects/${created.id}`);
+  assert.equal(project.agent, 'kimi');
+  assert.equal(project.model, 'kimi-code/k3.1-pro');
+  assert.equal(project.effort, 'max');
+  assert.equal(project.turn_limit, 12);
+  assert.equal(project.max_minutes, 34);
+  assert.equal(project.sidebar_folder_id, folder.id);
+  await tool('undo_last_change');
+  project = await call('GET', `/api/projects/${created.id}`);
+  assert.equal(project.agent, 'codex');
+  assert.equal(project.model, 'gpt-5.6-sol');
+  assert.equal(project.effort, 'high');
+  assert.equal(project.turn_limit, null);
+  assert.equal(project.max_minutes, null);
+  assert.equal(project.sidebar_folder_id, null);
+  assert.equal((await tool('open_page', { page: 'setup', project: created.id })).navigate, `#/project/${created.id}/setup`);
+});
+
+test('project creation and messages use the existing app actions after confirmation', async () => {
+  const made = await propose([{ type: 'create_project', values: { name: 'Made by voice', agent: 'codex', brief: 'A small fixture project created to check the voice assistant flow.', steps: 7, minutes: 9 } }]);
+  const applied = await tool('apply_change', { change_id: made.change_id });
+  const id = applied.results[0].project.id;
+  const project = await call('GET', `/api/projects/${id}`);
+  assert.equal(project.name, 'Made by voice');
+  assert.equal(project.turn_limit, 7);
+  assert.equal(project.max_minutes, 9);
+  assert.equal(applied.ui[0].navigate, `#/project/${id}`);
+  const message = await propose([{ type: 'send_message', project: id, message: '[fake:echo] voice message' }]);
+  const sent = await tool('apply_change', { change_id: message.change_id });
+  assert.equal(sent.results[0].status, 'working');
+  assert.ok(sent.results[0].ticket);
+});
+
+test('Realtime usage joins OpenAI spending, daily minutes are enforced, and the monthly cap refuses new sessions', async () => {
+  await call('POST', '/api/voice/session', { session_id: 'voice-test' });
+  await sleep(1100);
+  const usage = {
+    input_tokens: 1000, output_tokens: 100,
+    input_token_details: { text_tokens: 200, audio_tokens: 800, cached_tokens: 100 },
+    output_token_details: { text_tokens: 20, audio_tokens: 80 },
+  };
+  const recorded = await call('POST', '/api/voice/usage', { session_id: 'voice-test', response_id: 'response-1', usage });
+  assert.ok(recorded.used_seconds > 0);
+  assert.ok(recorded.cost_usd > 0);
+  const spent = (await call('GET', '/api/state')).openai_month_cost;
+  assert.ok(spent > 0);
+  await sleep(5);
+  await call('POST', '/api/voice/usage', { session_id: 'voice-test', response_id: 'response-1', usage, done: true });
+  assert.equal((await call('GET', '/api/state')).openai_month_cost, spent, 'the same response is not priced twice');
+  await call('PUT', '/api/settings', { voice_minutes_per_day: 0 });
+  const off = await call('POST', '/api/voice/session', { session_id: 'voice-test' }, 400);
+  assert.match(off.error, /voice assistant is off/);
+  await call('PUT', '/api/settings', { voice_minutes_per_day: 0.000001 });
+  const used = await call('POST', '/api/voice/session', { session_id: 'voice-test' }, 400);
+  assert.match(used.error, /voice minutes are used up/);
+  await call('PUT', '/api/settings', { voice_minutes_per_day: 30, openai_monthly_cap_usd: 1 });
+  const db = new DatabaseSync(path.join(data, 'app.db'));
+  try {
+    db.prepare("INSERT INTO openai_spending(month, cost_usd) VALUES ('2999-01', 0) ON CONFLICT(month) DO UPDATE SET cost_usd = 0").run();
+    const month = new Date().toISOString().slice(0, 7);
+    db.prepare('INSERT INTO openai_spending(month, cost_usd) VALUES (?, 1) ON CONFLICT(month) DO UPDATE SET cost_usd = 1').run(month);
+  } finally { db.close(); }
+  const capped = await call('POST', '/api/voice/session', { session_id: 'voice-test' }, 400);
+  assert.match(capped.error, /monthly cap is reached/);
+});
