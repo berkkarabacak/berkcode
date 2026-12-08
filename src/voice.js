@@ -42,7 +42,7 @@ const SETTING_ROWS = {
 };
 const INTERNAL_SETTINGS = new Set([
   'api_key', 'github_token', 'openrouter_key', 'openai_key', 'api_key_source', 'key_file_hash', 'budget_paused_month',
-  'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'web_address',
+  'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'web_address',
   // A wrong port by voice could lock the owner out of the app; it stays a by-hand setting.
   'port',
 ]);
@@ -547,6 +547,9 @@ async function runTool(req, body, helpers) {
   if (name === 'list_projects') return { projects: projectListFacts(helpers), sidebar_folders: listFolders().map(({ id, name: folderName }) => ({ id, name: folderName })) };
   if (name === 'get_project') return projectFacts(resolveProject(args.project), helpers);
   if (name === 'propose_change') return propose(req, withSession);
+  if ((name === 'apply_change' || name === 'undo_last_change') && req.session?.role === 'guest') {
+    throw httpError(403, 'This is a view-only demo login, so the change was not saved. Tell the guest the owner can make it with one yes.');
+  }
   if (name === 'apply_change') return apply(req, withSession, helpers);
   if (name === 'undo_last_change') return undo(req, withSession, helpers);
   if (name === 'open_page') return { navigate: navigation(args.page, args.project) };

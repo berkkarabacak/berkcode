@@ -57,11 +57,13 @@ export const DEFAULTS = {
   copy_settings_hash: '',
   // Web version: the shared sign-in password, as a scrypt hash (src/auth.js).
   access_password_hash: '',
+  // The view-only guest login of the web version (investor demos): a scrypt hash, '' when it is off.
+  guest_password_hash: '',
   web_address: '',
 };
 
 const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid']);
-const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
+const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash']);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.
 const keyFiles = new Map([

@@ -115,6 +115,7 @@ export const SETTINGS_PAGES = {
     rows: [
       row('password', 'Sign-in password', 'Changing it signs everybody else out and revokes app connections and access tokens.'),
       row('web-address', 'Web address', 'The main address people and apps use. Leave empty to use the server’s configured address.', { ...web, keywords: 'domain URL origin' }),
+      row('guest-login', 'Guest demo login', 'A second password for investors and visitors: they see everything but cannot change, download or see secrets.', { ...web, keywords: 'investor demo view only read-only visitor' }),
     ],
   },
   share: {
