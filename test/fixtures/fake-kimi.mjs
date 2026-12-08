@@ -95,6 +95,14 @@ async function prompt(params) {
   if (text.startsWith('The app restarted while you were working.')) {
     text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
   }
+  // stand-in markers (feat/agent-stand-in): [fake:quota-days=N] or [fake:kimi-quota-days=N] (only Kimi): the quota of
+  // every account is used up until N days from now (N may be a fraction).
+  const quotaDays = text.match(/\[fake:(?:kimi-)?quota-days=(\d+(?:\.\d+)?)\]/);
+  if (quotaDays) {
+    const reset_at = new Date(Date.now() + Number(quotaDays[1]) * 86_400_000).toISOString();
+    throw Object.assign(new Error('Quota exceeded'), { code: -32000, data: { code: 'exceeded_current_quota_error', reset_at } });
+  }
+  // end of stand-in markers
   if (!extra && text.includes('[fake:main-quota]')) {
     throw Object.assign(new Error('Authentication required'), { code: -32000, data: { code: 'exceeded_current_quota_error' } });
   }

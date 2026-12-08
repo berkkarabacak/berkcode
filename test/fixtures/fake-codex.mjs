@@ -207,6 +207,16 @@ async function exec() {
   const wait = prompt.match(/\[fake:wait(?:=(\d+))?\]/);
   if (wait) await sleep(Number(wait[1] ?? 1500));
 
+  // stand-in markers (feat/agent-stand-in): [fake:quota-days=N] or [fake:codex-quota-days=N] (only ChatGPT): a usage
+  // limit on every account that resets in N days (N may be a fraction). With "+step" ([fake:codex-quota-days=N+step])
+  // the agent runs one command first.
+  const quotaDays = prompt.match(/\[fake:(?:codex-)?quota-days=(\d+(?:\.\d+)?)(\+step)?\]/);
+  if (quotaDays) {
+    if (quotaDays[2]) command('echo started', 'started\n');
+    return failTurn('The turn was blocked.', { type: 'usage_limit_reached', resets_at: Math.floor(Date.now() / 1000 + Number(quotaDays[1]) * 86_400) });
+  }
+  // end of stand-in markers
+
   if ((!EXTRA && prompt.includes('[fake:main-quota]')) || prompt.includes('[fake:all-accounts-quota]')) {
     fs.writeFileSync(path.join(cwd, 'partial.txt'), 'Partial work kept.\n');
     emit({ type: 'item.completed', item: { id: nextId(), type: 'file_change', changes: [{ path: path.join(cwd, 'partial.txt'), kind: 'add' }], status: 'completed' } });

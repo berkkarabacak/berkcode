@@ -8,6 +8,8 @@ const tray = { mode: 'desktop', tray: true };
 const subscriptionRows = [
   row('installed-version', 'Installed version', '', { keywords: 'cli install path' }),
   row('sign-in', 'Sign-in status', '', { keywords: 'login plan ready account authentication' }),
+  // feat/agent-stand-in
+  row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'usage limit resting out of usage turn back on' }),
   row('default-model', 'Default model', 'Used for new projects.'),
   row('agent-setup', 'Set up the agent', '', { keywords: 'install login sign-in command terminal' }),
   row('accounts', 'Accounts', 'Ready, signed out and resting accounts.'),
@@ -44,6 +46,12 @@ export const SETTINGS_PAGES = {
       ...LEVELS.map((level) => row(`backup-${level}`, `Backup for ${level} work`,
         'Used when the chosen agent is not ready: signed out, out of usage, or over its monthly cap.',
         { keywords: 'level routing which agent fallback' })),
+      // feat/agent-stand-in
+      row('auto-stand-in', 'When an agent runs out of usage or credit, let another agent take its new work',
+        'Its projects go back to it by itself when it can work again.', { keywords: 'out of usage credit limit take over replace' }),
+      row('stand-in-order', 'Try these agents, in this order',
+        'The first one that is signed in and has usage left takes the work. A project made for a task level tries that level’s agent and backup first.',
+        { keywords: 'out of usage credit take over order paid' }),
     ],
   },
   ...Object.fromEntries(AGENTS.filter((agent) => agent.subscription).map((agent) =>
@@ -55,7 +63,9 @@ export const SETTINGS_PAGES = {
       row('api-key', 'Claude API key', 'Manage the key that pays for Claude runs.', { keywords: 'anthropic console test replace' }),
       row('default-model', 'Default model', 'Used for new Claude projects.'),
       row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
-      row('monthly-cap', 'Monthly cap', 'Claude schedules pause when spending reaches this amount.', { keywords: 'USD budget spending' }),
+      // feat/agent-stand-in
+      row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
+      row('monthly-cap', 'Monthly cap', 'At this amount Claude takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, Claude schedules pause.', { keywords: 'USD budget spending' }),
       row('spending', 'Spent this month', '', { keywords: 'resume schedules cost usage' }),
     ],
   },
@@ -64,7 +74,9 @@ export const SETTINGS_PAGES = {
     rows: [
       row('api-key', 'OpenRouter API key', 'Pay per use from your OpenRouter credits.', { keywords: 'key check replace remove balance credit' }),
       row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
-      row('monthly-cap', 'Monthly cap', 'Sessions pause when spending reaches this amount.', { keywords: 'USD budget spending' }),
+      // feat/agent-stand-in
+      row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),
+      row('monthly-cap', 'Monthly cap', 'At this amount OpenRouter takes no new work until next month: its projects run on another agent or wait (Task levels). With that off, its sessions pause.', { keywords: 'USD budget spending' }),
       row('spending', 'Spent this month', '', { keywords: 'cost usage credit' }),
     ],
   },

@@ -29,6 +29,8 @@ import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
 import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
+// feat/agent-stand-in: messages that wait until an agent is back, and the agent that does a project's work meanwhile.
+import { HELD_WAITING_PREFIX, agentAvailability, newProjectNote, plannedAgent, reasonWords } from './availability.js';
 import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
@@ -68,6 +70,7 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
 - Agents work in their project folder with step and time limits per session (set_limits changes them). Claude and OpenRouter also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
+- When an agent runs out of usage or credit, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule on.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -223,6 +226,21 @@ const firstTurn = (logs) => turnAfter(logs, 0).turn;
 const earlierMessages = (field, earlier) =>
   earlier ? { earlier_messages: earlier, note: `${field} is only the agent's final message. get_conversation shows the whole turn, with what it said while it worked.` } : {};
 
+/**
+ * feat/agent-stand-in: a session done by another agent than the project's own (its own was out of usage or credit):
+ * { agent, note }, with the note added to `note` (if any). Nothing for the project's own agent.
+ */
+const OUT_WORDS = { usage: 'is out of usage', cap: 'reached its monthly cap', credit: 'is out of credit' };
+function standInFacts(p, run, note) {
+  const own = p.home_agent || p.agent;
+  if (!run?.agent || run.agent === own || !AGENTS[run.agent] || !AGENTS[own]) return note ? { note } : {};
+  const state = agentAvailability(own);
+  const why = state.available ? 'was out of usage or credit' : OUT_WORDS[state.reason] ?? `is ${reasonWords(state.reason)}`;
+  const back = p.home_agent ? 'takes the work back by itself' : 'has taken the work back';
+  const text = `${AGENTS[run.agent].label} answered because ${AGENTS[own].label}, the project's own agent, ${why}. ${AGENTS[own].label} ${back}.`;
+  return { agent: run.agent, note: note ? `${note} ${text}` : text };
+}
+
 // ---------- Waiting ----------
 
 // A ticket: { id, kind, projectId, ... }. kind "message": a message that started run `runId`, or waited in the queue
@@ -269,13 +287,17 @@ function ticketTurn(runId, seq) {
  * "settling": the reply is complete, but the session is still finishing; "waiting": the agent is not done yet.
  */
 function checkTicket(t, helpers) {
+  // feat/agent-stand-in: a request cut off by a usage limit moves to a new queue item (runner.js requeueAfterOutage
+  // points its tickets there), also while a call waits on it: read where the ticket points now, every time.
+  if (t.id) t = getTicket.get(t.id) ?? t;
   const p = getProject(t.projectId);
-  if (!p) return { state: 'final', data: { status: 'gone', note: 'The project was deleted.' } };
-  const base = { project: p.name, project_id: p.id };
+  if (!p) return { state: 'final', data: drop({ ticket: t.id, status: 'gone', note: 'The project was deleted.' }) };
+  const base = { project: p.name, project_id: p.id, ticket: t.id };
   const final = (data) => ({ state: 'final', data: drop({ ...base, ...data }) });
+  const follow = t.id ? `Call wait_for_reply with ticket "${t.id}".` : `Call wait_for_reply with project ${p.id} again.`;
   const waiting = (data) => ({
     state: 'waiting',
-    data: drop({ ...base, ...data, ticket: t.id, next: t.id ? `Call wait_for_reply with ticket "${t.id}".` : `Call wait_for_reply with project ${p.id} again.` }),
+    data: drop({ ...base, ...data, ticket: t.id, next: data.next ? `${data.next} ${follow}` : follow }),
   });
 
   if (t.kind === 'message') {
@@ -290,11 +312,13 @@ function checkTicket(t, helpers) {
       }
       if (run.status === 'interrupted' && !answered) return waiting({ status: 'working', ...progress, note: run.error });
       if (answered || run.status !== 'running') {
+        const earlierNote = earlierMessages('reply', earlier);
         const data = drop({
           ...base,
           status: answered ? 'done' : outcome(run.status),
           reply: reply || (answered ? '(the agent gave no text reply)' : undefined),
-          ...earlierMessages('reply', earlier),
+          ...earlierNote,
+          ...standInFacts(p, run, earlierNote.note),
           tool_calls: toolCalls || undefined,
           notes,
           session: sessionFacts(run, helpers),
@@ -302,11 +326,13 @@ function checkTicket(t, helpers) {
         return { state: answered && run.status === 'running' && !more ? 'settling' : 'final', data };
       }
       // Only the latest message: the whole reply comes once it is complete, so waiting does not repeat it.
-      return waiting({ status: 'working', ...progress, session: { id: run.id, status: 'running' } });
+      return waiting({ status: 'working', ...progress, ...standInFacts(p, run), session: { id: run.id, status: 'running' } });
     }
     if (t.queueId != null) {
       const queue = queuedMessages(p.id);
       const item = queue.find((m) => m.id === t.queueId);
+      // feat/agent-stand-in: a message that waits for its agent to be back is not final: it starts by itself.
+      if (item?.held_reason?.startsWith(HELD_WAITING_PREFIX)) return { ...waiting(waitingForAgent(p, item)), parked: true };
       if (item?.held_reason) {
         return final({
           status: 'held',
@@ -344,31 +370,73 @@ function checkTicket(t, helpers) {
     // An agent's summary is only its very last text (Kimi's maybe just the last piece of it): the log comes first.
     const { reply, earlier } = describeTurn(turn);
     const status = run.status === 'interrupted' && answered ? 'done' : outcome(run.status);
-    return final({ status, reply: reply || run.summary || '(no text reply)', ...earlierMessages('reply', earlier), session: sessionFacts(run, helpers) });
+    const earlierNote = earlierMessages('reply', earlier);
+    return final({ status, reply: reply || run.summary || '(no text reply)', ...earlierNote, ...standInFacts(p, run, earlierNote.note), session: sessionFacts(run, helpers) });
   }
 
   // "idle": the project's agent, until it has nothing left to do.
   const activeId = activeRunId(p.id);
   const queue = queuedMessages(p.id);
   const waitingCount = queue.filter((m) => !m.held_reason).length;
+  // feat/agent-stand-in: messages that wait for an agent start by themselves later; they are not work for now.
+  const forAgent = queue.filter((m) => m.held_reason?.startsWith(HELD_WAITING_PREFIX));
   if (activeId || waitingCount) {
     const run = activeId ? getRun.get(activeId) : null;
     const latest = run ? runLogs.all(run.id).filter((l) => l.type === 'assistant').at(-1)?.content : undefined;
     return waiting({ status: 'working', latest_message: clip(latest, 2000), queued_messages: waitingCount || undefined, session: run ? { id: run.id, status: 'running' } : undefined });
   }
   const last = lastRun.get(p.id);
-  if (!last) return final({ status: 'idle', note: 'The agent has not worked on this project yet.' });
+  if (!last) {
+    const forLater = waitingForAgentCount(p, forAgent);
+    return final({ status: 'idle', ...forLater, note: [forLater.note, 'The agent has not worked on this project yet.'].filter(Boolean).join(' ') });
+  }
   const logs = runLogs.all(last.id);
   const lastMessage = logs.filter((l) => l.type === 'user').at(-1);
   const { reply, earlier } = describeTurn(lastMessage ? turnAfter(logs, lastMessage.seq).turn : firstTurn(logs));
+  // As in a reply: the last session done by another agent says so (agent, note); the notes add up.
+  const earlierNote = earlierMessages('last_reply', earlier);
+  const byOther = standInFacts(p, last, earlierNote.note);
+  const forLater = waitingForAgentCount(p, forAgent);
   return final({
     status: 'idle',
     last_message: clip(lastMessage?.content ?? restartRequest(last), 2000),
     last_reply: reply || last.summary || logs.filter((l) => l.type === 'assistant').at(-1)?.content,
-    ...earlierMessages('last_reply', earlier),
+    ...earlierNote,
+    ...byOther,
     session: sessionFacts(last, helpers),
-    held_messages: queue.filter((m) => m.held_reason).length || undefined,
+    held_messages: queue.filter((m) => m.held_reason && !m.held_reason.startsWith(HELD_WAITING_PREFIX)).length || undefined,
+    ...forLater,
+    note: [byOther.note, forLater.note].filter(Boolean).join(' ') || undefined,
   });
+}
+
+/**
+ * feat/agent-stand-in: what a ticket says while its message waits for an agent (not final: it starts by itself when
+ * the agent is back or another agent can take it).
+ */
+function waitingForAgent(p, item) {
+  const plan = plannedAgent(p);
+  const who = plan.waiting ? (AGENTS[plan.waiting.agent]?.label ?? plan.waiting.agent) : null;
+  return {
+    status: 'waiting_for_agent',
+    queue_item_id: item.id,
+    reason: item.held_reason,
+    until: plan.waiting?.until == null ? undefined : new Date(plan.waiting.until).toISOString(),
+    next: plan.waiting
+      ? `It starts by itself when ${who} is back, or when another agent can take it. Do not send it again.`
+      : 'An agent can take it again: it starts within a minute by itself. Do not send it again.',
+  };
+}
+
+/** The idle answer's count of messages that wait for an agent. */
+function waitingForAgentCount(p, items) {
+  if (!items.length) return {};
+  const plan = plannedAgent(p);
+  const until = plan.waiting?.until == null ? null : new Date(plan.waiting.until).toISOString();
+  return {
+    waiting_for_agent: items.length,
+    note: `${items.length === 1 ? 'One message waits' : `${items.length} messages wait`} for an agent to be back${until ? ` (${until})` : ''}. ${items.length === 1 ? 'It starts' : 'They start'} by themselves; do not send them again.`,
+  };
 }
 
 /** Resolves on an event from any of the projects (a log, session or queue change), after `ms`, or on abort. */
@@ -401,12 +469,17 @@ function nextChange(projectIds, ms, signal) {
 
 function progressText(data) {
   if (data.status === 'queued') return 'The message waits in the queue.';
+  if (data.status === 'waiting_for_agent') return 'The message waits until an agent can take it.';
   if (data.status === 'done') return 'The agent replied; its session is finishing.';
   const calls = data.tool_calls_so_far;
   return `The agent is working${calls ? ` (${calls} tool call${calls === 1 ? '' : 's'} so far)` : ''}…`;
 }
 
-async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProgress) {
+/**
+ * `returnWhenParked` (sending): a message that waits for its agent to be back (`parked`) can take hours, so it does
+ * not keep the call waiting: the call returns once everything else is done. wait_for_reply waits for it as usual.
+ */
+async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProgress, { returnWhenParked = false } = {}) {
   const token = extra?._meta?.progressToken;
   const asked = clampWait(seconds);
   const allowed = token === undefined ? Math.min(asked, SILENT_MAX_WAIT) : asked;
@@ -414,6 +487,7 @@ async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProg
   const projectIds = new Set(tickets.map((t) => t.projectId));
   const settleUntil = [];
   const finished = (check) => check.state === 'final';
+  const settled = (check) => finished(check) || (returnWhenParked && check.parked);
   let progress = 0;
   let nextProgress = token === undefined ? Infinity : 0;
   for (;;) {
@@ -427,7 +501,7 @@ async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProg
       wakeAt = Math.min(wakeAt, settleUntil[i]);
       return check;
     });
-    if (!checks.length || (mode === 'all' ? checks.every(finished) : checks.some(finished))) return { checks };
+    if (!checks.length || checks.every(settled) || (mode !== 'all' && checks.some(finished))) return { checks };
     if (at >= deadline || extra?.signal?.aborted) {
       const wait_note = allowed < asked && checks.some((check) => check.state === 'waiting')
         ? `Waited ${allowed} of the ${asked} seconds asked for: without progress notifications a call waits at most ${SILENT_MAX_WAIT} seconds. The agent keeps working.`
@@ -443,8 +517,8 @@ async function waitForTickets(tickets, seconds, mode, extra, helpers, formatProg
   }
 }
 
-async function waitFor(t, seconds, extra, helpers) {
-  const { checks: [check], wait_note } = await waitForTickets([t], seconds, 'any', extra, helpers, ([current]) => progressText(current.data));
+async function waitFor(t, seconds, extra, helpers, options) {
+  const { checks: [check], wait_note } = await waitForTickets([t], seconds, 'any', extra, helpers, ([current]) => progressText(current.data), options);
   return wait_note ? { ...check.data, wait_note } : check.data;
 }
 
@@ -454,9 +528,9 @@ function batchProgress(checks) {
   return `${replied} of ${checks.length} replied; ${working} working…`;
 }
 
-async function waitForBatch(entries, seconds, mode, extra, helpers) {
+async function waitForBatch(entries, seconds, mode, extra, helpers, options) {
   const tickets = entries.filter((entry) => !entry.error);
-  const { checks, wait_note } = await waitForTickets(tickets, seconds, mode, extra, helpers, batchProgress);
+  const { checks, wait_note } = await waitForTickets(tickets, seconds, mode, extra, helpers, batchProgress, options);
   const still_waiting = [];
   let index = 0;
   const results = entries.map((entry) => {
@@ -550,7 +624,7 @@ function buildServer(helpers, viewOnly) {
         if (known && !known.includes(model)) throw new Error(`There is no ${agent} model "${model}". Available: ${known.join(', ')}.`);
       }
       let created = await helpers.createProjectFromBody(
-        { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on) },
+        { name, agent, brief, folder, repo, base, model, effort, schedule: schedule ?? { type: 'daily', time: '09:00' }, enabled: Boolean(schedule_on), task_level: level },
         { appFolder: true, changedBy: 'Claude Code', attribution: helpers.attribution }
       );
       if (steps !== undefined || minutes !== undefined) {
@@ -561,6 +635,8 @@ function buildServer(helpers, viewOnly) {
       // project's): say so, rather than let the agent start in them unnoticed.
       const found = created.folder_by_app || created.github_repo ? 0 : itemsIn(created.folder);
       const folderNote = found ? `This folder already held ${found} item${found === 1 ? '' : 's'}: the agent works with what is there.` : '';
+      // feat/agent-stand-in: its agent is out of usage or credit now: who does the work until it is back.
+      const outNote = newProjectNote(getProject(created.id)) ?? '';
       const result = drop({
         created: true,
         id: created.id,
@@ -570,7 +646,7 @@ function buildServer(helpers, viewOnly) {
         folder: created.folder,
         github_repo: created.github_repo ?? undefined,
         github_base: created.github_base ?? undefined,
-        note: [choice?.note, folderNote].filter(Boolean).join(' '),
+        note: [choice?.note, outNote, folderNote].filter(Boolean).join(' '),
         schedule: scheduleText(created),
         limits_per_session: limitsOf(created.agent, created.limits),
         next: `Give the agent its first task with send_message (project ${created.id}).`,
@@ -632,7 +708,7 @@ function buildServer(helpers, viewOnly) {
     { ...messageFields, wait_seconds: waitField },
     async ({ project, wait_seconds, ...message }, extra) => {
       const t = await sendMessageTicket(resolveProject(project), message, helpers);
-      return waitFor(t, wait_seconds, extra, helpers);
+      return waitFor(t, wait_seconds, extra, helpers, { returnWhenParked: true });
     }
   );
 
@@ -656,7 +732,7 @@ function buildServer(helpers, viewOnly) {
         pending.set(p.id, sent);
         return sent;
       }));
-      return waitForBatch(entries, wait_seconds, wait_for, extra, helpers);
+      return waitForBatch(entries, wait_seconds, wait_for, extra, helpers, { returnWhenParked: true });
     }
   );
 
@@ -737,6 +813,13 @@ function buildServer(helpers, viewOnly) {
       await helpers.ensureAgentReady(p);
       const r = startRun(p.id, 'manual', { attribution: helpers.attribution });
       if (r.status === 'skipped') throw new Error(`Not started: ${r.reason.replace(/^skipped: /, '')}.`);
+      // feat/agent-stand-in: no agent can take the work now; a session without a message is not queued.
+      if (r.status === 'waiting') {
+        return drop({
+          project: p.name, status: 'waiting', until: r.until ?? undefined, reason: r.note,
+          note: 'No session was started, and this one does not start by itself. Call run_now again when the agent is back.',
+        });
+      }
       console.log(`Claude Code started a session on the project "${p.name}".`);
       return waitFor(newTicket({ kind: 'run', projectId: p.id, runId: r.runId }), wait_seconds, extra, helpers);
     }

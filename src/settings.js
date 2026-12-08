@@ -4,6 +4,7 @@ import { DATA_DIR } from './paths.js';
 import { db } from './db.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { DEFAULT_TASK_LEVELS, parseTaskLevels } from '../public/js/taskLevels.js';
+import { DEFAULT_STAND_IN_ORDER, parseStandInOrder } from '../public/js/availability.js';
 
 export const DEFAULTS = {
   api_key: '',
@@ -27,6 +28,10 @@ export const DEFAULTS = {
   start_with_windows: false,
   catch_up_missed: true,
   switch_accounts_on_limit: false,
+  // feat/agent-stand-in: when an agent runs out of usage or credit, another agent takes its new work (src/availability.js).
+  // Tests that check the behaviour without stand-ins start the app with RUNNER_AUTO_STAND_IN=off.
+  auto_stand_in: process.env.RUNNER_AUTO_STAND_IN !== 'off',
+  stand_in_order: JSON.stringify(DEFAULT_STAND_IN_ORDER),
   backup_size_limit_mb: 500,
   budget_paused_month: '',
   heartbeat: '',
@@ -43,7 +48,7 @@ export const DEFAULTS = {
   web_address: '',
 };
 
-const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted']);
+const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in']);
 const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash']);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.
@@ -64,6 +69,7 @@ function normalize(key, value) {
     return Math.min(max, Math.max(min, n));
   }
   if (BOOLEAN.has(key)) return value === true || value === 'true';
+  if (key === 'stand_in_order') return JSON.stringify(parseStandInOrder(value));
   return value == null ? '' : String(value);
 }
 

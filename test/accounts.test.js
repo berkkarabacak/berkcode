@@ -19,6 +19,8 @@ process.env.FAKE_KIMI_STATE = tmp;
 process.env.RUNNER_CODEX_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url))]);
 process.env.RUNNER_KIMI_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-kimi.mjs', import.meta.url))]);
 process.env.RUNNER_KIMI_QUIET_MS = '50';
+// feat/agent-stand-in: these tests are about account switching, so no other agent takes the work.
+process.env.RUNNER_AUTO_STAND_IN = 'off';
 
 const { accountDetails, accountsFor, addAccount, extraAccountHome, isResting, orderAccounts } = await import('../src/accounts.js');
 const { db } = await import('../src/db.js');
@@ -118,7 +120,7 @@ for (const agent of ['codex', 'kimi']) {
     const count = prompts(agent).length;
     const run = await send(p, 'Finish this task. [fake:main-quota]');
     assert.equal(run.status, 'limit_reached', run.error);
-    assert.match(run.error, new RegExp(`^${label} account Main reached its usage limit\\. ${agent === 'codex' ? 'It resets at \\d\\d:\\d\\d\\.' : 'Reset time unknown\\.'}$`));
+    assert.match(run.error, new RegExp(`^${label} account Main reached its usage limit\\. ${agent === 'codex' ? 'It resets (at|tomorrow at|on) [^.]*?\\d\\d:\\d\\d\\.' : 'Reset time unknown\\.'}$`));
     assert.equal(run.account_label, 'Main');
     assert.equal(prompts(agent).length - count, 1);
     const [main] = accountsFor(agent);

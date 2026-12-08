@@ -43,6 +43,9 @@ function startServer(name, extraEnv = {}) {
     RUNNER_PUBLIC_URL: ORIGIN,
     RUNNER_SERVER: '',
     RUNNER_LAUNCHER: '',
+    // feat/agent-stand-in: no other agent takes a project's work unless a test turns it on; never a real Claude CLI.
+    RUNNER_AUTO_STAND_IN: 'off',
+    RUNNER_CLAUDE_CLI: path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs'),
     ...extraEnv,
   };
   const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -190,11 +193,14 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.equal(status.codex.default_model, 'gpt-5.6-sol');
   assert.ok(status.codex.models.includes('gpt-5.5'));
   assert.equal(Object.hasOwn(status, 'gemini'), false);
+  // effective_agent: who a new project at this level gets now; backup_ready: whether its backup could take over.
   assert.deepEqual(status.task_levels, {
-    hard: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'high', backup: 'kimi', ready: true, meaning: MEANINGS.hard },
-    medium: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'medium', backup: 'kimi', ready: true, meaning: MEANINGS.medium },
-    easy: { agent: 'kimi', model: 'kimi-code/k3.1-pro', effort: 'max', backup: 'codex', ready: true, meaning: MEANINGS.easy },
+    hard: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'high', backup: 'kimi', ready: true, effective_agent: 'codex', backup_ready: true, meaning: MEANINGS.hard },
+    medium: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'medium', backup: 'kimi', ready: true, effective_agent: 'codex', backup_ready: true, meaning: MEANINGS.medium },
+    easy: { agent: 'kimi', model: 'kimi-code/k3.1-pro', effort: 'max', backup: 'codex', ready: true, effective_agent: 'kimi', backup_ready: true, meaning: MEANINGS.easy },
   });
+  assert.equal(status.codex.available, true);
+  assert.deepEqual(status.projects_on_stand_in, []);
   assert.equal(status.projects, 0);
   assert.deepEqual(await tool('list_projects'), []);
 });
@@ -587,6 +593,8 @@ test('create_project uses the ready backup and explains when neither agent is re
     assert.equal(made.model, 'kimi-code/k3.1-pro');
     assert.equal(made.effort, 'max');
     assert.match(made.note, /ChatGPT has no accounts with usage left.*backup Kimi/);
+    // feat/agent-stand-in: the project remembers its level (its agent and backup take its work first).
+    assert.equal((await tool('get_project', { project: made.id })).task_level, 'hard');
     await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
 
     const easy = { agent: 'claude', model: '', effort: '', backup: 'codex' };
@@ -594,10 +602,21 @@ test('create_project uses the ready backup and explains when neither agent is re
     const error = await callTool('create_project', { ...args, level: 'easy' });
     assert.equal(error.isError, true);
     assert.match(error.text, /Easy work goes to Claude, which has no API key \(Settings → Claude\).*backup ChatGPT has no accounts with usage left \(Settings → ChatGPT\)/);
-    const { task_levels } = await tool('status');
+    const { task_levels, codex } = await tool('status');
     assert.equal(task_levels.easy.ready, false);
     assert.match(task_levels.easy.problem, /Claude has no API key/);
+    assert.equal(task_levels.easy.effective_agent, undefined, 'no agent can take easy work now');
+    assert.equal(task_levels.easy.backup_ready, false);
     assert.equal(task_levels.hard.ready, false);
+    assert.equal(task_levels.hard.effective_agent, 'kimi', 'a new hard project gets the backup');
+    assert.equal(task_levels.hard.backup_ready, true);
+    assert.ok(Date.parse(task_levels.hard.main_available_again_at) > Date.now());
+    // The agent's own status says the same: not ready while every account rests, and when it is back.
+    assert.equal(codex.ready, false);
+    assert.equal(codex.available, false);
+    assert.equal(codex.unavailable_reason, 'out of usage');
+    assert.equal(codex.available_again_at, task_levels.hard.main_available_again_at);
+    assert.match(codex.problem, /^ChatGPT is out of usage/);
   } finally {
     rest.run(null);
     accounts.close();

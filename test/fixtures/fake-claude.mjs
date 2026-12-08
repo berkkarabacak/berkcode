@@ -20,6 +20,13 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     if (m.request.subtype === 'interrupt') break;
   } else if (m.type === 'user') {
     send({ type: 'system', subtype: 'init', model: 'fake-claude', apiKeySource: 'test' });
+    // stand-in markers (feat/agent-stand-in): [fake:billing]: the account has no credit left.
+    if (String(m.message.content).includes('[fake:billing]')) {
+      send({ type: 'assistant', message: { content: [{ type: 'text', text: 'Your credit balance is too low.' }] }, parent_tool_use_id: null, error: 'billing_error' });
+      send({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, total_cost_usd: 0, errors: ['Your credit balance is too low.'] });
+      continue;
+    }
+    // end of stand-in markers
     if (!m.message.content.startsWith('The app restarted while you were working.')) continue;
     const text = 'Continued after restart.';
     send({ type: 'assistant', message: { content: [{ type: 'text', text }] }, parent_tool_use_id: null });

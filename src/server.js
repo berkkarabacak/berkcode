@@ -30,6 +30,8 @@ import { listFolders, getFolder, createFolder, renameFolder, deleteFolder, setFo
 import { codexCommand, codexHome, invalidateCodexStatus, codexSetupScript } from './agents/codexInfo.js';
 import { antigravityHome } from './agents/antigravityInfo.js';
 import { checkOpenRouterKey, listOpenRouterModels, OPENROUTER_NO_KEY } from './openrouterApi.js';
+// feat/agent-stand-in: which agent takes a project's work while its own is out of usage or credit.
+import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
@@ -41,6 +43,9 @@ import {
   startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
 } from './runner.js';
+// feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
+// back to their own agent.
+import { releaseWaitingForAgent, swapHomeIfIdle } from './runner.js';
 import {
   listConversations, setConversationOrder, conversationRuns, conversationTitle, getConversation, updateConversation, setConversationDeleted,
 } from './conversations.js';
@@ -238,6 +243,10 @@ function projectSummary(p) {
     next_fresh_reason: freshSessionReason(p),
     folder_exists: folderExists,
     has_index_html: hasIndex,
+    // feat/agent-stand-in: while another agent does the project's work, the project page says so (its own agent is
+    // home_agent).
+    agent_note: standInText(p) ?? undefined,
+    home_agent_long: p.home_agent ? projectAgent(p.home_agent)?.long : undefined,
   };
 }
 
@@ -333,6 +342,11 @@ app.get('/api/state', wrap(() => {
     codex_projects: projects.filter((p) => p.agent === 'codex').length,
     antigravity_projects: projects.filter((p) => p.agent === 'antigravity').length,
     openrouter_projects: projects.filter((p) => p.agent === 'openrouter').length,
+    // feat/agent-stand-in: which agents take new work now (database only, no CLI check), with the number of projects
+    // each one is the own agent of (also those another agent works on meanwhile).
+    agents_availability: availabilityFacts().map((fact) => ({
+      ...fact, projects: projects.filter((p) => (p.home_agent || p.agent) === fact.agent).length,
+    })),
   };
 }));
 
@@ -479,6 +493,16 @@ app.get('/api/agents', wrap(async (req) => {
     claude: { ...paidAgentStatus('claude'), models: claudeModels.models },
     openrouter: paidAgentStatus('openrouter'),
   };
+}));
+
+// feat/agent-stand-in: "Turn back on now" (the owner's Settings page): the agent takes new work again at once, also
+// the work of its projects that another agent does meanwhile. Clears its rests and its credit hold.
+app.post('/api/agents/:agent/turn-on', wrap(async (req) => {
+  const { agent } = req.params;
+  if (!STAND_IN_AGENTS.includes(agent)) throw httpError(404, 'Unknown agent.');
+  turnAgentBackOn(agent);
+  await runAvailabilityTick();
+  return { agent, availability: availabilityFacts().find((fact) => fact.agent === agent) };
 }));
 
 function requireAccountAgent(req) {
@@ -698,13 +722,18 @@ app.get('/api/projects/:id', wrap(async (req) => {
 /** Changes a project's settings (its Setup tab, or Claude Code). Returns its summary. */
 async function updateProjectFromBody(current, input) {
   const body = { ...input };
-  if ('agent' in body && body.agent !== current.agent) {
+  // feat/agent-stand-in: while another agent does the project's work, the settings are for the project's own agent
+  // (updateProject stores its model and effort for when it is back).
+  const own = current.home_agent
+    ? { agent: current.home_agent, model: current.home_model, effort: current.home_effort }
+    : { agent: current.agent, model: current.model, effort: current.effort };
+  if ('agent' in body && body.agent !== current.agent && body.agent !== own.agent) {
     throw httpError(400, 'The agent of a project cannot be changed. Create a new project to use another agent.');
   }
   delete body.agent;
   if (body.enabled) checkProjectCanRun(current);
-  await checkAgentOptions(current.agent, body, current.effort);
-  if (current.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, current.model);
+  await checkAgentOptions(own.agent, body, own.effort);
+  if (own.agent === 'openrouter' && 'model' in body) await checkOpenRouterModel(body, own.model);
   checkSchedule({ timezone: current.timezone, ...body });
   if (SERVER_MODE) delete body.folder;
   if (current.github_repo) body.restore_mode = 'zip';
@@ -782,9 +811,16 @@ function checkProjectCanRun(p) {
 /** Fails with a plain message when the project's agent cannot work right now. */
 async function ensureAgentReady(p) {
   checkProjectCanRun(p);
-  if (p.agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
-  if (p.agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
-  if (p.agent === 'kimi') {
+  // feat/agent-stand-in: check the agent that would take the work now (if another agent that was to take it over is
+  // not ready after all, the app plans once more). A message that waits for its agent is fine.
+  await planWithReadyAgent(p, probeAgent);
+}
+
+/** Fails with a plain message when `agent` is not installed, not signed in or has no key. */
+async function probeAgent(agent) {
+  if (agent === 'claude' && !getSetting('api_key')) throw httpError(400, 'No Claude API key is set yet. Open Settings and enter your API key first.');
+  if (agent === 'openrouter' && !getSetting('openrouter_key')) throw httpError(400, OPENROUTER_NO_KEY);
+  if (agent === 'kimi') {
     const kimi = await subscriptionStatus('kimi');
     if (!kimi.installed || !kimi.loggedIn) {
       const fresh = await subscriptionStatus('kimi', { refresh: true });
@@ -792,10 +828,10 @@ async function ensureAgentReady(p) {
       if (!fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
-  if (['codex', 'antigravity'].includes(p.agent)) {
-    const status = await subscriptionStatus(p.agent);
+  if (['codex', 'antigravity'].includes(agent)) {
+    const status = await subscriptionStatus(agent);
     if (!status.installed || !status.loggedIn) {
-      const fresh = await subscriptionStatus(p.agent, { refresh: true });
+      const fresh = await subscriptionStatus(agent, { refresh: true });
       if (!fresh.installed || !fresh.loggedIn) throw httpError(400, fresh.message);
     }
   }
@@ -811,7 +847,7 @@ app.post('/api/projects/:id/run', wrap(async (req) => {
  * A message from the owner in the chat. It starts the agent in the project's current conversation (or a new
  * conversation), or, while the agent is busy, it waits in the queue for its turn.
  */
-app.post('/api/projects/:id/chat', wrap(async (req) => {
+app.post('/api/projects/:id/chat', wrap(async (req, res) => {
   const p = requireProject(req.params.id);
   const message = String(req.body?.message ?? '').trim();
   if (!message) throw httpError(400, 'Write a message first.');
@@ -820,6 +856,8 @@ app.post('/api/projects/:id/chat', wrap(async (req) => {
   if (!activeRunId(p.id)) await ensureAgentReady(p);
   const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
+  // feat/agent-stand-in: accepted, but it waits until its agent is back (or another agent can take it).
+  if (r.status === 'waiting') res.status(202);
   return r;
 }));
 
@@ -1511,6 +1549,10 @@ try {
 
 recoverInterruptedRuns();
 startScheduler();
+// feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can
+// take them, and gives idle projects back to their own agent. Its first look is now, after the interrupted runs were
+// recovered.
+startAvailabilityWatcher({ releaseWaiting: (projectId) => !activeRunId(projectId) && releaseWaitingForAgent(projectId), swapHomeIdle: swapHomeIfIdle });
 const dailyBackup = () => {
   try {
     backupDatabaseIfDue();

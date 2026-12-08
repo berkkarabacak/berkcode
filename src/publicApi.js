@@ -12,6 +12,8 @@ import { recentConversations } from './conversations.js';
 import { repeatLimit } from './stuck.js';
 import { SERVER_MODE } from './serverMode.js';
 import { getTaskLevels, paidAgentStatus, taskLevelFacts } from './taskLevels.js';
+// feat/agent-stand-in: agents out of usage or credit, and the projects another agent works on meanwhile.
+import { availabilityFacts, outageText, projectsOnStandIn, reasonWords, standInText } from './availability.js';
 
 export const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
 export const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
@@ -31,10 +33,33 @@ export function filesChanged(changed) {
   return Object.keys(out).length ? out : 'none';
 }
 
-const readiness = (s) =>
-  s
-    ? drop({ ready: Boolean(s.installed && s.loggedIn), default_model: s.preferredModel, models: s.models?.map((m) => m.id), problem: s.installed && s.loggedIn ? undefined : s.message })
-    : { ready: false };
+/**
+ * feat/agent-stand-in: whether the agent takes new work now. When it does not: why, when it is back, and which agent
+ * takes the new work of its projects meanwhile (none: their messages wait).
+ */
+function availabilityOf(fact) {
+  if (!fact || fact.available) return { available: true };
+  return drop({
+    available: false,
+    unavailable_reason: reasonWords(fact.reason),
+    available_again_at: fact.until,
+    takes_new_work_instead: fact.takes_new_work_instead,
+  });
+}
+const outProblem = (agent, fact) =>
+  fact && !fact.available ? `${outageText(agent, { ...fact, until: fact.until && Date.parse(fact.until) }, null)}.` : undefined;
+
+const readiness = (agent, s, fact) => {
+  if (!s) return { ready: false, ...availabilityOf(fact) };
+  const signedIn = Boolean(s.installed && s.loggedIn);
+  return drop({
+    ready: signedIn && (fact?.available ?? true),
+    default_model: s.preferredModel,
+    models: s.models?.map((m) => m.id),
+    problem: signedIn ? outProblem(agent, fact) : s.message,
+    ...availabilityOf(fact),
+  });
+};
 
 /** The read model behind the MCP status tool. */
 export async function statusFacts({ includeTaskLevels = false } = {}) {
@@ -45,13 +70,16 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
     checkOpenRouterKey(), needsOpenRouterModels ? listOpenRouterModels().catch(() => null) : null,
   ]);
   const projects = listProjects();
+  const facts = Object.fromEntries(availabilityFacts().map((fact) => [fact.agent, fact]));
   return {
     app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
-    codex: readiness(codex),
-    kimi: readiness(kimi),
-    antigravity: { ...readiness(antigravity), ...drop({ thinking_levels: antigravity?.thinkingLevels?.map(({ id }) => id), default_effort: antigravity?.defaultEffort }) },
+    codex: readiness('codex', codex, facts.codex),
+    kimi: readiness('kimi', kimi, facts.kimi),
+    antigravity: { ...readiness('antigravity', antigravity, facts.antigravity), ...drop({ thinking_levels: antigravity?.thinkingLevels?.map(({ id }) => id), default_effort: antigravity?.defaultEffort }) },
     claude: drop({
-      ready: Boolean(getSetting('api_key')),
+      ready: Boolean(getSetting('api_key')) && facts.claude.available,
+      problem: outProblem('claude', facts.claude),
+      ...availabilityOf(facts.claude),
       default_model: getSetting('default_model'),
       models: claudeModels?.models?.map((m) => m.id),
       spent_this_month_usd: round2(monthCost()),
@@ -59,8 +87,9 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       paused_by_cap: budgetPaused() || undefined,
     }),
     openrouter: drop({
-      ready: openrouter.ok && !budgetPaused('openrouter'),
-      problem: openrouter.ok ? undefined : openrouter.message,
+      ready: openrouter.ok && !budgetPaused('openrouter') && facts.openrouter.available,
+      problem: openrouter.ok ? outProblem('openrouter', facts.openrouter) : openrouter.message,
+      ...availabilityOf(facts.openrouter),
       default_model: openRouterModels?.default_model,
       models: openRouterModels?.models.map((m) => m.id),
       spent_this_month_usd: openRouterMonthCost(),
@@ -76,6 +105,8 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       same_step_times_in_a_row: repeatLimit() || 'off',
     },
     projects: projects.length,
+    // feat/agent-stand-in: the projects whose own agent is out, with the agent that does their work meanwhile.
+    projects_on_stand_in: projectsOnStandIn(),
     working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
       id: w.project_id,
       name: w.project,
@@ -85,6 +116,9 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
   };
 }
 
+/** feat/agent-stand-in: the project's own agent, when another agent does its work now. */
+const homeAgent = (p) => (p.home_agent && p.home_agent !== p.agent ? p.home_agent : undefined);
+
 /** The read model behind the MCP list_projects tool. */
 export function projectListFacts(helpers) {
   return listProjects().map((p) => {
@@ -93,6 +127,7 @@ export function projectListFacts(helpers) {
       id: p.id,
       name: p.name,
       agent: p.agent,
+      home_agent: homeAgent(p),
       model: p.agent === 'openrouter' ? p.model || s.last_run?.model : undefined,
       github_repo: p.github_repo ?? undefined,
       github_base: p.github_base ?? undefined,
@@ -115,6 +150,10 @@ export function projectFacts(p, helpers, { includeQueueText = true, initializeMe
     id: p.id,
     name: p.name,
     agent: p.agent,
+    home_agent: homeAgent(p),
+    agent_note: standInText(p) ?? undefined,
+    // feat/agent-stand-in: the task level it was made for (its agent and backup take its work first when it is out).
+    task_level: p.task_level || undefined,
     model: p.model || (p.agent === 'openrouter' ? s.last_run?.model : undefined),
     effort: p.effort || undefined,
     github_repo: p.github_repo ?? undefined,
@@ -179,6 +218,7 @@ async function overview() {
       started_by: w.started_by_label,
       queued_messages: w.queued,
     })),
+    projects_on_stand_in: status.projects_on_stand_in,
     queued_messages: Object.fromEntries(listProjects().map((p) => [p.id, queuedMessages(p.id).length])),
   };
 }

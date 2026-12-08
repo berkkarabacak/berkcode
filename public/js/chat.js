@@ -3,11 +3,16 @@
 import {
   $, $$, esc, md, api, toast, attempt, confirmModal, fmtTime, fmtDuration, fmtCost, agentLabel, agentAvatar, agentBadge, icon, state, isSubscription,
 } from './util.js';
+// feat/agent-stand-in: another agent may do the project's work while its own is out of usage or credit.
+import { answeredNote, onStandIn, ownAgent, waitsForAgent } from './availability.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
-/** App notes worth showing in the conversation; the other system lines are bookkeeping. */
-const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|^The app restarted during this run|plan is done|schedule was paused/i;
+/**
+ * App notes worth showing in the conversation; the other system lines are bookkeeping. feat/agent-stand-in: another
+ * agent does the project's new work, or its own agent takes (or took) the work back.
+ */
+export const SHOWN_SYSTEM = /^Starting a fresh|^Saved to GitHub:|^The app restarted during this run|plan is done|schedule was paused|does this project's new work|t(?:akes|ook) this project's work back/i;
 
 let view = null;
 
@@ -168,8 +173,11 @@ export function composerChoicesHtml(project, info = null) {
   const options = models.map((m) => `<option value="${esc(m.id)}"${m.id === current ? ' selected' : ''}>${esc(modelDisplayName(project.agent, m))}</option>`);
   if (!current) options.unshift(`<option value="" selected>${esc(agentLabel(project.agent))} default</option>`);
   const effort = effortDetails(project, info, current);
-  return `<span class="composer-choice model-choice"><select id="composer-model" aria-label="Model" title="Choose ${esc(agentLabel(project.agent))} model"${info ? '' : ' disabled'}>${options.join('')}</select>${icon('chevron', 12)}</span>
-    ${effort ? `<span class="composer-choice effort-choice"><select id="composer-effort" aria-label="Thinking effort" title="Choose thinking effort">${effort.levels.map((level) => `<option value="${level}"${level === effort.selected ? ' selected' : ''}>${EFFORT_LABELS[level]}</option>`).join('')}</select>${icon('chevron', 12)}</span>` : ''}`;
+  // feat/agent-stand-in: the choices are for the project's own agent; another agent standing in keeps its own.
+  const away = onStandIn(project);
+  const awayTitle = away ? `${agentLabel(project.agent)} does this project's work instead of ${agentLabel(ownAgent(project))} for now. Choose ${agentLabel(ownAgent(project))}'s model and thinking in Setup.` : '';
+  return `<span class="composer-choice model-choice"><select id="composer-model" aria-label="Model" title="${esc(awayTitle || `Choose ${agentLabel(project.agent)} model`)}"${info && !away ? '' : ' disabled'}>${options.join('')}</select>${icon('chevron', 12)}</span>
+    ${effort ? `<span class="composer-choice effort-choice"><select id="composer-effort" aria-label="Thinking effort" title="${esc(awayTitle || 'Choose thinking effort')}"${away ? ' disabled' : ''}>${effort.levels.map((level) => `<option value="${level}"${level === effort.selected ? ' selected' : ''}>${EFFORT_LABELS[level]}</option>`).join('')}</select>${icon('chevron', 12)}</span>` : ''}`;
 }
 
 function sessionSummary(project) {
@@ -177,7 +185,8 @@ function sessionSummary(project) {
   const minutes = project.limits ? project.limits.maxMinutes : project.max_minutes ?? state.settings?.default_max_minutes ?? 60;
   const stepText = steps ? `${steps} step${Number(steps) === 1 ? '' : 's'}` : 'No step limit';
   const timeText = minutes ? `${minutes} min` : 'No time limit';
-  return `${agentLabel(project.agent)} · ${stepText} · ${timeText} per session`;
+  const who = onStandIn(project) ? `${agentLabel(project.agent)} (instead of ${agentLabel(ownAgent(project))} for now)` : agentLabel(project.agent);
+  return `${who} · ${stepText} · ${timeText} per session`;
 }
 
 export function composerHtml(project, isNew) {
@@ -396,11 +405,18 @@ function filesHtml(changed) {
   return `<div class="files">${items.join('')}</div>`;
 }
 
+/** feat/agent-stand-in: "Kimi answered because ChatGPT is out of usage." on a turn another agent did. */
+function answeredHtml(run) {
+  const own = ownAgent(view.project);
+  const note = answeredNote(run.agent, own, state.agentsAvailability?.[own], { running: run.status === 'running' });
+  return note ? `<div class="end-note">${esc(note)}</div>` : '';
+}
+
 function renderTurnEnd(turn) {
   const r = turn.run;
   const starter = r.user_message ? `<span class="end-started">Started by ${esc(r.started_by_label ?? 'Not recorded')}</span>` : '';
   if (r.status === 'running') {
-    turn.end.innerHTML = starter ? `<div class="end-row running">${starter}</div>` : '';
+    turn.end.innerHTML = (starter ? `<div class="end-row running">${starter}</div>` : '') + answeredHtml(r);
     return;
   }
   const agent = r.agent ?? view.project.agent;
@@ -435,6 +451,7 @@ function renderTurnEnd(turn) {
     </div>
     ${github?.error ? `<div class="end-error">Not saved to GitHub: ${esc(github.error)}</div>` : githubLinks.length ? `<div class="end-note">Saved to GitHub: ${githubLinks.join(' · ')}</div>` : ''}
     ${r.error && !['success', 'stopped', 'interrupted', 'limit_reached'].includes(r.status) ? `<div class="end-error">${esc(r.error)}</div>` : ''}
+    ${answeredHtml(r)}
     ${r.agent_note ? `<div class="end-note">The agent did not write a progress note, so the app added one to the project's memory.</div>` : ''}
     <div class="end-files" hidden>${filesHtml(r.changed_files)}</div>`;
   turn.end.querySelector('[data-files]')?.addEventListener('click', () => {
@@ -498,7 +515,7 @@ function renderWorking() {
     const el = $('.working-time', box);
     if (el) el.textContent = fmtDuration(Date.now() - since);
   };
-  box.innerHTML = `<div class="working"><span class="spinner"></span><span>${agentLabel(view.project.agent)} is working</span><span class="working-time"></span></div>`;
+  box.innerHTML = `<div class="working"><span class="spinner"></span><span>${agentLabel(turn.run.agent ?? view.project.agent)} is working</span><span class="working-time"></span></div>`;
   tick();
   view.timer = setInterval(tick, 1000);
 }
@@ -514,10 +531,14 @@ function renderQueue() {
     box.innerHTML = '';
     return;
   }
-  const label = agentLabel(view.project.agent);
+  const label = agentLabel(activeTurn()?.run.agent ?? view.project.agent);
   const held = items.filter((m) => m.held_reason).length;
   const waiting = items.length - held;
-  const sub = !waiting
+  // feat/agent-stand-in: messages that wait for an agent to be back start by themselves.
+  const forAgent = items.filter(waitsForAgent).length;
+  const sub = !waiting && forAgent === held
+    ? `They start by themselves when ${agentLabel(ownAgent(view.project))} is back, or when another agent can take them.`
+    : !waiting
     ? 'Not sent yet. Send them when you are ready, or remove them.'
     : view.project.active_run_id
       ? `${label} gets them one at a time, each when it finishes its current reply.`
@@ -597,7 +618,7 @@ function renderComposerState() {
   if (!view?.writable) return;
   const input = $('#composer-input', view.el);
   if (!input) return;
-  const label = agentLabel(view.project.agent);
+  const label = agentLabel(activeTurn()?.run.agent ?? view.project.agent);
   const busy = Boolean(view.project.active_run_id);
   const isNew = view.conversationId === 'new';
   input.placeholder = busy ? `${label} is working. Add a message to the queue…` : isNew ? `Tell ${label} what to do…` : `Reply to ${label}…`;

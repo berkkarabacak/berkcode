@@ -1,7 +1,7 @@
 import { Cron } from 'croner';
 import { listProjects, getProject, budgetPaused, AGENTS, projectRunBlock } from './projects.js';
 import { getSetting, setSetting } from './settings.js';
-import { startRun, activeRunCount } from './runner.js';
+import { startRun, activeRunCount, releaseWaitingForAgent } from './runner.js';
 import { emit } from './events.js';
 import { db, checkpoint } from './db.js';
 
@@ -17,9 +17,14 @@ export function describeInterval(minutes) {
   return hours === 1 ? 'Every hour' : `Every ${hours} hours`;
 }
 
-/** The monthly API budget pause only applies to agents billed per use. */
+/**
+ * The monthly API budget pause only applies to agents billed per use. feat/agent-stand-in: when another agent may
+ * take the work, the run is decided by startRun instead (another agent, or it waits without a session row). Turned
+ * off, a project another agent still works on counts as its own agent's (it goes back to it).
+ */
 function blockedByBudget(project) {
-  return AGENTS[project.agent]?.billing === 'api' && budgetPaused(project.agent);
+  const agent = project.home_agent || project.agent;
+  return !getSetting('auto_stand_in') && AGENTS[agent]?.billing === 'api' && budgetPaused(agent);
 }
 
 function parseTime(time) {
@@ -100,8 +105,14 @@ function fire(projectId) {
   const project = getProject(projectId);
   if (!project?.enabled || blockedByBudget(project)) return;
   try {
+    // feat/agent-stand-in: messages that waited for an agent go first once one can take them.
+    if (releaseWaitingForAgent(projectId)) {
+      console.log(`Scheduled run for project "${project.name}": its waiting messages go first.`);
+      return;
+    }
     console.log(`Scheduled run for project "${project.name}".`);
-    startRun(projectId, 'schedule');
+    const r = startRun(projectId, 'schedule');
+    if (r.status === 'waiting') console.log(`Scheduled run for project "${project.name}" not started: ${r.note}`);
   } catch (err) {
     console.error(`Scheduled run for project ${projectId} failed to start:`, err.message);
   }

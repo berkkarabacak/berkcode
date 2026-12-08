@@ -15,6 +15,13 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const fixture = (name) => path.join(root, 'test', 'fixtures', name);
+const fakeAgentCommands = {
+  RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, fixture('fake-codex.mjs')]),
+  RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, fixture('fake-kimi.mjs')]),
+  RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, fixture('fake-agy.mjs')]),
+  RUNNER_CLAUDE_CLI: fixture('fake-claude.mjs'),
+};
 const model = 'deepseek/deepseek-v4.1-flash-1017';
 const cheap = 'fixture/cheap-tools';
 const key = 'sk-or-fixture-key-never-used-outside-tests';
@@ -204,7 +211,9 @@ before(async () => {
   child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
     cwd: root,
     env: { ...process.env, RUNNER_DATA_DIR: data, RUNNER_PROJECTS_DIR: path.join(temp, 'projects'), RUNNER_SERVER: '',
-      RUNNER_LAUNCHER: '', RUNNER_OPENROUTER_BASE_URL: `http://127.0.0.1:${fake.address().port}/api/v1` },
+      RUNNER_LAUNCHER: '', RUNNER_OPENROUTER_BASE_URL: `http://127.0.0.1:${fake.address().port}/api/v1`,
+      // feat/agent-stand-in: these tests are about OpenRouter alone, so no other agent takes its work; never a real CLI.
+      RUNNER_AUTO_STAND_IN: 'off', ...fakeAgentCommands },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
@@ -433,10 +442,21 @@ test('OpenRouter explains HTTP failures without printing the response body', asy
     const p = await project(`OpenRouter HTTP ${status}`);
     const task = `Test HTTP ${status}`;
     const { run } = await ended(await chat(p, task));
-    assert.equal(run.status, 'failed');
+    // feat/agent-stand-in: out of credit is not a failure: OpenRouter takes no new work for a while.
+    assert.equal(run.status, status === 402 ? 'limit_reached' : 'failed');
     assert.match(run.error, message);
     assert.equal(run.cost_usd, null);
     assert.equal(requestCount(task), attempts);
+    if (status === 402) {
+      assert.equal((await call('GET', `/api/projects/${p.id}`)).consecutive_failures, 0);
+      const database = new DatabaseSync(path.join(data, 'app.db'));
+      try {
+        assert.equal(database.prepare("SELECT reason FROM agent_holds WHERE agent = 'openrouter'").get()?.reason, 'credit');
+        database.exec("DELETE FROM agent_holds WHERE agent = 'openrouter'");
+      } finally {
+        database.close();
+      }
+    }
   }
   assert.equal(output.includes(key), false);
 });

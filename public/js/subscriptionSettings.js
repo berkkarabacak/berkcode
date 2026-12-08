@@ -3,6 +3,8 @@ import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { pageRow, settingRow, settingsSection } from './settingsUi.js';
 import { showAccountSettings } from './accounts.js';
 import { createLoginPanels, loginButton, loginDetails } from './agentLogin.js';
+// feat/agent-stand-in: the agent's Availability row and "Turn back on now".
+import { availabilityBoxHtml } from './availabilityUi.js';
 
 const cli = {
   chatgpt: {
@@ -20,13 +22,13 @@ const notes = {
   antigravity: 'Use it for your own work only: Google does not allow sharing one plan with other people.',
 };
 
-export function subscriptionSettingsHtml(page) {
+export function subscriptionSettingsHtml(page, context = {}) {
   const { agent } = SETTINGS_PAGES[page];
   return {
     actions: `<button type="button" id="${agent}-check">Check again</button>`,
     content: `<div>
       ${notes[page] ? `<p class="settings-note">${esc(notes[page])}</p>` : ''}
-      ${settingsSection('Status', `<div id="${agent}-info" aria-live="polite"><p class="settings-note">Checking…</p></div><div id="${agent}-actions"></div><div id="setting-agent-setup" tabindex="-1" data-main-sign-in></div>`)}
+      ${settingsSection('Status', `<div id="${agent}-info" aria-live="polite"><p class="settings-note">Checking…</p></div>${availabilityBoxHtml(page, agent, context)}<div id="${agent}-actions"></div><div id="setting-agent-setup" tabindex="-1" data-main-sign-in></div>`)}
       ${settingsSection('Accounts', `<div id="setting-accounts" tabindex="-1"><div id="${agent}-accounts"></div></div>`)}
     </div>`,
   };
@@ -127,4 +129,6 @@ export function wireSubscriptionSettings(root, page, { serverMode, loadAgent, on
 
   button.onclick = () => show(true);
   show(false);
+  // feat/agent-stand-in: after "Turn back on now", check again, so the accounts no longer show as resting.
+  return () => show(true);
 }

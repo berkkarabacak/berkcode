@@ -47,4 +47,6 @@ export const AGENT_PROBLEMS = {
   install: 'is not installed',
   signin: 'is not signed in',
   usage: 'has no accounts with usage left',
+  // feat/agent-stand-in: Claude or OpenRouter ran out of credit (src/availability.js holds it for a while).
+  credit: 'is out of credit',
 };

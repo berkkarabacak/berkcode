@@ -170,6 +170,12 @@ checks (the "CI" workflow) is brought to this server by itself.
   - Go back: `git -C /opt/agent-runner checkout <commit> && /opt/agent-runner/deploy/run.sh`.
   - Back to the newest: `git -C /opt/agent-runner checkout main && git -C /opt/agent-runner pull && /opt/agent-runner/deploy/run.sh`.
   - Newer versions only add database tables and columns, so going back is safe.
+  - Going back to a version from before 7 December 2026 (before agents could do each other's work): a project that
+    another agent was working on stays on that agent, and messages waiting for an agent ("Waiting for …") stay held.
+    Send them with **Send** in the project's queue. To put the projects back on their own agent first (app stopped):
+    `UPDATE projects SET agent = home_agent, model = home_model, effort = home_effort, home_agent = NULL,
+    home_model = NULL, home_effort = NULL, stand_in_since = NULL, session_id = NULL, session_account_id = NULL,
+    runs_on_session = 0 WHERE home_agent IS NOT NULL;` in `data/app.db`.
 - **Changing a setting:** run `deploy/run.sh` with it, for example `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`;
   it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).

@@ -13,6 +13,10 @@ const DISALLOWED_TOOLS = [
   'EnterWorktree', 'ExitWorktree', 'SendMessage', 'ListAgents', 'DesignSync', 'Workflow',
 ];
 const FATAL_API_ERRORS = new Set(['authentication_failed', 'billing_error', 'model_not_found', 'oauth_org_not_allowed', 'account_on_hold']);
+// feat/agent-stand-in: what kind of problem a fatal error is: 'credit', 'auth', 'model' or 'other'.
+const AUTH_API_ERRORS = new Set(['authentication_failed', 'authentication_error', 'permission_error', 'oauth_org_not_allowed', 'account_on_hold']);
+export const errorKindOf = (apiError) =>
+  apiError === 'billing_error' ? 'credit' : AUTH_API_ERRORS.has(apiError) ? 'auth' : apiError === 'model_not_found' ? 'model' : 'other';
 
 function explainApiError(code, model) {
   switch (code) {
@@ -187,6 +191,8 @@ export async function runClaudeConversation({ ctx, projectId, folder, limits, pr
   if (r.apiError && FATAL_API_ERRORS.has(r.apiError)) {
     out.fatal = true;
     out.error = explainApiError(r.apiError, limits.model);
+    // feat/agent-stand-in: out of credit takes Claude off new work for a while (src/availability.js).
+    out.errorKind = errorKindOf(r.apiError);
   } else if (!main || outcomeOf(main) === 'error') {
     out.error =
       explainApiError(r.apiError, limits.model) ||

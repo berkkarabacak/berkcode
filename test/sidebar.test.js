@@ -37,3 +37,37 @@ test('project indicators prioritize work, waiting messages, failed outcomes, and
   assert.equal(projectIndicator({ agent: 'openrouter' }, null, {}).kind, 'unavailable');
   assert.equal(projectIndicator({ agent: 'claude' }, null, { has_api_key: true }), null);
 });
+
+// feat/agent-stand-in: a hollow amber ring while the project's own agent is out of usage or credit.
+test('a project whose agent is out shows the resting ring above a failed session', () => {
+  const until = Date.now() + 3 * 3_600_000;
+  const out = { codex: { agent: 'codex', available: false, reason: 'usage', until: new Date(until).toISOString(), until_known: true, takes_new_work_instead: 'kimi' } };
+  const project = { agent: 'codex', last_run: { status: 'failed' } };
+  const resting = projectIndicator(project, null, {}, out);
+  assert.equal(resting.kind, 'resting');
+  assert.equal(resting.label, 'ChatGPT is out of usage; Kimi takes its new work');
+  // Work in progress and messages ready to go still come first; without availability nothing changes.
+  assert.equal(projectIndicator({ ...project, active_run_id: 3 }, null, {}, out).kind, 'working');
+  assert.equal(projectIndicator({ ...project, queued: [{}] }, null, {}, out).kind, 'queued');
+  assert.equal(projectIndicator(project, null, {}).kind, 'failed');
+  assert.equal(projectIndicator(project, null, {}, { codex: { agent: 'codex', available: true } }).kind, 'failed');
+
+  // Another agent does the project's work for now.
+  const away = { agent: 'kimi', home_agent: 'codex' };
+  assert.deepEqual(projectIndicator(away, null, {}, out), { kind: 'resting', label: 'ChatGPT is out of usage; Kimi is doing its new work' });
+  assert.equal(projectIndicator(away, null, {}, {}).label, "Kimi is doing ChatGPT's work until ChatGPT takes it back");
+
+  // Messages that wait for the agent to be back (they start by themselves) do not count as ready to go.
+  const waiting = { agent: 'codex', queued: [{ held_reason: 'Waiting for ChatGPT: out of usage until today 21:00.' }] };
+  const noOne = { codex: { ...out.codex, takes_new_work_instead: null } };
+  assert.match(projectIndicator(waiting, null, {}, noOne).label, /^ChatGPT is out of usage; messages wait until /);
+  assert.equal(projectIndicator(waiting, null, {}, {}).label, 'Waiting for ChatGPT: out of usage until today 21:00.');
+  // A message the owner stopped is not one of them.
+  assert.equal(projectIndicator({ agent: 'codex', queued: [{ held_reason: 'Stopped' }] }, null, {}, {}), null);
+
+  assert.match(projectIndicator(project, null, {}, noOne).label, /^ChatGPT is out of usage; new messages wait until /);
+  assert.match(projectIndicator(project, null, { auto_stand_in: false }, out).label, /^ChatGPT is out of usage; sessions cannot start until /);
+  const credit = { openrouter: { agent: 'openrouter', available: false, reason: 'credit', until: new Date(until).toISOString() } };
+  assert.equal(projectIndicator({ agent: 'openrouter' }, null, { openrouter_key_masked: 'sk-…' }, credit).label,
+    'OpenRouter is out of credit; new messages wait until it is back');
+});

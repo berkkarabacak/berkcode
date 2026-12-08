@@ -91,7 +91,8 @@ counts. Run lists default to 20 sessions and allow at most 100. Usage periods ar
   - `/memories/progress.md`: a note per session;
   - `/memories/decisions.md`, and notes in `/memories/notes/`.
 
-  Choose `codex` (ChatGPT), `kimi`, `antigravity`, `claude` or `openrouter` when creating a project. The project keeps that agent.
+  Choose `codex` (ChatGPT), `kimi`, `antigravity`, `claude` or `openrouter` when creating a project. The project keeps that agent,
+  except while it is out of usage or credit: then another agent may do its work for a while (section 3).
 - **The agents** are full coding agents. Inside their project folder they read and write files and run commands:
   builds, tests, git, package installs.
   - On the desktop app they work on Windows. The OpenRouter shell uses cmd.exe there. On the web version they work on Linux.
@@ -126,7 +127,9 @@ Give `create_project` a `level` to use the owner's choices in **Settings → Tas
 - **Easy.** Small fixes, text changes, tests and simple checks.
 
 `status` shows the choices in `task_levels`, with the model, effort, backup and readiness for each level.
-If the chosen agent is unavailable, the app uses its ready backup with that agent's defaults.
+If the chosen agent is unavailable, the app uses its ready backup with that agent's defaults. `effective_agent`
+says which agent a new project at that level gets now, `backup_ready` whether the backup could take over, and
+`main_available_again_at` when an agent that is out of usage or credit is expected back.
 You can override the model or effort in your call. Give `agent` instead of `level` when the user asks for a specific agent.
 
 | | ChatGPT (`codex`) | Kimi (`kimi`) | Antigravity (`antigravity`) | Claude (`claude`) | OpenRouter (`openrouter`) |
@@ -138,6 +141,42 @@ When giving an agent directly, leave `model` out for its default. For OpenRouter
 offers them (default `high`; a level the model does not have falls back to the model's own default). Higher levels
 are slower and use more of the subscription's limits. Antigravity uses the CLI's current model and thinking level by default. Check `status` for the available Antigravity model IDs and thinking levels.
 
+### When an agent runs out of usage or credit
+
+- **Out** means:
+  - ChatGPT, Kimi or Antigravity: every signed-in account has used up its usage for now;
+  - Claude or OpenRouter: the monthly cap is reached, or the provider says there is no credit. After no credit the
+    app tries that agent again after 6 hours (longer if it happens again within a day), or earlier when the owner
+    presses **Turn back on now** or OpenRouter's key shows spending left again.
+- **An agent that is out takes no new work.** Another agent does its projects' new work meanwhile:
+  - first the level's agent and its backup (for a project made with a `level`);
+  - then the owner's order in Settings → Task levels: ChatGPT, Antigravity, Kimi by default. Claude and OpenRouter
+    cost money, so they only take over when the owner adds them to that order or chose them for the project's level.
+  - The owner can turn this off; then the project's own agent keeps all its work.
+- **The other agent continues the same conversation** with a hand-over of the recent messages. The memory, the
+  limits and, for a GitHub project, the chat's branch and pull request stay the same.
+- **The project's own agent takes its work back by itself** once it has been available for 10 minutes and the
+  other agent has had the work for 30 minutes (at once after **Turn back on now**): an idle project within a minute,
+  a busy one at its next session. Its next session continues the same conversation with a hand-over.
+- **A request cut off in the middle** (the agent ran out while it worked) goes to the front of the queue. Another
+  agent finishes it, told to check what was already done. Its ticket follows it: `wait_for_reply` with the same
+  ticket gets the reply.
+- **When no agent can take the work now**, a message waits: `send_message` answers at once with
+  `waiting_for_agent` and a ticket. It starts by itself, in order, when the agent is back or another agent can take
+  it. **Never send it again.** `run_now` answers `waiting` and starts nothing, also not later: call it again after
+  `until`.
+- **What you see:**
+  - `status`: an agent that is out has `ready: false`, `available: false`, `unavailable_reason` ("out of usage",
+    "monthly cap reached" or "out of credit"), `available_again_at` and `takes_new_work_instead` (none: messages
+    wait). `projects_on_stand_in` lists the projects another agent works on now, with their own `home_agent`.
+  - `list_projects` and `get_project`: `agent` is the agent doing the work now, `home_agent` the project's own agent
+    while another one stands in; `get_project` says it in `agent_note`, and shows `task_level` for a project made
+    with a `level` (that level's agent and backup take its work first).
+  - A reply from another agent has `agent` and a `note` that says why; so does `wait_for_reply` with the project when
+    another agent did the last session.
+  - `create_project` with an agent that is out says in `note` who does the work until it is back, or that messages
+    wait.
+
 ## 4. The tools
 
 `project` is a project's id, or its name (a unique part of the name works too). When two projects share a name, use the
@@ -147,8 +186,8 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
-| `status` | Task levels, agent readiness and models, monthly spending and caps, and who is working | none |
-| `list_projects` | Project IDs, names, agents, OpenRouter models, queues, schedules and last sessions | none |
+| `status` | Task levels, agent readiness and models, which agents are out of usage or credit (and until when), monthly spending and caps, projects another agent works on, and who is working | none |
+| `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules and last sessions | none |
 | `get_project` | Agent, folder, limits, plan steps, queue and recent conversations for one project | `project` |
 | `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
@@ -162,6 +201,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 | `run_now` | A session on the standing task (what the schedule would do: continue the plan), waited for like `send_message` | `project`, [`wait_seconds`] |
 | `set_schedule` | Turns the schedule on or off, or changes it | `project`, [`on`, `schedule`] |
 | `set_limits` | Changes the steps and minutes per session (0: no limit; `"default"`: the app's setting). A session that is working keeps its old limits | `project`, [`steps` (0 to 500), `minutes` (0 to 1440)] |
+| `publish` | GitHub projects: saves and pushes the folder's changes to the chat's branch and opens a pull request if needed. Use it after `undo`, a publishing failure, or edits made outside a session | `project`, [`conversation_id` (the chat to use when the folder is clean; default: the checked-out chat)] |
 | `undo` | Puts the folder back to how it was before a session. Later changes are lost; memory stays | `project`, `session_id`, `confirm: true` |
 | `delete_project` | Deletes a project: its schedule, sessions, memory and queue. The folder stays unless `delete_files`; even then only a folder the app made itself is deleted (the web version, or `create_project` without `folder`), never one chosen for the project. Answers `files`: `"deleted"` or `"kept at <folder>"`. While its agent works or messages wait in its queue, nothing is deleted: `deleted: false`, with `reason` and `next` | `project`, `confirm_name` (its exact name), [`delete_files` (default false)] |
 
@@ -176,7 +216,10 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 
 ### What a reply looks like
 
-`send_message`, `wait_for_reply` and `run_now` answer with a `status`:
+`send_message`, `wait_for_reply` and `run_now` answer with a `status`. An answer about a message or a session names its
+`ticket`, also when it is final. When the agent runs out in the middle of a request and another agent finishes it, a call
+that is still waiting follows it: its answer is the other agent's reply (or `waiting_for_agent`), not the first
+agent's `limit_reached`.
 
 | `status` | Meaning | What to do |
 |---|---|---|
@@ -184,22 +227,25 @@ Times are in the project's time zone (Europe/Istanbul unless changed in the app)
 | `working` | Not done within `wait_seconds`. `latest_message` and `tool_calls_so_far` show progress; the whole reply comes with `done`. | `wait_for_reply` with the `ticket`. |
 | `queued` | The message waits behind others (`position_in_queue`). | `wait_for_reply` with the `ticket`. |
 | `held` | The queued message was held after a stop or a failure. | `queue` with `send_held` (and `item_id`), then `wait_for_reply` with the same ticket. |
+| `waiting_for_agent` | The project's agent is out of usage or credit and no other agent can take the message now. `until` says when the agent is expected back. Not final: it starts by itself. `send_message` returns this at once instead of waiting. | Never send it again. Carry on with other work, and `wait_for_reply` with the same ticket later. |
+| `waiting` | (`run_now`) No agent can do a session now. Nothing was started, and it does not start by itself. | Call `run_now` again after `until`. |
 | `stopped`, `failed`, `limit_reached` | The session ended before the reply was complete. `session.error` says why. | See section 7. |
 | `removed` | Taken out of the queue (by someone in the app, or with `queue`) before the agent got it. | Send it again if it is still wanted. |
-| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. | Continue. |
+| `idle` | (`wait_for_reply` with a project) The agent has nothing left to do: `last_message`, `last_reply` (its final message, like `reply`), `session`. When another agent did that last session, `agent` and `note` say so, as in a reply. `held_messages` counts messages held after a stop or a failure; `waiting_for_agent` counts messages that wait for an agent to be back (they start by themselves, and `note` says so). | Continue. Never send the waiting ones again. |
 | `gone`, `unknown` | The project was deleted, or the message cannot be found. | `list_projects`, `get_conversation`. |
 
 `send_to_projects` and `wait_for_reply` with `tickets` return a `results` array in input order. Each known ticket
 uses the statuses above and includes the ticket itself, even when finished. Working and queued entries include
 `latest_message` and `tool_calls_so_far`, with `null` and 0 when there is no progress to show. A message that could
 not be sent or a ticket that was not found has an `error` field. `still_waiting` contains only the working and
-queued tickets. Pass that array as `tickets` in the next call.
+queued tickets (and those waiting for their agent). Pass that array as `tickets` in the next call. A batch call that
+sends messages does not keep waiting for `waiting_for_agent` tickets alone.
 
 A finished reply, from a real session:
 
 ```json
 {
-  "project": "MCP Test", "project_id": 3, "status": "done",
+  "project": "MCP Test", "project_id": 3, "ticket": "t_8a41c27e90", "status": "done",
   "reply": "Created `hello.html` with:\n\n<h1>Hello from the sub-agent</h1>\n\nVerified the file contains exactly the requested heading.",
   "tool_calls": 7,
   "session": { "id": 26, "status": "done", "conversation_id": 26, "duration_seconds": 69, "steps": 7,
@@ -344,7 +390,8 @@ for (;;) {
 | "Kimi Code CLI is not signed in" | Open Settings → Kimi and press **Sign in** for the account. |
 | "not signed in with ChatGPT" or "Codex CLI … is not installed" | Open Settings → ChatGPT and press **Sign in**. On desktop, install Codex CLI there first if needed. |
 | "Antigravity is not signed in" | Open Settings → Antigravity and press **Sign in**. Paste the authorization code or full callback URL into the panel. |
-| "Usage limit reached" (ChatGPT, Kimi or Antigravity) | The account has used up its quota. Tell the user when it resets if the app shows a time. |
+| "Usage limit reached" (ChatGPT, Kimi or Antigravity) | The account has used up its quota. Another agent may finish the request (section 3, "When an agent runs out of usage or credit"): keep waiting with the same ticket. Tell the user when it resets if the app shows a time. |
+| `waiting_for_agent` | The project's agent is out and no other agent can take the message now. It starts by itself; never send it again. `status` shows when the agent is back (`available_again_at`). |
 | "No Claude API key is set" or "The Claude API key was rejected" | The user enters a key in the app: Settings → Claude. |
 | "monthly budget cap reached" | The user can raise the agent’s cap in Settings or wait until next month. |
 | OpenRouter rejected its key, ran out of credit or could not use tools | Check the key under Settings → OpenRouter, check the credit or key limit in OpenRouter, or choose another model in Setup, depending on the error. |

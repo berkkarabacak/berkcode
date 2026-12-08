@@ -418,3 +418,124 @@ test('a number error clears as soon as the value is valid again', async () => {
   assert.equal(input.value, '50');
   assert.equal(status.textContent, '');
 });
+
+// ---------- feat/agent-stand-in: Availability rows, the resting dot and the Task levels order ----------
+
+const inThreeHours = new Date(Date.now() + 3 * 3_600_000).toISOString();
+const outAgents = {
+  codex: { agent: 'codex', available: false, reason: 'usage', until: inThreeHours, until_known: true, takes_new_work_instead: 'kimi', projects: 2 },
+  kimi: { agent: 'kimi', available: true, reason: null, until: null, projects: 1 },
+  claude: { agent: 'claude', available: false, reason: 'cap', until: '2027-01-01T12:00:00.000Z', until_known: true, projects: 1 },
+  openrouter: { agent: 'openrouter', available: false, reason: 'credit', until: inThreeHours, until_known: false, projects: 0 },
+};
+
+test('agent dots rest while an agent is out of usage, credit or its monthly cap', () => {
+  const settings = { has_api_key: true, openrouter_key_masked: 'sk-…' };
+  const signedIn = { codex: { installed: true, loggedIn: true }, kimi: { installed: true, loggedIn: true } };
+  const [state, words] = agentReadiness('codex', settings, signedIn, outAgents);
+  assert.equal(state, 'resting');
+  assert.match(words, /^Out of usage until today \d\d:\d\d$|^Out of usage until tomorrow \d\d:\d\d$/);
+  assert.deepEqual(agentReadiness('claude', settings, signedIn, outAgents), ['resting', 'Monthly cap reached until 1 Jan']);
+  assert.deepEqual(agentReadiness('openrouter', settings, signedIn, outAgents), ['resting', 'Out of credit']);
+  assert.deepEqual(agentReadiness('kimi', settings, signedIn, outAgents), ['ready', 'Ready']);
+  // Setting the agent up comes first; an unchecked CLI still rests when the server says it is out.
+  assert.equal(agentReadiness('codex', settings, { codex: { installed: true, loggedIn: false } }, outAgents)[0], 'needed');
+  assert.equal(agentReadiness('openrouter', { openrouter_key_masked: '' }, {}, outAgents)[0], 'needed');
+  assert.equal(agentReadiness('codex', settings, {}, outAgents)[0], 'resting');
+  // Without the server's facts, the CLI's own flags still show it.
+  assert.deepEqual(agentReadiness('codex', settings, { codex: { installed: true, loggedIn: true, outOfUsage: true } }), ['resting', 'Out of usage']);
+});
+
+test('every agent page has an Availability row with Turn back on now while it is out of usage or credit', () => {
+  const context = { ...desktop, settings: { has_api_key: true, openrouter_key_masked: 'sk-…' }, agentsAvailability: outAgents };
+  for (const { id: agent, page } of AGENTS) {
+    const html = settingsPageHtml(page, context);
+    assert.match(html, new RegExp(`<div data-availability="${agent}">`), page);
+    assert.match(html, /id="setting-availability-description"/, page);
+    assert.equal(new Set(ids(html)).size, ids(html).length, page);
+    assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /stand-in/i, page);
+  }
+  const chatgpt = settingsPageHtml('chatgpt', context);
+  assert.match(chatgpt, /ChatGPT is out of usage until .+\. Kimi takes its new work until then\./);
+  assert.match(chatgpt, /<button type="button" class="small" data-turn-on="codex">Turn back on now<\/button>/);
+  // The monthly cap is the owner's own limit: change the cap instead.
+  const claude = settingsPageHtml('claude', context);
+  assert.match(claude, /Claude reached its monthly cap until .+\. New messages for its projects wait until then\./);
+  assert.match(claude, /href="#\/settings\/claude\/monthly-cap">Change cap</);
+  assert.doesNotMatch(claude, /data-turn-on/);
+  const openrouter = settingsPageHtml('openrouter', context);
+  assert.match(openrouter, /OpenRouter is out of credit \(the app tries again .+\)\. New messages for its projects wait until it is back\./);
+  assert.match(openrouter, /data-turn-on="openrouter"/);
+  assert.match(settingsPageHtml('kimi', context), /It takes new work now\./);
+  assert.match(settingsPageHtml('kimi', desktop), /Not checked yet\./);
+  const off = settingsPageHtml('chatgpt', { ...context, settings: { auto_stand_in: false } });
+  assert.match(off, /ChatGPT is out of usage until .+\. Its sessions cannot start until then\./);
+  for (const word of ['availability', 'turn back on', 'out of usage']) {
+    assert.ok(searchSettings(word, desktop).some(({ page, row }) => page === 'chatgpt' && row === 'availability'), word);
+  }
+});
+
+test('Task levels lets another agent take over, in an order the owner chooses', () => {
+  for (const word of ['out of usage', 'take over', 'in this order']) {
+    assert.ok(searchSettings(word, desktop).some(({ page, row }) => page === 'task-levels' && ['auto-stand-in', 'stand-in-order'].includes(row)), word);
+  }
+  const html = settingsPageHtml('task-levels', desktop);
+  assert.equal(new Set(ids(html)).size, ids(html).length);
+  assert.match(html, /<input type="checkbox" role="switch" name="auto_stand_in" id="auto_stand_in" data-instant-setting[^>]* checked>/);
+  const order = html.match(/<ol class="stand-in-order"[^>]*>(.*?)<\/ol>/s)[1];
+  const rows = [...order.matchAll(/<li class="stand-in-agent( off)?" data-stand-in="(\w+)">/g)].map(([, off, agent]) => [agent, !off]);
+  // Free agents first and on; the paid ones are off until the owner adds them, and say they cost money.
+  assert.deepEqual(rows, [['codex', true], ['antigravity', true], ['kimi', true], ['claude', false], ['openrouter', false]]);
+  assert.equal(order.match(/costs money/g).length, 2);
+  assert.match(order, /data-stand-in="codex">.*?aria-label="Move ChatGPT up" title="Move up" disabled/s);
+  assert.match(order, /aria-label="Move OpenRouter down" title="Move down" disabled/);
+  for (const level of ['hard', 'medium', 'easy']) assert.match(html, new RegExp(`data-task-now="${level}"`));
+  // The words on the page never say "stand-in".
+  assert.doesNotMatch(html.replace(/<[^>]*>/g, ''), /stand-in/i);
+
+  const chosen = settingsPageHtml('task-levels', { ...desktop, settings: { auto_stand_in: false, stand_in_order: '["openrouter","kimi"]' } });
+  assert.doesNotMatch(chosen, /id="auto_stand_in"[^>]* checked/);
+  const chosenRows = [...chosen.matchAll(/<li class="stand-in-agent( off)?" data-stand-in="(\w+)">/g)].map(([, off, agent]) => [agent, !off]);
+  assert.deepEqual(chosenRows, [['openrouter', true], ['kimi', true], ['codex', false], ['antigravity', false], ['claude', false]]);
+});
+
+// feat/agent-stand-in: after "Turn back on now", the agent's page checks again, so its accounts no longer show as resting.
+test('Turn back on now on a ChatGPT, Kimi or Antigravity page checks the agent and its accounts again', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([options.method, url]);
+    return Response.json(url.endsWith('/turn-on') ? { agent: 'kimi', availability: { agent: 'kimi', available: true } } : []);
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.document = { createElement: () => ({ remove() {} }), querySelector: () => ({ append() {} }) };
+  t.after(() => { delete globalThis.document; });
+  // A page of stand-in elements: each selector finds its own element, except the optional install and sign-in buttons.
+  const absent = new Set(['[data-install-agent]', '[data-account-login]']);
+  const element = () => {
+    const found = {};
+    return {
+      isConnected: true, innerHTML: '', dataset: {}, disabled: false,
+      querySelector: (selector) => (absent.has(selector) ? null : (found[selector] ??= element())),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    };
+  };
+  const clicks = [];
+  const root = { ...element(), addEventListener: (type, listener) => { if (type === 'click') clicks.push(listener); } };
+  const checks = [];
+  const loadAgent = async (agent, refresh) => {
+    checks.push([agent, refresh]);
+    return { installed: true, loggedIn: true, version: '1.0.0', models: [] };
+  };
+  wireSettingsPage(root, 'kimi', { ...desktop, loadAgent, onStatus() {}, onRows() {}, refresh: async () => {} });
+  // Wait until the accounts are shown.
+  const accounts = root.querySelector('#kimi-accounts');
+  for (let i = 0; i < 200 && !accounts.innerHTML.includes('agent-account-add'); i++) await new Promise(setImmediate);
+  assert.deepEqual(checks, [['kimi', false]]);
+  const button = { disabled: false, isConnected: true, dataset: { turnOn: 'kimi' } };
+  const click = { target: { closest: (selector) => (selector === '[data-turn-on]' ? button : null) } };
+  for (const listener of clicks) await listener(click);
+  assert.deepEqual(checks, [['kimi', false], ['kimi', true]], 'checked again after Turn back on now');
+  assert.deepEqual(requests.filter(([, url]) => url === '/api/agents/kimi/accounts').length, 2, 'the accounts are read again');
+  assert.ok(requests.some(([method, url]) => method === 'POST' && url === '/api/agents/kimi/turn-on'));
+});
