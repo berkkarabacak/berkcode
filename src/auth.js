@@ -252,6 +252,8 @@ function readCookie(req, name) {
 export const personInfo = (user) => ({
   id: Number(user.id), name: user.name, email: user.email ?? null, role: user.role,
   needs_email: user.role === 'owner' && !user.email,
+  // Settings → Your account: the main owner's new password also removes the access tokens and app connections.
+  main_owner: user.role === 'owner' && Number(mainOwner()?.id) === Number(user.id),
 });
 
 /** Starts a browser session. Without a person it keeps the desktop/OAuth behavior and the old role-string form. */

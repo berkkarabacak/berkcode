@@ -14,6 +14,9 @@ const RESET_ERROR = 'This link has expired or was already used.';
 const SIGNUP_ERROR = 'New accounts need an invite from the owner.';
 const LAST_OWNER_ERROR = 'Subcrew needs at least one owner.';
 const MAIN_OWNER_ERROR = "The main owner of this Subcrew can't be removed or made a Member.";
+// Who may join: "Nobody new" ('closed') turns off sign-up and invite links, also links made before.
+const CLOSED_INVITE_ERROR = 'Who may join is set to Nobody new. Change it to make an invite link.';
+const CLOSED_ERROR = 'This Subcrew is not taking new people right now. Ask the owner.';
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -93,6 +96,10 @@ function signupMade(address, at = Date.now()) {
   signupFailures.set(address, [...(signupFailures.get(address) ?? []), at]);
 }
 
+function refuseWhenClosed() {
+  if (getSetting('signup_mode') === 'closed') throw httpError(403, CLOSED_ERROR);
+}
+
 function meResponse(user) {
   return personInfo(user);
 }
@@ -145,8 +152,11 @@ export function mountAccountRoutes(app) {
     const invites = db.prepare(`SELECT i.id, i.email, i.role, i.created_at, i.expires_at, creator.name AS created_by_name
       FROM invites i LEFT JOIN users creator ON creator.id = i.created_by
       WHERE i.used_at IS NULL AND i.expires_at > ? ORDER BY i.id`).all(at);
+    const mainId = Number(mainOwner()?.id);
     res.set('Cache-Control', 'no-store').json({
-      people: people.map((person) => ({ ...person, invited_by_name: person.invited_by_name ?? '', signed_in: Number(person.signed_in) })),
+      people: people.map((person) => ({
+        ...person, invited_by_name: person.invited_by_name ?? '', signed_in: Number(person.signed_in), main_owner: Number(person.id) === mainId,
+      })),
       invites: invites.map((invite) => ({ ...invite, created_by_name: invite.created_by_name ?? '' })),
       signup_mode: getSetting('signup_mode'),
       me: req.session.user_id,
@@ -157,6 +167,7 @@ export function mountAccountRoutes(app) {
     const email = checkEmail(req.body?.email);
     const role = req.body?.role;
     if (!['owner', 'member'].includes(role)) throw httpError(400, 'Choose owner or member.');
+    if (getSetting('signup_mode') === 'closed') throw httpError(409, CLOSED_INVITE_ERROR);
     checkEmailFree(email);
     if (db.prepare('SELECT COUNT(*) AS n FROM invites WHERE used_at IS NULL AND expires_at > ?').get(now()).n >= 50) {
       throw httpError(400, 'There are already 50 open invites. Remove one before making another.');
@@ -229,6 +240,7 @@ export function mountAccountRoutes(app) {
   }));
 
   app.get('/api/invites/:token', route((req, res) => {
+    refuseWhenClosed();
     const invite = validToken(req, res, 'invites', INVITE_ERROR);
     if (!invite) return;
     const inviter = userById(invite.created_by)?.name ?? 'The owner';
@@ -236,6 +248,7 @@ export function mountAccountRoutes(app) {
   }));
 
   app.post('/api/invites/:token/accept', requireOrigin, route((req, res) => {
+    refuseWhenClosed();
     const invite = validToken(req, res, 'invites', INVITE_ERROR);
     if (!invite) return;
     const name = checkName(req.body?.name);

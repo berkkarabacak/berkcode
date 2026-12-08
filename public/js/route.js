@@ -1,4 +1,4 @@
-import { SETTINGS_PAGES } from './settingsCatalog.js';
+import { MOVED_SETTINGS, SETTINGS_PAGES } from './settingsCatalog.js';
 
 // Which page an address (the part after #) asks for. Kept apart from app.js, so the tests can check every kind of
 // address (test/route.test.js).
@@ -28,7 +28,9 @@ export function parseRoute(hash) {
   const parts = String(hash ?? '').replace(/^#\/?/, '').split('/').filter(Boolean);
   if (!parts.length) return { name: 'home' };
   if (parts[0] === 'settings') {
-    const [, page, row] = parts;
+    // A link from before a row moved to another page (MOVED_SETTINGS) opens the page it is on now.
+    const old = parts.slice(1).join('/');
+    const [page, row] = parts.length <= 3 && Object.hasOwn(MOVED_SETTINGS, old) ? MOVED_SETTINGS[old] : parts.slice(1);
     const knownPage = Object.hasOwn(SETTINGS_PAGES, page);
     const knownRow = !row || (knownPage && SETTINGS_PAGES[page].rows.some(({ id }) => id === row));
     const known = parts.length <= 3 && knownPage && knownRow;

@@ -11,7 +11,7 @@ test('the pages of the app', () => {
 });
 
 test('Settings has an index, a route for every page and row links for search', () => {
-  const pages = ['general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code', 'password', 'share', 'backup', 'move', 'help'];
+  const pages = ['general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code', 'people', 'account', 'web-address', 'share', 'backup', 'move', 'help'];
   assert.deepEqual(parseRoute('#/settings'), { name: 'settings', page: 'general', index: true });
   for (const page of pages) assert.deepEqual(parseRoute(`#/settings/${page}`), { name: 'settings', page, index: false });
   assert.deepEqual(parseRoute('#/settings/unknown'), { name: 'settings', page: 'general', index: false });
@@ -20,6 +20,16 @@ test('Settings has an index, a route for every page and row links for search', (
   assert.deepEqual(parseRoute('#/settings/claude/monthly-cap'), { name: 'settings', page: 'claude', index: false, row: 'monthly-cap' });
   assert.deepEqual(parseRoute('#/settings/claude/no-row'), { name: 'settings', page: 'general', index: false });
   assert.deepEqual(parseRoute('#/settings/general/appearance'), { name: 'settings', page: 'general', index: false, row: 'appearance' });
+});
+
+test('links to the old Access page open where its rows are now', () => {
+  assert.deepEqual(parseRoute('#/settings/password'), { name: 'settings', page: 'web-address', index: false });
+  assert.deepEqual(parseRoute('#/settings/password/password'), { name: 'settings', page: 'account', index: false, row: 'password' });
+  assert.deepEqual(parseRoute('#/settings/password/guest-login'), { name: 'settings', page: 'people', index: false, row: 'guest-login' });
+  assert.deepEqual(parseRoute('#/settings/password/web-address'), { name: 'settings', page: 'web-address', index: false, row: 'web-address' });
+  assert.deepEqual(parseRoute('#/settings/password/nonsense'), { name: 'settings', page: 'general', index: false });
+  assert.deepEqual(parseRoute('#/settings/password/password/extra'), { name: 'settings', page: 'general', index: false });
+  assert.deepEqual(parseRoute('#/settings/toString'), { name: 'settings', page: 'general', index: false });
 });
 
 test("a project's chat, its conversations and its sessions", () => {

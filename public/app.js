@@ -16,7 +16,7 @@ import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from
 import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from './js/newProject.js';
 import { parseTaskLevels } from './js/taskLevels.js';
 import { AGENTS, EFFORT_LABELS } from './js/agents.js';
-import { settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
+import { firstSettingsPage, settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
 import { settingsNavigation, revealSetting } from './js/settingsNav.js';
 import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/settingsPages.js';
 import { makeSortable, settleFrom } from './js/sortable.js';
@@ -30,6 +30,8 @@ import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/avail
 import { availabilityBanners, scheduleAvailabilityNote, updateAvailability } from './js/availabilityUi.js';
 import { mountVoiceAssistant } from './js/voice.js';
 import { accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, showFinishAccount } from './js/account.js';
+// Sign-in and accounts, part 3: what a Member is not offered (the server refuses it anyway).
+import { isMember } from './js/people.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -134,6 +136,7 @@ async function refreshState() {
   renderBanner();
   if (accountPromptNeeded(state) && !accountPromptShown && takeFinishAccountPrompt()) openFinishAccount();
   settingsNav?.draw();
+  if (state.route?.name === 'settings' && !settingsAvailable(SETTINGS_PAGES[state.route.page], state)) location.hash = `#/settings/${firstSettingsPage(state)}`;
   const settingsPage = $('.settings-page', view);
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
   if (settingsPage) updateAvailability(settingsPage, settingsPage.dataset.settingsPage, { ...state, agents: agentsCache });
@@ -143,6 +146,29 @@ async function refreshState() {
     state.agentsCheckedAt = Date.now();
     allAgentsLoaded = false;
     loadAgents().then(renderBanner);
+  }
+}
+
+/**
+ * A Member cannot open the owner's Settings pages: buttons that lead there or change a setting go, and a link in a
+ * sentence stays as plain words. The banner then says who can do it.
+ */
+function hideOwnerActions(root) {
+  for (const banner of $$('.banner', root)) {
+    let hidden = false;
+    for (const link of $$('a[href^="#/settings/"]', banner)) {
+      const page = link.getAttribute('href').split('/')[2];
+      if (SETTINGS_PAGES[page] && settingsAvailable(SETTINGS_PAGES[page], state)) continue;
+      if (link.classList.contains('btn')) {
+        link.hidden = true;
+        hidden = true;
+      } else link.replaceWith(...link.childNodes);
+    }
+    for (const button of $$('[data-owner-only]', banner)) {
+      button.hidden = true;
+      hidden = true;
+    }
+    if (hidden) $('span', banner)?.insertAdjacentHTML('beforeend', ' <b>An owner of this Subcrew can change this.</b>');
   }
 }
 
@@ -173,7 +199,7 @@ function renderBanner() {
       recovered.from
         ? `went back to its daily backup from ${esc(recovered.from.slice(4, 14))}. Runs and memory changes made after that backup are missing`
         : 'had to start with a new, empty database'
-    }. The damaged file was kept in the data folder as ${esc(recovered.damaged)}.</span><button class="small" id="db-recovered-ok">OK</button></div>`);
+    }. The damaged file was kept in the data folder as ${esc(recovered.damaged)}.</span><button class="small" id="db-recovered-ok" data-owner-only>OK</button></div>`);
   }
   const kimi = agentsCache?.kimi;
   if (counts.kimi > 0 && kimi && !(kimi.installed && kimi.loggedIn)) {
@@ -204,9 +230,10 @@ function renderBanner() {
   }
   if (state.budgetPaused && !out.agents.has('claude')) {
     parts.push(`<div class="banner danger"><span><b>Monthly budget cap reached</b> (${fmtCost(state.monthCost)} of ${fmtCost(state.settings.monthly_cap_usd)}). Claude schedules are paused until next month or until you raise the cap.</span>
-      <a class="btn small" href="#/settings/claude">Change cap</a><button class="small" id="resume-budget">Resume schedules</button></div>`);
+      <a class="btn small" href="#/settings/claude">Change cap</a><button class="small" id="resume-budget" data-owner-only>Resume schedules</button></div>`);
   }
   b.innerHTML = parts.join('');
+  if (isMember(state)) hideOwnerActions(b);
   $$('.banner > span', b).forEach((span) => { span.title = span.textContent; });
   $('#resume-budget')?.addEventListener('click', () => attempt(() => api('POST', '/api/budget/resume'), 'Schedules resumed').then(refreshState));
   $('#db-recovered-ok')?.addEventListener('click', () => attempt(() => api('PUT', '/api/settings', { db_recovered: '' })).then(refreshState));
@@ -1278,7 +1305,7 @@ async function router() {
   closeUsage();
   state.route = parseRoute();
   if (state.route.name === 'settings' && !settingsAvailable(SETTINGS_PAGES[state.route.page], state)) {
-    state.route = { name: 'settings', page: 'general', index: false };
+    state.route = { name: 'settings', page: firstSettingsPage(state), index: false };
   }
   const r = state.route;
   if (r.name !== 'project' || previousRoute?.id !== r.id) {
@@ -2019,8 +2046,10 @@ async function renderSetupTab(el) {
     </form>
     <div class="panel">
       <h3>Delete project</h3>
-      <p class="muted small">Removes the project, its run history and all of its memory from the app. The project folder itself is not touched.</p>
-      <button class="danger" id="delete-project">Delete project</button>
+      ${isMember(state) && Number(p.created_by_user_id) !== Number(state.me.id)
+        ? '<p class="muted small">Only an owner of this Subcrew can delete a project someone else made.</p>'
+        : `<p class="muted small">Removes the project, its run history and all of its memory from the app. The project folder itself is not touched.</p>
+      <button class="danger" id="delete-project">Delete project</button>`}
     </div>`;
   const form = $('#setup-form');
   let savedSchedule = JSON.stringify(readSchedule(form));
@@ -2090,7 +2119,7 @@ async function renderSetupTab(el) {
       if (!stale()) form.syncKeepGoing(state.project);
     }
   });
-  $('#delete-project').addEventListener('click', async () => {
+  $('#delete-project')?.addEventListener('click', async () => {
     if (!(await confirmModal('Delete this project?', `This deletes <b>${esc(p.name)}</b>, its run history and all of its memory from the app. The folder on disk is not changed.`, 'Delete project'))) return;
     if (await attempt(() => api('DELETE', `/api/projects/${p.id}`), 'Project deleted')) {
       state.editing = false;
@@ -2666,6 +2695,10 @@ async function renderSettings(route, focus) {
       return refresh();
     },
     onStatus: renderBanner,
+    async onRoleChanged() {
+      await refreshState().catch(() => {});
+      location.hash = `#/settings/${firstSettingsPage(state)}`;
+    },
     onRows() {
       if (!revealed && row && root.isConnected) revealed = revealSetting(root, row);
     },
@@ -2950,7 +2983,7 @@ panelPhone.addEventListener('change', () => {
 $('#side-account').addEventListener('click', (e) => {
   const items = [
     { label: 'Settings', icon: 'settings', run: () => { location.hash = '#/settings'; } },
-    { label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } },
+    ...(settingsAvailable(SETTINGS_PAGES.help, state) ? [{ label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } }] : []),
   ];
   if (state.serverMode) items.push({ label: 'Sign out', icon: 'sign-out', run: async () => {
     await fetch('/api/logout', { method: 'POST' }).catch(() => {});

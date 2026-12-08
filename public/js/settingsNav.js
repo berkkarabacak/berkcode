@@ -50,8 +50,11 @@ export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) 
       markup = results.length ? results.map((result) => item(result.page, result.row, result.title)).join('')
         : '<p class="settings-no-match" role="status">No settings match</p>';
     } else {
-      markup = SETTINGS_GROUPS.map((group) => `<div class="settings-group"><h3>${esc(group.title)}</h3>
-        ${group.pages.filter((page) => settingsAvailable(SETTINGS_PAGES[page], flags)).map((page) => item(page)).join('')}</div>`).join('');
+      // A group with nothing to show here (a Member sees only Your account) is left out, heading and all.
+      markup = SETTINGS_GROUPS.map((group) => [group, group.pages.filter((page) => settingsAvailable(SETTINGS_PAGES[page], flags))])
+        .filter(([, pages]) => pages.length)
+        .map(([group, pages]) => `<div class="settings-group"><h3>${esc(group.title)}</h3>
+        ${pages.map((page) => item(page)).join('')}</div>`).join('');
     }
     if (lastMarkup !== markup) {
       const links = list();

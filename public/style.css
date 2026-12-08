@@ -421,7 +421,7 @@ button:disabled { opacity: .5; cursor: default; }
 
 label { display: block; font-weight: 600; margin: 14px 0 6px; }
 label .hint { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 6px; }
-input[type=text], input[type=search], input[type=number], input[type=password], input[type=time], select, textarea {
+input[type=text], input[type=search], input[type=number], input[type=password], input[type=time], input[type=email], input[type=url], select, textarea {
   font: inherit; width: 100%; max-width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 9px; background: var(--panel); color: var(--text);
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
@@ -1249,7 +1249,29 @@ body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
 .settings-page progress::-moz-progress-bar { background: var(--accent); }
 .setting-cap-paused { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
 .setting-outside-folder { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
-#password-form { max-width: 320px; }
+#password-form, .account-form { max-width: 320px; }
+/* Settings → People and Your account (sign-in and accounts, part 3) */
+.person-actions { flex-wrap: nowrap; }
+.person-role { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--side); color: var(--muted); text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
+.person-role.owner { background: var(--accent-soft); color: var(--accent-dark); }
+button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center; }
+.invite-controls > select { flex: 0 0 auto; width: auto; }
+.signup-modes { border: 0; padding: 0; margin: 4px 0 0; display: grid; gap: 2px; }
+.signup-mode { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; margin: 0 -10px; border-radius: 8px; cursor: pointer; font-weight: 400; color: var(--text); }
+.signup-mode:hover { background: var(--side); }
+.signup-mode input { margin-top: 3px; flex: 0 0 auto; }
+.signup-mode-name { display: block; font-weight: 600; font-size: 14px; }
+.account-value { overflow-wrap: anywhere; }
+.account-value-row { flex-wrap: nowrap; }
+.people-note { border: 1px solid var(--hint-border); border-radius: 8px; margin: 0 0 22px; padding: 8px 12px; }
+.banner.people-note > span { white-space: normal; overflow: visible; display: block; -webkit-line-clamp: unset; }
+.people-note > button { padding: 4px; display: inline-flex; }
+.link-once > p:first-child { color: var(--text); }
+@media (max-width: 760px) {
+  .settings-page[data-settings-page="people"] button, .settings-page[data-settings-page="account"] button, .signup-mode { min-height: 44px; }
+  button.person-menu { min-width: 44px; justify-content: center; }
+  .account-value-row { flex-wrap: wrap; }
+}
 
 @media (max-width: 760px) {
   .show-settings .app { grid-template-columns: minmax(0, 1fr); }

@@ -13,6 +13,9 @@ import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
 
 const desktop = { settings: {}, trayAvailable: true, canRestart: true, port: 4280, modelOptions: '<option>Default</option>' };
 const web = { ...desktop, serverMode: true, publicUrl: 'https://runner.example' };
+const owner = { ...web, me: { id: 1, name: 'Alex Morgan', email: 'alex@example.com', role: 'owner', needs_email: false, main_owner: true } };
+const member = { ...web, me: { id: 2, name: 'Sam Lee', email: 'sam@example.com', role: 'member', needs_email: false, main_owner: false } };
+const WEB_PAGES = ['people', 'account', 'web-address'];
 
 function ids(html) {
   return [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
@@ -22,19 +25,19 @@ test('every settings menu item renders a titled page in the shared order', () =>
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
     'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code',
-    'password', 'share', 'backup', 'move', 'help',
+    'people', 'account', 'web-address', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
   for (const page of pages) {
-    const html = settingsPageHtml(page, page === 'password' ? web : desktop);
+    const html = settingsPageHtml(page, WEB_PAGES.includes(page) ? owner : desktop);
     assert.ok(html.includes(`data-settings-page="${page}"`));
     assert.ok(html.includes(`<h1 tabindex="-1">${SETTINGS_PAGES[page].title}</h1>`));
     assert.equal(new Set(ids(html)).size, ids(html).length, page);
     assert.doesNotMatch(html, /Save settings/);
   }
-  assert.equal(settingsAvailable(SETTINGS_PAGES.password, desktop), false);
+  assert.equal(settingsAvailable(SETTINGS_PAGES['web-address'], desktop), false);
   assert.equal(settingsAvailable(SETTINGS_PAGES.move, web), false);
-  assert.equal(settingsAvailable(SETTINGS_PAGES.password, web), true);
+  assert.equal(settingsAvailable(SETTINGS_PAGES['web-address'], web), true);
   assert.equal(settingsAvailable(SETTINGS_PAGES.move, desktop), true);
 });
 
@@ -49,14 +52,16 @@ test('existing controls and check targets are on the page that uses them', () =>
     openrouter: ['openrouter-settings', 'openrouter-key', 'openrouter-run-budget', 'openrouter-monthly-cap'],
     github: ['github-settings', 'github-token', 'github-remove', 'github-check', 'github-msg'],
     'claude-code': ['claude-code', 'token-name', 'token-make', 'token-result', 'token-list'],
-    password: ['password-form', 'password-msg'],
+    account: ['password-form', 'password-msg', 'account-profile', 'account-sign-out'],
+    people: ['people-list', 'invite-form', 'invite-email', 'invite-role', 'invite-make', 'invite-list', 'signup-msg', 'guest-make', 'guest-off', 'guest-result'],
+    'web-address': ['web-address-form', 'web-address'],
     share: ['share-key', 'share-cap', 'share-make', 'share-result'],
     backup: ['backup', 'backup-files', 'backup-download', 'backup-msg', 'restore-folder', 'restore-browse', 'restore-file', 'restore-start', 'restore-report'],
     move: ['app-folder', 'open-app', 'outside-projects'],
     help: ['diag', 'open-logs', 'open-data', 'restart', 'shutdown'],
   };
   for (const [page, expected] of Object.entries(oldIds)) {
-    const html = settingsPageHtml(page, ['claude-code', 'password'].includes(page) ? web : desktop);
+    const html = settingsPageHtml(page, ['claude-code', ...WEB_PAGES].includes(page) ? owner : desktop);
     assert.doesNotMatch(html, /<[^>]*\sid="[^"]+"[^>]*\sid="/, `${page} has one ID per element`);
     const rendered = ids(html);
     for (const id of expected) assert.ok(rendered.includes(id), `${page} renders #${id}`);
@@ -74,15 +79,15 @@ test('Access and Claude Code offer the browser origin when it differs from the w
   const origin = 'https://app.example.test:8443';
   globalThis.location = { origin };
   t.after(() => { delete globalThis.location; });
-  for (const page of ['password', 'claude-code']) {
+  for (const page of ['web-address', 'claude-code']) {
     assert.match(settingsPageHtml(page, web), /data-web-address-suggestion>/);
     assert.match(settingsPageHtml(page, web), /You opened the app at https:\/\/app\.example\.test:8443\. Use it as the web address\?/);
-    assert.doesNotMatch(settingsPageHtml(page, desktop), /data-use-web-address|id="web-address"/);
   }
-  assert.match(settingsPageHtml('password', web), /id="web-address"[^>]+value="" placeholder="https:\/\/runner\.example"/);
+  assert.doesNotMatch(settingsPageHtml('claude-code', desktop), /data-use-web-address|id="web-address"/);
+  assert.match(settingsPageHtml('web-address', web), /id="web-address"[^>]+value="" placeholder="https:\/\/runner\.example"/);
   assert.match(settingsPageHtml('claude-code', web), /agent-runner https:\/\/runner\.example\/api\/mcp/);
   const updated = { ...web, settings: { web_address: origin } };
-  assert.match(settingsPageHtml('password', updated), /id="web-address"[^>]+value="https:\/\/app\.example\.test:8443"/);
+  assert.match(settingsPageHtml('web-address', updated), /id="web-address"[^>]+value="https:\/\/app\.example\.test:8443"/);
   const claudeCode = settingsPageHtml('claude-code', updated);
   assert.match(claudeCode, /data-web-address-suggestion hidden/);
   assert.match(claudeCode, /agent-runner https:\/\/app\.example\.test:8443\/api\/mcp/);
@@ -204,6 +209,10 @@ test('search finds row names, descriptions and keywords and skips unavailable co
   assert.ok(!searchSettings('app address', desktop).some(({ row }) => row === 'app-address'));
   assert.deepEqual(searchSettings('port', web), []);
   assert.deepEqual(searchSettings('sign-in password', desktop), []);
+  assert.deepEqual(searchSettings('invite', desktop), []);
+  assert.ok(searchSettings('invite', owner).some(({ page, row }) => page === 'people' && row === 'invite'));
+  assert.ok(searchSettings('demo login', owner).some(({ page, row }) => page === 'people' && row === 'guest-login'));
+  assert.deepEqual(searchSettings('sign-in password', owner)[0], { page: 'account', row: 'password', title: 'Sign-in password' });
   assert.deepEqual(searchSettings('unknown_setting_xyz', web), []);
   assert.deepEqual(searchSettings('Gemini', web), []);
 });
