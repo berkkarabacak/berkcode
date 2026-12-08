@@ -795,6 +795,7 @@ async function updateProjectFromBody(current, input, { allowAgentChange = false 
   const body = { ...input };
   const changingAgent = allowAgentChange && 'agent' in body && body.agent !== current.agent;
   if (changingAgent && current.home_agent) throw httpError(400, 'Wait until the project’s own agent is back before changing its agent.');
+  if (changingAgent && activeRunId(current.id)) throw httpError(409, 'The project is working right now. Change its agent when the session has ended.');
   if (changingAgent && !Object.hasOwn(AGENTS, body.agent)) throw httpError(400, 'Choose a known agent for this project.');
   // feat/agent-stand-in: while another agent does the project's work, the settings are for the project's own agent
   // (updateProject stores its model and effort for when it is back).

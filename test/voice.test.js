@@ -139,7 +139,7 @@ test('tool allowlist, safe reads and navigation reject secrets, deletion and unk
   assert.equal((await tool('open_page', { page: 'task-levels' })).navigate, '#/settings/task-levels');
   assert.equal((await tool('open_page', { page: 'usage' })).navigate, '#/usage');
   await tool('open_page', { page: 'https://example.com' }, 400);
-  for (const name of ['openai_key', 'api_key', 'github_token', 'access_password_hash']) {
+  for (const name of ['openai_key', 'api_key', 'github_token', 'access_password_hash', 'port']) {
     const denied = await tool('propose_change', { changes: [{ type: 'settings', values: { [name]: 'not-allowed' } }] }, 400);
     assert.match(denied.error, /cannot be changed by voice/);
   }
@@ -188,6 +188,11 @@ test('project edits, sidebar placement and agent changes are proposed, applied a
   assert.equal(project.max_minutes, null);
   assert.equal(project.sidebar_folder_id, null);
   assert.equal((await tool('open_page', { page: 'setup', project: created.id })).navigate, `#/project/${created.id}/setup`);
+  const longer = await call('POST', '/api/projects', { name: 'Voice project two', folder: path.join(temp, 'voice-project-two'), agent: 'codex' });
+  assert.equal((await tool('get_project', { project: 'Voice project' })).id, created.id, 'an exact name wins over longer names');
+  assert.equal((await tool('get_project', { project: 'project two' })).id, longer.id);
+  const several = await tool('get_project', { project: 'Voice proj' }, 400);
+  assert.match(several.error, /Several projects match/);
 });
 
 test('project creation and messages use the existing app actions after confirmation', async () => {

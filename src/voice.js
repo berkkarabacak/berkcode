@@ -3,7 +3,7 @@ import { db, transaction } from './db.js';
 import { requireBrowser } from './auth.js';
 import { requestAttribution } from './attribution.js';
 import { getSetting, DEFAULTS } from './settings.js';
-import { AGENTS, EFFORTS, getProject, listProjects, openAiMonthCost, setProjectOrder } from './projects.js';
+import { AGENTS, EFFORTS, currentMonthKey, getProject, listProjects, openAiMonthCost, setProjectOrder } from './projects.js';
 import { getTaskLevels, validateTaskLevels } from './taskLevels.js';
 import { LEVEL_LABELS, parseTaskLevels } from '../public/js/taskLevels.js';
 import { SETTINGS_PAGES } from '../public/js/settingsCatalog.js';
@@ -32,7 +32,7 @@ const SETTING_ROWS = {
   openrouter_default_budget_usd: ['openrouter', 'run-budget'], openai_monthly_cap_usd: ['openai', 'monthly-cap'],
   openai_default_budget_usd: ['openai', 'run-budget'], voice_minutes_per_day: ['openai', 'voice-minutes'],
   stuck_minutes: ['limits', 'stuck-minutes'], loop_repeats: ['limits', 'loop-repeats'],
-  port: ['general', 'port'], start_with_windows: ['general', 'start-with-windows'],
+  start_with_windows: ['general', 'start-with-windows'],
   catch_up_missed: ['general', 'catch-up'], switch_accounts_on_limit: ['general', 'switch-accounts'],
   auto_stand_in: ['task-levels', 'auto-stand-in'], stand_in_order: ['task-levels', 'stand-in-order'],
   keep_going_sessions_per_day: ['limits', 'keep-going-sessions'], keep_going_gap_minutes: ['limits', 'keep-going-gap'],
@@ -43,6 +43,8 @@ const SETTING_ROWS = {
 const INTERNAL_SETTINGS = new Set([
   'api_key', 'github_token', 'openrouter_key', 'openai_key', 'api_key_source', 'key_file_hash', 'budget_paused_month',
   'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'web_address',
+  // A wrong port by voice could lock the owner out of the app; it stays a by-hand setting.
+  'port',
 ]);
 const FORBIDDEN_SETTING = /(?:^|_)(?:api_?key|key|token|password|secret)(?:$|_)/i;
 const PAGE_ALIASES = { home: '#/', usage: '#/usage', schedules: '#/schedules', new: '#/new', new_project: '#/new', settings: '#/settings' };
@@ -98,13 +100,15 @@ function conversation(req, id) {
 function resolveProject(ref) {
   const projects = listProjects();
   const wanted = String(ref ?? '').trim();
+  const lower = wanted.toLowerCase();
   let found = /^\d+$/.test(wanted) ? projects.find((p) => p.id === Number(wanted)) : null;
   if (!found && wanted) {
-    const matches = projects.filter((p) => p.name.toLowerCase() === wanted.toLowerCase());
-    found = matches.length === 1 ? matches[0] : projects.filter((p) => p.name.toLowerCase().includes(wanted.toLowerCase()))[0];
-    if (projects.filter((p) => p.name.toLowerCase().includes(wanted.toLowerCase())).length > 1) {
+    const exact = projects.filter((p) => p.name.toLowerCase() === lower);
+    const partial = projects.filter((p) => p.name.toLowerCase().includes(lower));
+    if (exact.length > 1 || (!exact.length && partial.length > 1)) {
       throw httpError(400, `Several projects match “${wanted}”. Use its project number.`);
     }
+    found = exact[0] ?? partial[0];
   }
   if (!found) throw httpError(404, `There is no project “${wanted}”.`);
   return found;
@@ -493,17 +497,12 @@ async function recordUsage(req, body) {
     if (seconds) db.prepare(`INSERT INTO voice_usage(day, seconds, cost_usd) VALUES (?, ?, 0)
       ON CONFLICT(day) DO UPDATE SET seconds = seconds + excluded.seconds`).run(dayKey(), seconds);
     if (cost) db.prepare(`INSERT INTO openai_spending(month, cost_usd) VALUES (?, ?)
-      ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`).run(currentMonth(), cost);
+      ON CONFLICT(month) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd`).run(currentMonthKey(), cost);
     if (cost) db.prepare('UPDATE voice_usage SET cost_usd = cost_usd + ? WHERE day = ?').run(cost, dayKey());
   });
   if (body.done) sessions.delete(key);
   emit('projects-changed', { voice: true });
   return { recorded: true, cost_usd: cost, ...voiceStatus() };
-}
-
-function currentMonth() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
 async function runTool(req, body, helpers) {
