@@ -2,14 +2,14 @@ import crypto from 'node:crypto';
 import { db, transaction } from './db.js';
 import { requireBrowser } from './auth.js';
 import { requestAttribution } from './attribution.js';
-import { getSetting, setSetting, DEFAULTS } from './settings.js';
+import { getSetting, DEFAULTS } from './settings.js';
 import { AGENTS, EFFORTS, getProject, listProjects, openAiMonthCost, setProjectOrder } from './projects.js';
 import { getTaskLevels, validateTaskLevels } from './taskLevels.js';
 import { LEVEL_LABELS, parseTaskLevels } from '../public/js/taskLevels.js';
 import { SETTINGS_PAGES } from '../public/js/settingsCatalog.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { statusFacts, projectFacts, projectListFacts } from './publicApi.js';
-import { availabilityFacts, runAvailabilityTick, turnAgentBackOn, STAND_IN_AGENTS } from './availability.js';
+import { agentAvailability, STAND_IN_AGENTS } from './availability.js';
 import { getFolder, listFolders } from './sidebarFolders.js';
 import { sendMessageTicket } from './controlMcp.js';
 import { emit } from './events.js';
@@ -20,7 +20,6 @@ export const VOICE_CAP = 'The OpenAI API monthly cap is reached. Raise it under 
 export const VOICE_OFF = 'The voice assistant is off. Set Voice minutes per day above zero under Settings → OpenAI API.';
 export const VOICE_LIMIT = 'Today’s voice minutes are used up. You can change the daily limit under Settings → OpenAI API.';
 const PROPOSAL_MS = 5 * 60_000;
-const FALLBACK_REALTIME_USD_PER_MINUTE = 0.60;
 const conversations = new Map();
 const sessions = new Map();
 const httpError = (status, message) => Object.assign(new Error(message), { status });
@@ -49,7 +48,6 @@ const FORBIDDEN_SETTING = /(?:^|_)(?:api_?key|key|token|password|secret)(?:$|_)/
 const PAGE_ALIASES = { home: '#/', usage: '#/usage', schedules: '#/schedules', new: '#/new', new_project: '#/new', settings: '#/settings' };
 const CHANGE_TYPES = new Set(['settings', 'task_level', 'project', 'create_project', 'send_message', 'turn_on', 'appearance']);
 const PROJECT_FIELDS = new Set(['agent', 'model', 'effort', 'turn_limit', 'max_minutes', 'enabled', 'schedule', 'keep_going', 'sidebar_folder', 'sidebar_folder_id']);
-const NUMBER = (value) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
 
 function dayKey(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
@@ -253,6 +251,21 @@ function summarize(change) {
   return `Appearance: ${change.before} → ${change.value} in this browser.`;
 }
 
+function availabilityWarnings(changes) {
+  const warnings = [];
+  for (const change of changes) {
+    const agent = change.type === 'task_level' ? change.entry.agent : change.type === 'project' ? change.fields.agent : change.type === 'create_project' ? change.values.agent : null;
+    if (!agent) continue;
+    const status = agentAvailability(agent);
+    if (status.available) continue;
+    const reason = status.reason === 'cap' ? 'at its monthly cap' : status.reason === 'credit' ? 'out of credit' : 'out of usage';
+    const until = status.until ? ` until ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until))}` : '';
+    const backup = change.type === 'task_level' && change.entry.backup ? ` New ${change.level} tasks use their backup ${agentLabel(change.entry.backup)} until then.` : '';
+    warnings.push(`${agentLabel(agent)} is ${reason}${until}.${backup}`);
+  }
+  return [...new Set(warnings)];
+}
+
 async function validateProposal(changes) {
   const levels = getTaskLevels();
   for (const change of changes) {
@@ -269,6 +282,7 @@ async function beforeFor(changes, context) {
     else if (change.type === 'task_level') before.push({ type: 'task_level', level: change.level, entry: getTaskLevels()[change.level] });
     else if (change.type === 'project') {
       const p = getProject(change.project);
+      if (!p) throw httpError(404, 'The project was deleted. Make a new proposal.');
       const values = Object.fromEntries(Object.keys(change.fields).map((key) => [key, key === 'sidebar_folder' ? p.sidebar_folder_id : p[key]]));
       before.push({ type: 'project', project: p.id, fields: values });
     } else if (change.type === 'appearance') before.push({ type: 'appearance', value: change.before ?? context.appearance ?? 'system' });
@@ -285,7 +299,7 @@ async function propose(req, body) {
   await validateProposal(changes);
   const state = conversation(req, body.session_id);
   const id = `change_${crypto.randomBytes(16).toString('hex')}`;
-  const summary = changes.map(summarize).join(' ');
+  const summary = [...changes.map(summarize), ...availabilityWarnings(changes)].join(' ');
   const proposal = { id, changes, summary, before: await beforeFor(changes, context), expires: Date.now() + PROPOSAL_MS, applied: false };
   state.proposals.set(id, proposal);
   for (const [key, value] of state.proposals) if (value.expires < Date.now() || value.applied) state.proposals.delete(key);
@@ -355,13 +369,18 @@ async function applyChanges(changes, req, helpers) {
 async function apply(req, body, helpers) {
   const state = conversation(req, body.session_id);
   const proposal = state.proposals.get(String(body.change_id ?? ''));
-  if (!proposal || proposal.applied || proposal.expires < Date.now()) throw httpError(400, 'This proposal is unknown, used or expired. Ask for a new proposal first.');
-  const before = await beforeFor(proposal.changes, {});
-  const { results, ui } = await applyChanges(proposal.changes, req, helpers);
-  proposal.applied = true;
-  const result = { applied: true, change_id: proposal.id, summary: proposal.summary, results, ui, card: { id: proposal.id, title: 'Change applied', summary: proposal.summary, status: 'applied' } };
-  addAppliedUndo(state, proposal, before, result);
-  return result;
+  if (!proposal || proposal.applied || proposal.applying || proposal.expires < Date.now()) throw httpError(400, 'This proposal is unknown, used or expired. Ask for a new proposal first.');
+  proposal.applying = true;
+  try {
+    const before = await beforeFor(proposal.changes, {});
+    const { results, ui } = await applyChanges(proposal.changes, req, helpers);
+    proposal.applied = true;
+    const result = { applied: true, change_id: proposal.id, summary: proposal.summary, results, ui, card: { id: proposal.id, title: 'Change applied', summary: proposal.summary, status: 'applied' } };
+    addAppliedUndo(state, proposal, before, result);
+    return result;
+  } finally {
+    proposal.applying = false;
+  }
 }
 
 async function undo(req, body, helpers) {
@@ -369,12 +388,8 @@ async function undo(req, body, helpers) {
   const last = state.lastApplied;
   if (!last) throw httpError(400, 'There is no applied change to undo in this conversation.');
   const reversible = [];
-  const before = [];
   for (let i = last.changes.length - 1; i >= 0; i--) {
-    if (last.before[i]) {
-      reversible.push(last.before[i]);
-      before.push(last.changes[i]);
-    }
+    if (last.before[i]) reversible.push(last.before[i]);
   }
   if (!reversible.length) throw httpError(400, 'The last action cannot be undone by voice. Project creation and sending a message are not reversible.');
   const { results, ui } = await applyChanges(reversible, req, helpers);
@@ -405,7 +420,7 @@ const changeSchema = {
     values: { type: 'object', description: 'For settings: setting names and values. For create_project: name, agent, brief, model, effort, steps, minutes, schedule and enabled.' },
     level: { type: 'string', enum: ['easy', 'medium', 'hard'] },
     project: { type: ['string', 'number'], description: 'Project ID or exact name. For create_project, an object with its details may be used instead.' },
-    fields: { type: 'object', description: 'Project fields: agent, model, effort, turn_limit, max_minutes, enabled, schedule, keep_going.' },
+    fields: { type: 'object', description: 'Project fields: agent, model, effort, turn_limit, max_minutes, enabled, schedule, keep_going, sidebar_folder (folder ID, exact name or null).' },
     message: { type: 'string' }, new_chat: { type: 'boolean' }, agent: { type: 'string', enum: Object.keys(AGENTS) },
     value: { description: 'For task_level, an entry with agent/model/effort/backup. For appearance: system, light or dark.' },
   },
@@ -442,7 +457,7 @@ async function createSession(req) {
     response = await fetch(`${base}/realtime/client_secrets`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session: { type: 'realtime', model: 'gpt-realtime', instructions: VOICE_INSTRUCTIONS, tools: VOICE_TOOLS, tool_choice: 'auto', audio: { output: { voice: 'marin' } } } }),
+      body: JSON.stringify({ session: { type: 'realtime', model: 'gpt-realtime', instructions: VOICE_INSTRUCTIONS, tools: VOICE_TOOLS, tool_choice: 'auto', audio: { input: { transcription: { model: 'gpt-4o-mini-transcribe' } }, output: { voice: 'marin' } } } }),
       signal: AbortSignal.timeout(15_000), redirect: 'error',
     });
   } catch {
@@ -469,14 +484,10 @@ async function recordUsage(req, body) {
   const now = Date.now();
   const elapsed = Math.max(0, now - session.started - session.billedMs);
   session.billedMs += elapsed;
-  let cost = 0;
   const responseId = String(body.response_id ?? '');
-  if (body.usage && (!responseId || !session.responses.has(responseId))) {
-    if (responseId) session.responses.add(responseId);
-    cost = await openAiRealtimeUsageCost(body.usage, elapsed / 1000);
-  } else if (!body.usage && elapsed > 0 && !session.responses.size) {
-    cost = elapsed / 60_000 * FALLBACK_REALTIME_USD_PER_MINUTE;
-  }
+  const duplicate = Boolean(responseId && session.responses.has(responseId));
+  if (body.usage && responseId && !duplicate) session.responses.add(responseId);
+  const cost = await openAiRealtimeUsageCost(duplicate ? {} : cleanObject(body.usage), elapsed / 1000);
   const seconds = elapsed / 1000;
   transaction(() => {
     if (seconds) db.prepare(`INSERT INTO voice_usage(day, seconds, cost_usd) VALUES (?, ?, 0)
@@ -529,5 +540,3 @@ export function mountVoice(app, helpers) {
   app.post('/api/voice/tool', requireBrowser, wrap((req) => runTool(req, req.body ?? {}, helpers).then((result) => ({ result }))));
   app.post('/api/voice/usage', requireBrowser, wrap((req) => recordUsage(req, req.body ?? {})));
 }
-
-export const __voiceTest = { conversation, conversations, sessions, navigation, normalizeChange, voiceSettings };

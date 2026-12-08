@@ -121,6 +121,8 @@ export function listOpenAiPrices({ refresh = false } = {}) {
         input_price: pricePerMillion(m.pricing?.prompt),
         cached_input_price: pricePerMillion(m.pricing?.input_cache_read),
         output_price: pricePerMillion(m.pricing?.completion),
+        audio_input_price: pricePerMillion(m.pricing?.input_audio ?? m.pricing?.audio_input),
+        audio_output_price: pricePerMillion(m.pricing?.output_audio ?? m.pricing?.audio_output),
       })).filter((m) => m.id);
       priceCatalog = { models };
       priceCatalogAt = Date.now();

@@ -37,7 +37,9 @@ before(async () => {
     if (req.headers.authorization !== `Bearer ${key}`) return res.status(401).json({ error: { message: 'Wrong key' } });
     res.json({ data: [{ id: 'gpt-realtime' }] });
   });
-  api.get('/api/v1/models', (req, res) => res.json({ data: [] }));
+  api.get('/api/v1/models', (req, res) => res.json({ data: [
+    { id: 'openai/gpt-realtime', pricing: { prompt: '0.000004', input_cache_read: '0.0000004', completion: '0.000016' } },
+  ] }));
   fake = api.listen(0, '127.0.0.1');
   fake.on('error', () => {});
   await once(fake, 'listening');

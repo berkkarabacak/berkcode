@@ -28,6 +28,7 @@ import { searchDialog } from './js/searchDialog.js';
 // feat/agent-stand-in: when an agent is out of usage or credit, another agent can take its new work.
 import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
 import { availabilityBanners, scheduleAvailabilityNote, updateAvailability } from './js/availabilityUi.js';
+import { mountVoiceAssistant } from './js/voice.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -2826,6 +2827,18 @@ function onServerEvent(ev) {
     loadMemory().then((loaded) => { if (loaded && !state.editing) renderMemorySection(); }).catch(() => {});
   }
 }
+
+mountVoiceAssistant({
+  async onChange() {
+    await refreshState();
+    await refreshSidebar();
+    if (!state.editing) await router();
+  },
+  onNavigate(hash) {
+    if (location.hash === hash) router();
+    else location.hash = hash;
+  },
+});
 
 window.addEventListener('hashchange', router);
 // A page the browser brings back from its back/forward cache has left the shared live updates: load it afresh.
