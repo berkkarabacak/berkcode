@@ -74,7 +74,7 @@ export function validEmail(value) {
 
 export function checkNewPassword(password) {
   const value = String(password ?? '');
-  if (value.trim().length < MIN_PASSWORD_LENGTH) throw new Error(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+  if (value.trim().length < MIN_PASSWORD_LENGTH) throw Object.assign(new Error(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`), { status: 400 });
   return value;
 }
 
@@ -87,7 +87,7 @@ function removeMainOwnerAccess() {
 export function changeOwnPassword(userId, password, { keepSessionHash = null, before = null } = {}) {
   const value = checkNewPassword(password);
   const user = userById(userId);
-  if (!user) throw new Error('This account no longer exists.');
+  if (!user) throw Object.assign(new Error('This account no longer exists.'), { status: 404 });
   const hash = hashPassword(value);
   const main = mainOwner();
   transaction(() => {
@@ -187,7 +187,10 @@ export function insertUser({ email = null, name, role, passwordHash, invitedBy =
 
 /** Moves an older shared password to the main owner once, or makes that owner on a brand-new server. */
 export function ensureOwner() {
-  if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) return null;
+  if (db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
+    keepMainOwnerInStep();
+    return null;
+  }
   const sharedHash = getSetting('access_password_hash');
   if (sharedHash) {
     transaction(() => {
@@ -204,6 +207,23 @@ export function ensureOwner() {
   }, 'IMMEDIATE');
   writePrivateFile(INITIAL_PASSWORD_FILE, `${password}\n`);
   return INITIAL_PASSWORD_FILE;
+}
+
+/**
+ * This version always changes the main owner's password and the old shared-password setting together. Only a version
+ * from before accounts, put back for a while (for example after a failed deploy), changes the setting alone, and only
+ * it makes owner sessions without a person. Both belong to the main owner, so they are joined up again at the start.
+ */
+function keepMainOwnerInStep() {
+  const owner = mainOwner();
+  if (!owner) return;
+  const sharedHash = getSetting('access_password_hash');
+  transaction(() => {
+    if (sharedHash && sharedHash !== owner.password_hash) {
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(sharedHash, owner.id);
+    }
+    db.prepare("UPDATE sessions SET user_id = ? WHERE role = 'owner' AND user_id IS NULL").run(owner.id);
+  }, 'IMMEDIATE');
 }
 
 // Kept for callers and tests of the desktop version; server startup uses ensureOwner.
@@ -238,7 +258,7 @@ export const personInfo = (user) => ({
 export function createSession(req, options = {}) {
   if (typeof options === 'string') options = { role: options };
   const user = options.userId == null ? null : userById(options.userId);
-  if (options.userId != null && !user) throw new Error('This account no longer exists.');
+  if (options.userId != null && !user) throw Object.assign(new Error('This account no longer exists.'), { status: 404 });
   const role = user?.role ?? (options.role === 'guest' ? 'guest' : options.role === 'member' ? 'member' : 'owner');
   const token = crypto.randomBytes(32).toString('base64url');
   const at = now();
@@ -376,9 +396,18 @@ export function resetLoginLimits() {
 
 /** Reachable without signing in: the current sign-in page, the new account APIs and what they need, and the health check. */
 const OPEN_PATHS = new Set(['/login', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico', '/js/login.js', '/js/theme.js']);
-export function isOpenPath(requestPath) {
+/** The invite and reset links' own routes, each open only for the method it has. */
+const OPEN_TOKEN_ROUTES = [
+  ['GET', /^\/api\/invites\/[^/]+$/],
+  ['POST', /^\/api\/invites\/[^/]+\/accept$/],
+  ['GET', /^\/api\/reset\/[^/]+$/],
+  ['POST', /^\/api\/reset\/[^/]+$/],
+];
+export function isOpenPath(method, requestPath) {
   const p = String(requestPath).replace(/\/+$/, '').toLowerCase() || '/';
-  return OPEN_PATHS.has(p) || /^\/api\/invites\/[^/]+(?:\/accept)?$/.test(p) || /^\/api\/reset\/[^/]+$/.test(p);
+  if (OPEN_PATHS.has(p)) return true;
+  const verb = String(method).toUpperCase() === 'HEAD' ? 'GET' : String(method).toUpperCase();
+  return OPEN_TOKEN_ROUTES.some(([routeMethod, pattern]) => routeMethod === verb && pattern.test(p));
 }
 
 const rpcError = (message) => ({ jsonrpc: '2.0', error: { code: -32001, message }, id: null });
@@ -522,12 +551,14 @@ export function mountAuth(app) {
       loginFailed(address);
       return res.status(401).json({ error: 'That password is not right.' });
     }
-    loginSucceeded(address);
+    // Only an owner's sign-in clears this address's wrong tries. The demo password, a Member's own password and the
+    // invite and reset links never do, so none of them can be used to keep guessing an owner's password.
+    if (user?.role === 'owner') loginSucceeded(address);
     return sendLogin(req, res, user, user?.role === 'owner' ? authorizeReturn(body.continue) : null, guest);
   });
 
   app.use((req, res, next) => {
-    if (req.accessToken || req.oauthGrant || req.session || isOpenPath(req.path) || req.path.startsWith('/mcp/')) return next();
+    if (req.accessToken || req.oauthGrant || req.session || isOpenPath(req.method, req.path) || req.path.startsWith('/mcp/')) return next();
     const session = browserSession(req);
     if (session) {
       req.session = session;
@@ -557,15 +588,15 @@ export function mountAuth(app) {
 }
 
 export function mountAccessTokenSettings(app) {
-  app.get('/api/access-tokens', requireBrowser, (req, res) => res.json(listAccessTokens()));
-  app.post('/api/access-tokens', requireBrowser, (req, res) => {
+  app.get('/api/access-tokens', requireBrowser, requireOwner, (req, res) => res.json(listAccessTokens()));
+  app.post('/api/access-tokens', requireBrowser, requireOwner, (req, res) => {
     try {
       res.set('Cache-Control', 'no-store').json(createAccessToken(req.body?.name));
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
   });
-  app.delete('/api/access-tokens/:id', requireBrowser, (req, res) =>
+  app.delete('/api/access-tokens/:id', requireBrowser, requireOwner, (req, res) =>
     revokeAccessToken(req.params.id) ? res.json({ ok: true }) : res.status(404).json({ error: 'This access token was already removed.' })
   );
 }
@@ -624,10 +655,10 @@ export function mountGuestLimits(app) {
 }
 
 export function mountGuestLoginSettings(app) {
-  const ownerOnly = (req, res, next) => req.session?.role === 'guest' ? res.status(403).json({ error: GUEST_REFUSAL }) : next();
-  app.get('/api/guest-login', requireBrowser, ownerOnly, (req, res) => res.set('Cache-Control', 'no-store').json({ on: hasGuestPassword(), signed_in: guestSessionCount() }));
-  app.post('/api/guest-login', requireBrowser, ownerOnly, (req, res) => res.set('Cache-Control', 'no-store').json({ on: true, password: newGuestPassword() }));
-  app.delete('/api/guest-login', requireBrowser, ownerOnly, (req, res) => {
+  // These routes come before the sign-in gate, so they check the role themselves: only an owner, never a guest or Member.
+  app.get('/api/guest-login', requireBrowser, requireOwner, (req, res) => res.set('Cache-Control', 'no-store').json({ on: hasGuestPassword(), signed_in: guestSessionCount() }));
+  app.post('/api/guest-login', requireBrowser, requireOwner, (req, res) => res.set('Cache-Control', 'no-store').json({ on: true, password: newGuestPassword() }));
+  app.delete('/api/guest-login', requireBrowser, requireOwner, (req, res) => {
     removeGuestPassword();
     res.json({ on: false });
   });

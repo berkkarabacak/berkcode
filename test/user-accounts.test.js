@@ -171,6 +171,38 @@ test('every non-GET Express route, including mounted routers, has an explicit pe
   assert.deepEqual(unclassified, []);
 });
 
+test('the invite and reset links’ routes are open only for their own methods', () => {
+  const token = 'x'.repeat(43);
+  for (const [method, url, open] of [
+    ['GET', `/api/invites/${token}`, true], ['HEAD', `/api/invites/${token}`, true], ['POST', `/api/invites/${token}/accept`, true],
+    ['DELETE', '/api/invites/5', false], ['POST', `/api/invites/${token}`, false], ['GET', `/api/invites/${token}/accept`, false],
+    ['GET', `/api/reset/${token}`, true], ['HEAD', `/api/reset/${token}`, true], ['POST', `/api/reset/${token}`, true],
+    ['PUT', `/api/reset/${token}`, false], ['DELETE', `/api/reset/${token}`, false], ['GET', '/api/people', false],
+    ['POST', '/api/login', true], ['GET', '/api/login/options', true],
+  ]) assert.equal(auth.isOpenPath(method, url), open, `${method} ${url}`);
+});
+
+test('at the start, the main owner takes back a password and owner sessions an older version made', async () => {
+  const { setSetting } = await import('../src/settings.js');
+  auth.ensureOwner();
+  const owner = auth.mainOwner();
+  assert.ok(owner);
+  // An older version, put back for a while, changes only the shared-password setting and makes sessions without a person.
+  const olderPassword = 'password set by the older version';
+  setSetting('access_password_hash', auth.hashPassword(olderPassword));
+  const at = now();
+  const until = new Date(Date.now() + 86_400_000).toISOString();
+  const insert = routeDb.prepare(`INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent, role, user_id)
+    VALUES (?, ?, ?, ?, '', '', ?, NULL)`);
+  insert.run(tokenHash('older owner session'), at, at, until, 'owner');
+  insert.run(tokenHash('older guest session'), at, at, until, 'guest');
+  assert.equal(auth.ensureOwner(), null);
+  assert.ok(auth.verifyPassword(olderPassword, auth.mainOwner().password_hash));
+  const personOf = (token) => routeDb.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(tokenHash(token)).user_id;
+  assert.equal(personOf('older owner session'), owner.id);
+  assert.equal(personOf('older guest session'), null);
+});
+
 test('move-over keeps the shared password, owner sessions and guest password', async () => {
   const dir = path.join(tmp, 'migration');
   fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
@@ -313,6 +345,35 @@ test('wrong invite and reset tokens share the password lock-out', async () => {
   assert.match(held.json.error, /Too many wrong passwords/);
 });
 
+test('only an owner’s own sign-in clears wrong tries, never a Member, the demo password or a valid link', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const demo = await call(web, 'POST', '/api/guest-login', { cookie: owner.cookie, body: {} });
+  assert.equal(demo.status, 200);
+  const invite = await call(web, 'POST', '/api/invites', {
+    cookie: owner.cookie, body: { email: 'lockout@example.test', role: 'member' },
+  });
+  assert.equal(invite.status, 200);
+  const inviteToken = new URL(invite.json.link).pathname.split('/').at(-1);
+  const from = (ip) => ({ 'X-Forwarded-For': ip });
+  const passwordTry = (ip, password, email) => call(web, 'POST', '/api/login', {
+    body: { ...(email ? { email } : {}), password }, headers: from(ip),
+  });
+  const cases = [
+    ['a Member signs in', '203.0.113.101', (ip) => passwordTry(ip, memberPassword, memberEmail), true],
+    ['the demo password', '203.0.113.102', (ip) => passwordTry(ip, demo.json.password), true],
+    ['a valid invite link', '203.0.113.103', (ip) => call(web, 'GET', `/api/invites/${inviteToken}`, { headers: from(ip) }), true],
+    ['the owner signs in', '203.0.113.104', (ip) => passwordTry(ip, ownerPassword), false],
+  ];
+  for (const [what, ip, rightTry, stillHeld] of cases) {
+    for (let i = 0; i < 7; i++) assert.equal((await passwordTry(ip, 'wrong password')).status, 401, what);
+    assert.equal((await rightTry(ip)).status, 200, what);
+    assert.equal((await passwordTry(ip, 'wrong password')).status, 401, what);
+    assert.equal((await passwordTry(ip, ownerPassword)).status, stillHeld ? 429 : 200, what);
+  }
+  assert.equal((await call(web, 'DELETE', '/api/guest-login', { cookie: owner.cookie, body: {} })).status, 200);
+  assert.equal((await call(web, 'DELETE', `/api/invites/${invite.json.id}`, { cookie: owner.cookie, body: {} })).status, 200);
+});
+
 test('Member limits allow project work but hide owner data and protect other people’s projects', async () => {
   const owner = await signIn(web, ownerPassword);
   const ownerProject = (await call(web, 'POST', '/api/projects', {
@@ -373,6 +434,16 @@ test('Member limits allow project work but hide owner data and protect other peo
   })).status, 200);
 });
 
+test('an Authorization header next to a Member’s cookie changes nothing', async () => {
+  for (const [method, url, body] of [
+    ['PUT', '/api/settings', { max_steps: 5 }], ['GET', '/api/backup/info'], ['POST', '/api/guest-login', {}], ['GET', '/api/access-tokens'],
+  ]) {
+    const response = await call(web, method, url, { cookie: memberCookie, body, headers: { Authorization: 'Bearer nonsense' } });
+    assert.equal(response.status, 403, `${method} ${url}`);
+    assert.equal(response.json.owner_only, true, `${method} ${url}`);
+  }
+});
+
 test('a reset link ends other sessions, signs this browser in and works only once', async () => {
   const owner = await signIn(web, ownerPassword);
   const other = await signIn(web, memberPassword, { email: memberEmail });
@@ -400,17 +471,24 @@ test('a person’s own password change ends their other sessions', async () => {
   assert.equal((await call(web, 'GET', '/api/me', { cookie: other.cookie })).status, 401);
 });
 
-test('role changes and removal apply on the next request and never leave zero owners', async () => {
+test('role changes and removal apply on the next request and never touch the main owner', async () => {
   const owner = await signIn(web, ownerPassword);
-  for (const [method, url] of [['PATCH', '/api/people/1'], ['DELETE', '/api/people/1']]) {
-    const response = await call(web, method, url, { cookie: owner.cookie, body: method === 'PATCH' ? { role: 'member' } : {} });
-    assert.equal(response.status, 409);
-    assert.equal(response.json.error, 'Subcrew needs at least one owner.');
-  }
+  const mainOwnerError = "The main owner of this Subcrew can't be removed or made a Member.";
+  const touchMainOwner = async (cookie) => {
+    for (const [method, url] of [['PATCH', '/api/people/1'], ['DELETE', '/api/people/1']]) {
+      const response = await call(web, method, url, { cookie, body: method === 'PATCH' ? { role: 'member' } : {} });
+      assert.equal(response.status, 409, `${method} ${url}`);
+      assert.equal(response.json.error, mainOwnerError);
+    }
+  };
+  await touchMainOwner(owner.cookie);
   assert.equal((await call(web, 'PATCH', `/api/people/${memberId}`, {
     cookie: owner.cookie, body: { role: 'owner' },
   })).status, 200);
   assert.equal((await call(web, 'GET', '/api/people', { cookie: memberCookie })).status, 200);
+  // A second owner can't take the main owner's place either: the main owner's password is the server's own.
+  await touchMainOwner(memberCookie);
+  assert.equal(withDb(web, (db) => db.prepare('SELECT role FROM users WHERE id = 1').get().role), 'owner');
   assert.equal((await call(web, 'PATCH', `/api/people/${memberId}`, {
     cookie: owner.cookie, body: { role: 'member' },
   })).status, 200);

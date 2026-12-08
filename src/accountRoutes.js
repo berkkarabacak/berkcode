@@ -4,7 +4,7 @@ import { webOrigin } from './webAddress.js';
 import { randomCredential, tokenHash } from './oauthStore.js';
 import {
   GUEST_REFUSAL, changeOwnPassword, checkNewPassword, cleanPersonName,
-  insertUser, loginFailed, loginSucceeded, loginWait, mainOwner, normalizeEmail, passwordWait, personInfo,
+  insertUser, loginFailed, loginWait, mainOwner, normalizeEmail, passwordWait, personInfo,
   requireBrowser, requireOrigin, requireOwner, sendLogin, userByEmail, userById, validEmail, validPersonName,
   verifyPassword, hashPassword,
 } from './auth.js';
@@ -13,6 +13,7 @@ const INVITE_ERROR = 'This invite has expired or was already used.';
 const RESET_ERROR = 'This link has expired or was already used.';
 const SIGNUP_ERROR = 'New accounts need an invite from the owner.';
 const LAST_OWNER_ERROR = 'Subcrew needs at least one owner.';
+const MAIN_OWNER_ERROR = "The main owner of this Subcrew can't be removed or made a Member.";
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -20,7 +21,12 @@ const route = (fn) => (req, res) => {
   try {
     return fn(req, res);
   } catch (err) {
-    return res.status(err.status ?? 400).json({ error: err.message });
+    // Only errors made on purpose carry a status and a message meant for people. Anything else stays in the log.
+    if (!err.status) {
+      console.error('Account request failed:', err.message);
+      return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    }
+    return res.status(err.status).json({ error: err.message });
   }
 };
 
@@ -68,7 +74,7 @@ function validToken(req, res, table, message) {
     res.status(404).json({ error: message });
     return null;
   }
-  loginSucceeded(address);
+  // A valid link never clears this address's wrong tries (see the sign-in route in src/auth.js).
   return row;
 }
 
@@ -177,6 +183,7 @@ export function mountAccountRoutes(app) {
     if (!user) throw httpError(404, 'This person is no longer here.');
     const role = req.body?.role;
     if (!['owner', 'member'].includes(role)) throw httpError(400, 'Choose owner or member.');
+    if (role === 'member' && user.id === mainOwner()?.id) throw httpError(409, MAIN_OWNER_ERROR);
     if (user.role === 'owner' && role === 'member' && db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").get().n <= 1) {
       throw httpError(409, LAST_OWNER_ERROR);
     }
@@ -188,6 +195,7 @@ export function mountAccountRoutes(app) {
     const id = Number(req.params.id);
     const user = userById(id);
     if (!user) throw httpError(404, 'This person is no longer here.');
+    if (user.id === mainOwner()?.id) throw httpError(409, MAIN_OWNER_ERROR);
     if (user.role === 'owner' && db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").get().n <= 1) {
       throw httpError(409, LAST_OWNER_ERROR);
     }

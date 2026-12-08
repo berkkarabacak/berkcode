@@ -131,10 +131,12 @@ export function routeIn(table, method, requestPath) {
 
 const refusal = (res) => res.status(403).json({ error: OWNER_REFUSAL, owner_only: true });
 
-/** Server-side Member permissions. Authorization-header clients are governed by their own token permissions. */
+/** Server-side Member permissions. Requests with a valid access token or app grant follow that token's own permissions. */
 export function mountMemberLimits(app) {
   app.use((req, res, next) => {
-    if (req.headers.authorization !== undefined) return next();
+    // Only a token that src/auth.js mountResourceAuth accepted skips these limits. Any other Authorization header
+    // changes nothing: the session cookie decides, so adding a header cannot get past them.
+    if (req.accessToken || req.oauthGrant) return next();
     const session = req.session ?? sessionOf(req);
     if (session?.role !== 'member') return next();
     req.session = session;
