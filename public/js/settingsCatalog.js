@@ -110,12 +110,31 @@ export const SETTINGS_PAGES = {
       row('make-token', 'Make an access token', 'Give the token a name so you can identify its sessions in Usage.'),
     ],
   },
-  password: {
-    title: 'Access', icon: 'lock', mode: 'web', subtitle: 'Manage how people and apps connect.',
+  people: {
+    title: 'People', icon: 'users', mode: 'web', owner: true, subtitle: 'Invite people and choose who can join.',
     rows: [
-      row('password', 'Sign-in password', 'Changing it signs everybody else out and revokes app connections and access tokens.'),
+      row('people-list', 'People', 'Names, roles and sign-in status.'),
+      row('invite-someone', 'Invite someone', 'Send a link that works for 7 days, once.', { keywords: 'email member owner add person' }),
+      row('open-invites', 'Open invites', 'Invites that have not been used yet.'),
+      row('who-may-join', 'Who may join', 'Choose whether new people need an invite.', { keywords: 'signup sign-up invite open closed' }),
+      row('guest-login', 'Demo login', 'A second password for investors and visitors: they see everything but cannot change, download or see secrets.', { ...web, keywords: 'investor guest demo view only read-only visitor' }),
+    ],
+  },
+  account: {
+    title: 'Your account', icon: 'user', mode: 'web', member: true, signedIn: true, subtitle: 'Your name, email and password.',
+    rows: [
+      row('name', 'Name', 'The name other people see.'),
+      row('email', 'Email', 'Used to sign in.'),
+      row('password', 'Change password', 'Changing it signs out your other sessions.'),
+      row('sign-out', 'Sign out', 'Sign out of this browser.'),
+    ],
+  },
+  password: {
+    title: 'Access', icon: 'lock', mode: 'web', subtitle: 'Manage the address people and apps use.',
+    rows: [
+      row('password', 'Sign-in password', 'Moved to Your account.'),
       row('web-address', 'Web address', 'The main address people and apps use. Leave empty to use the server’s configured address.', { ...web, keywords: 'domain URL origin' }),
-      row('guest-login', 'Guest demo login', 'A second password for investors and visitors: they see everything but cannot change, download or see secrets.', { ...web, keywords: 'investor demo view only read-only visitor' }),
+      row('guest-login', 'Demo login', 'Moved to People.', { ...web, keywords: 'investor guest demo view only read-only visitor' }),
     ],
   },
   share: {
