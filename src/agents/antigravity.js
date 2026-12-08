@@ -6,7 +6,7 @@ import {
   restoreAntigravityToken, saveAntigravityToken, openAntigravity, initializeAntigravity, closeAntigravity,
 } from './antigravityInfo.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
-import { antigravityUsageLimit } from './usageLimit.js';
+import { antigravityQuotaNotice, antigravityUsageLimit } from './usageLimit.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER } from '../memoryTools.js';
@@ -227,7 +227,8 @@ export async function runAntigravityConversation({
       for (const call of calls.values()) logCall(call);
       calls.clear();
       flush();
-      const usageLimit = antigravityUsageLimit(failure ?? response);
+      // The quota notice can also come as the turn's reply, with a normal end of the turn.
+      const usageLimit = antigravityUsageLimit(failure ?? response) ?? (failure ? null : antigravityQuotaNotice(lastAssistant));
       const outcome = stepLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' :
         failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';
       out.outcomes.push(outcome);

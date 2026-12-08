@@ -417,7 +417,7 @@ test('wait_for_idle: returns at once when none is working; returns on the first 
   assert.ok(Date.parse(first.checked_at) <= Date.now());
 
   await tool('send_to_projects', {
-    messages: [{ project: a.id, message: '[fake:wait=6000] [fake:echo] slow' }, { project: b.id, message: '[fake:wait=1200] [fake:echo] quick' }],
+    messages: [{ project: a.id, message: '[fake:wait=15000] [fake:echo] slow' }, { project: b.id, message: '[fake:wait=1200] [fake:echo] quick' }],
     wait_seconds: 0,
   });
   started = Date.now();
