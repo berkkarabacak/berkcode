@@ -62,6 +62,8 @@ export const isSubscription = (agent) => projectAgent(agent)?.billing === 'subsc
 const COLUMNS = [
   'name', 'folder', 'task_prompt', 'model', 'effort', 'provider_sort', 'schedule', 'timezone', 'enabled', 'restore_mode',
   'fresh_every', 'turn_limit', 'budget_usd', 'max_minutes',
+  // feat/idle-projects: when nothing waits, continue the plan by itself (src/keepGoing.js).
+  'keep_going',
 ];
 
 function hydrate(row) {
@@ -82,6 +84,7 @@ function hydrate(row) {
     agent,
     schedule,
     enabled: Boolean(row.enabled),
+    keep_going: Boolean(row.keep_going),
     fresh_pending: Boolean(row.fresh_pending),
     // 1: the owner asked for a fresh session; 2: the previous session ended with a problem (see runner.js).
     fresh_after_failure: row.fresh_pending === 2,
@@ -123,7 +126,7 @@ export function setSidebarFolder(projectId, folderId) {
 function serialize(key, value, agent) {
   if (key === 'schedule') return JSON.stringify(value);
   if (key === 'folder') return storeFolder(value);
-  if (key === 'enabled') return value ? 1 : 0;
+  if (key === 'enabled' || key === 'keep_going') return value ? 1 : 0;
   if (key === 'fresh_every') return value === '' || value == null ? null : Math.max(1, Math.round(Number(value)));
   // The limits: empty means the default from Settings, 0 means no limit.
   if (['turn_limit', 'max_minutes'].includes(key)) return value === '' || value == null ? null : Math.max(0, Math.round(Number(value)));
@@ -205,6 +208,15 @@ export function updateProject(id, data) {
   }
   if ('enabled' in data && data.enabled) {
     sets.push('paused_reason = NULL', 'consecutive_failures = 0');
+  }
+  // feat/idle-projects: turning "keep going" on starts its checks afresh (only sessions from now on count) and clears
+  // its note; the owner turning it off clears the note too. Saving it unchanged changes neither.
+  if ('keep_going' in data && Boolean(data.keep_going) !== Boolean(getProject(id)?.keep_going)) {
+    sets.push('keep_going_note = NULL');
+    if (data.keep_going) {
+      sets.push('keep_going_since = ?');
+      values.push(now());
+    }
   }
   // A folder the owner chose (in Setup, or moved into the app folder) is his: it is never deleted with the project.
   if ('folder' in data) sets.push('folder_by_app = 0');

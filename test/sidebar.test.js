@@ -71,3 +71,25 @@ test('a project whose agent is out shows the resting ring above a failed session
   assert.equal(projectIndicator({ agent: 'openrouter' }, null, { openrouter_key_masked: 'sk-…' }, credit).label,
     'OpenRouter is out of credit; new messages wait until it is back');
 });
+
+// feat/idle-projects: the grey ring of a project that has nothing to do while work is left.
+test('an idle project with work left shows the idle ring, below every other state', async () => {
+  const { idleDuration } = await import('../public/js/idle.js');
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const idle = { agent: 'kimi', idle: true, idle_since: '2026-12-07T10:00:00Z', open_plan_steps: 3, held_messages: 0, waiting_messages: 0 };
+  assert.deepEqual(projectIndicator(idle, null, {}, {}, now), { kind: 'idle', label: 'Idle for 2 h; plan has 3 steps left' });
+  // Held messages and messages that wait for the agent are work left too.
+  assert.equal(projectIndicator({ ...idle, open_plan_steps: 0, held_messages: 1 }, null, {}, {}, now).label, 'Idle for 2 h; 1 message is held');
+  assert.equal(projectIndicator({ ...idle, open_plan_steps: 1, held_messages: 2 }, null, {}, {}, now).label,
+    'Idle for 2 h; plan has 1 step left; 2 messages are held');
+  // Nothing left to do, or not idle: no ring.
+  assert.equal(projectIndicator({ ...idle, open_plan_steps: 0 }, null, {}, {}, now), null);
+  assert.equal(projectIndicator({ ...idle, idle: false }, null, {}, {}, now), null);
+  // Every other state comes first.
+  assert.equal(projectIndicator({ ...idle, active_run_id: 7 }, null, {}, {}, now).kind, 'working');
+  assert.equal(projectIndicator({ ...idle, last_run: { status: 'failed' } }, null, {}, {}, now).kind, 'failed');
+  assert.equal(projectIndicator(idle, { installed: true, loggedIn: false }, {}, {}, now).kind, 'unavailable');
+  // Without a time it just says idle; the durations.
+  assert.equal(projectIndicator({ ...idle, idle_since: null }, null, {}, {}, now).label, 'Idle; plan has 3 steps left');
+  assert.deepEqual([5 * 60_000, 2 * 3_600_000, 3 * 86_400_000].map(idleDuration), ['5 min', '2 h', '3 days']);
+});

@@ -1,6 +1,8 @@
 import { AGENTS } from './agents.js';
 // feat/agent-stand-in: the resting ring while the project's own agent is out of usage or credit.
 import { backWhen, onStandIn, outWords, ownAgent, waitsForAgent } from './availability.js';
+// feat/idle-projects: the grey ring of a project that is idle while work is left.
+import { idleIndicator } from './idle.js';
 
 /** Buckets in the owner's folder order, with projects outside a folder under Recents. */
 export function projectLists(projects, folders, { sortRecents = true } = {}) {
@@ -52,9 +54,10 @@ function restingIndicator(project, availability, settings) {
 
 /**
  * One state per project. Held messages need the owner's action before they can run. `availability` (by agent): which
- * agents are out of usage or credit (feat/agent-stand-in); that ranks above a failed last session.
+ * agents are out of usage or credit (feat/agent-stand-in); that ranks above a failed last session. The order: working,
+ * queued, resting, failed, unavailable, idle (feat/idle-projects: idle with work left; `now` for its time).
  */
-export function projectIndicator(project, agent, settings, availability) {
+export function projectIndicator(project, agent, settings, availability, now = Date.now()) {
   if (project.active_run_id) return { kind: 'working', label: 'Working now' };
   if (project.queued?.some((message) => !message.held_reason)) return { kind: 'queued', label: 'Messages waiting in the queue' };
   const resting = restingIndicator(project, availability, settings);
@@ -65,5 +68,5 @@ export function projectIndicator(project, agent, settings, availability) {
   if (project.agent === 'openrouter' && settings && !settings.openrouter_key_masked) return { kind: 'unavailable', label: 'OpenRouter API key is missing' };
   if (agent?.installed === false) return { kind: 'unavailable', label: agent.message || 'Agent is not installed' };
   if (agent?.loggedIn === false) return { kind: 'unavailable', label: agent.message || 'Agent is not signed in' };
-  return null;
+  return idleIndicator(project, now);
 }

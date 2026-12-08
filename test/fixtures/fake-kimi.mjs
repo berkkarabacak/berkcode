@@ -244,6 +244,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (!msg.method) return;
   handle(msg).then(
     (result) => send({ id: msg.id, result }),
-    (err) => send({ id: msg.id, error: { code: err.code ?? -32603, message: err.message, ...(err.data ? { data: err.data } : {}) } })
+    // A network problem says what went wrong ("fetch failed (ECONNREFUSED)"), so that a failed test can tell.
+    (err) => send({ id: msg.id, error: { code: err.code ?? -32603, message: err.cause ? `${err.message} (${err.cause.code ?? err.cause.message})` : err.message, ...(err.data ? { data: err.data } : {}) } })
   );
 });

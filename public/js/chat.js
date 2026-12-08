@@ -5,6 +5,8 @@ import {
 } from './util.js';
 // feat/agent-stand-in: another agent may do the project's work while its own is out of usage or credit.
 import { answeredNote, onStandIn, ownAgent, waitsForAgent } from './availability.js';
+// feat/idle-projects: the standard "Continue the plan" message (the Usage page's button sends it too).
+import { CONTINUE_PLAN_MESSAGE } from './idle.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
@@ -139,7 +141,7 @@ function introHtml(project) {
 function suggestionsHtml() {
   const suggestions = [
     ['Where are we?', 'What is the current state of the project? Summarise what is done and what comes next, in plain words.'],
-    ['Continue the plan', 'Continue with the next step of the plan.'],
+    ['Continue the plan', CONTINUE_PLAN_MESSAGE],
     ['Check for problems', 'Check the project for problems and fix the most important one.'],
   ];
   return `<div class="suggestions">${suggestions.map(([t, s]) => `<button type="button" data-suggest="${esc(s)}">${esc(t)}</button>`).join('')}</div>`;
@@ -290,7 +292,9 @@ function updateTurn(run) {
 }
 
 function dividerHtml(run) {
-  const label = run.trigger === 'schedule' ? 'Scheduled session' : run.trigger === 'manual' ? 'Session started with "Run now"' : 'Session';
+  // feat/idle-projects: 'continue' = a session that keep going started.
+  const label = run.trigger === 'schedule' ? 'Scheduled session' : run.trigger === 'manual' ? 'Session started with "Run now"'
+    : run.trigger === 'continue' ? 'Keep going session' : 'Session';
   return `<div class="turn-divider"><span>${icon('clock', 13)} ${label} · ${esc(fmtTime(run.started_at))} · ${agentBadge(run.agent ?? view.project.agent)} · Started by ${esc(run.started_by_label ?? 'Not recorded')}</span></div>`;
 }
 

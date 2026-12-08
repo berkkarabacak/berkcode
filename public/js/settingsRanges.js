@@ -10,4 +10,9 @@ export const SETTINGS_RANGES = {
   loop_repeats: [0, 1000],
   port: [1024, 65535],
   backup_size_limit_mb: [10, 100000],
+  // feat/idle-projects: "keep going"
+  keep_going_sessions_per_day: [1, 100],
+  keep_going_gap_minutes: [0, 24 * 60],
+  keep_going_max_failures: [1, 10],
+  keep_going_max_parallel: [1, 20],
 };

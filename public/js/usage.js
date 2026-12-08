@@ -1,6 +1,8 @@
 // The Usage page: who started work, which agent and project it used, and the newest sessions.
 import { $$, esc, api, toast, fmtTime, fmtCost, runCost, timeAgo, agentBadge, statusChip } from './util.js';
 import { AGENTS } from './agents.js';
+// feat/idle-projects: the "Idle projects" section.
+import { idleProjectsHtml, loadIdleProjects, wireIdleProjects } from './idle.js';
 
 let timer = null;
 const PERIODS = [['today', 'Today'], ['7days', '7 days'], ['30days', '30 days']];
@@ -100,11 +102,12 @@ function latestHtml(rows) {
 
 export async function renderUsage(el, period = 'today', { stale = () => false, onPeriod = null } = {}) {
   closeUsage();
-  const data = await api('GET', `/api/usage?period=${encodeURIComponent(period)}`);
+  const [data, idle] = await Promise.all([api('GET', `/api/usage?period=${encodeURIComponent(period)}`), loadIdleProjects()]);
   if (stale()) return;
   el.innerHTML = `
     <div class="page-head"><h1>Usage</h1><p class="muted">See who started each session, how long it took, and the recorded API cost for Claude and OpenRouter.</p></div>
     ${workingHtml(data.working_now)}
+    ${idleProjectsHtml(idle)}
     <div class="usage-period" role="group" aria-label="Usage period">${PERIODS.map(([key, label]) => `<button type="button" class="small ${key === data.period ? 'primary' : ''}" data-period="${key}" aria-pressed="${key === data.period}">${label}</button>`).join('')}</div>
     ${peopleHtml(data.by_person)}
     ${agentsHtml(data.by_agent)}
@@ -117,6 +120,7 @@ export async function renderUsage(el, period = 'today', { stale = () => false, o
       toast(err.message, 'error');
     }
   }));
+  wireIdleProjects(el, { onChange: () => onPeriod?.(data.period) });
   const updateTimes = () => $$('[data-since]', el).forEach((span) => { span.textContent = timeAgo(span.dataset.since); });
   timer = setInterval(updateTimes, 30_000);
   return data;

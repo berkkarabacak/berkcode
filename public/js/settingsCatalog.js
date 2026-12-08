@@ -29,13 +29,19 @@ export const SETTINGS_PAGES = {
     ],
   },
   limits: {
-    title: 'Runs and limits', icon: 'gauge', subtitle: 'Set run limits, stuck-run checks and the size of restore points.',
+    title: 'Runs and limits', icon: 'gauge', subtitle: 'Set run limits, stuck-run checks, the size of restore points and keep going.',
     rows: [
       row('step-limit', 'Step limit', 'Maximum steps per run. 0 means no limit.', { keywords: 'turns' }),
       row('time-limit', 'Time limit', 'Maximum minutes per run. 0 means no limit.', { keywords: 'duration timeout' }),
       row('stuck-minutes', 'Minutes without any sign of work', 'Stop a run that goes quiet for this long. 0 turns the check off.', { keywords: 'stuck idle hang' }),
       row('loop-repeats', 'Same step this many times in a row', 'Stop a run repeating the same step with the same result. 0 turns the check off.', { keywords: 'stuck loop repeats' }),
       row('restore-size', 'Restore point size limit', 'Folders above this size are skipped when the app makes ZIP restore points.', { keywords: 'backup size limit MB' }),
+      // feat/idle-projects: the limits of "keep going" (src/keepGoing.js); a project turns it on in its Setup tab.
+      row('keep-going-sessions', 'Keep going: sessions per project and day', 'Keep going starts at most this many sessions a day in one project.', { keywords: 'keep going continue plan automatic idle per day' }),
+      row('keep-going-gap', 'Keep going: minutes between sessions', 'Wait this long after a session ends before keep going starts the next one.', { keywords: 'keep going continue plan automatic idle pause gap' }),
+      row('keep-going-failures', 'Keep going: failed sessions in a row', 'Keep going turns itself off after this many failed sessions in a row.', { keywords: 'keep going continue plan automatic idle failed errors' }),
+      row('keep-going-parallel', 'Keep going: sessions at the same time', 'Keep going runs at most this many sessions at once, across all projects.', { keywords: 'keep going continue plan automatic idle parallel' }),
+      row('keep-going-paid', 'Keep going: let Claude and OpenRouter keep going', 'These agents cost money. When off, keep going uses only ChatGPT, Kimi and Antigravity.', { keywords: 'keep going continue plan automatic idle paid cost money claude openrouter' }),
     ],
   },
   'task-levels': {

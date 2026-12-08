@@ -48,12 +48,35 @@ function startServer(name, extraEnv = {}) {
     RUNNER_CLAUDE_CLI: path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs'),
     ...extraEnv,
   };
-  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let output = '';
-  child.stdout.on('data', (d) => (output += d));
-  child.stderr.on('data', (d) => (output += d));
-  children.push(child);
-  return { port, dir, output: () => output };
+  const server = { port, dir, output: () => '' };
+  // The port the app says it runs on: a port in use moves it to the next one, and another app already there makes it
+  // stop ("already running"; the tests' random ports can meet), so it starts again on another port.
+  server.ready = (async () => {
+    for (let attempt = 0; ; attempt++) {
+      const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${server.port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      children.push(child);
+      let output = '';
+      server.output = () => output;
+      const up = await new Promise((resolve) => {
+        child.stdout.on('data', (d) => {
+          output += d;
+          const m = output.match(/is running at http:\/\/127\.0\.0\.1:(\d+)/);
+          if (m) resolve(Number(m[1]));
+        });
+        child.stderr.on('data', (d) => (output += d));
+        child.once('exit', () => resolve(null));
+        setTimeout(() => resolve(null), 30_000).unref();
+      });
+      if (up) {
+        server.port = up;
+        return;
+      }
+      child.kill();
+      if (attempt >= 2) return;
+      server.port = 41000 + Math.floor(Math.random() * 8000);
+    }
+  })();
+  return server;
 }
 
 function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cookie } = {}) {
@@ -96,6 +119,7 @@ function call(server, method, urlPath, { host = PUBLIC, headers = {}, body, cook
 }
 
 async function waitUp(server) {
+  await server.ready;
   for (let i = 0; i < 100; i++) {
     try {
       if ((await call(server, 'GET', '/api/ping', { host: '127.0.0.1' })).status === 200) return;
@@ -176,7 +200,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
-    'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_reply',
+    'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_idle', 'wait_for_reply',
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
   assert.match(client.getInstructions() ?? '', /delete_project .*ask the user first unless they asked for it/);
@@ -440,6 +464,43 @@ test('schedules can be set, and a session on the standing task started', async (
   assert.equal(run.reply, 'Done: wrote hello.txt and recorded progress.');
   assert.equal(run.earlier_messages, 1);
   assert.equal(run.session.status, 'done');
+});
+
+// feat/idle-projects
+test('set_schedule turns keep going on and off, and its note shows why it does not continue', async () => {
+  // A new project still has the starter plan, so keep going has nothing to do and no session starts.
+  const made = await tool('create_project', { name: 'Keeps going', agent: 'kimi', brief: 'A page that keeps going.' });
+  const none = await callTool('set_schedule', { project: made.id });
+  assert.equal(none.isError, true);
+  assert.match(none.text, /Give "on", "schedule", "keep_going"/);
+  const tools = (await client.listTools()).tools;
+  const setSchedule = tools.find((t) => t.name === 'set_schedule');
+  assert.ok('keep_going' in setSchedule.inputSchema.properties);
+  assert.match(setSchedule.description, /Ask the user before turning the schedule or keep_going on/);
+  assert.match(client.getInstructions() ?? '', /Keep going \(set_schedule keep_going, off by default\)/);
+  const on = await tool('set_schedule', { project: made.id, keep_going: true });
+  assert.equal(on.keep_going, true);
+  // The answer already says why no session starts (before keep going's own look has written the note).
+  assert.equal(on.keep_going_note, 'The plan is still the starter plan: send the first task.');
+  let project;
+  for (let i = 0; i < 100; i++) {
+    project = await tool('get_project', { project: made.id });
+    if (project.keep_going_note) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(project.keep_going, true);
+  assert.equal(project.keep_going_note, 'The plan is still the starter plan: send the first task.');
+  const listed = (await tool('list_projects')).find((p) => p.id === made.id);
+  assert.equal(listed.keep_going, true);
+  assert.equal(listed.keep_going_note, project.keep_going_note);
+  assert.ok((await tool('status')).keep_going.some((p) => p.id === made.id && p.note === project.keep_going_note));
+  const off = await tool('set_schedule', { project: made.id, keep_going: false });
+  assert.equal(off.keep_going, false);
+  assert.equal(off.keep_going_note, undefined, 'turning it off clears the note');
+  const later = (await tool('list_projects')).find((p) => p.id === made.id);
+  assert.equal(later.keep_going, undefined);
+  assert.equal(later.last_session, undefined, 'no session was started');
+  await tool('delete_project', { project: made.id, confirm_name: made.name, delete_files: true });
 });
 
 test('steps and minutes per session: set when a project is made, changed later; a session at its limit says how to go on', async () => {
@@ -1110,7 +1171,7 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.equal((await exchange(id, code)).json.error, 'invalid_grant');
   const { message } = await rpc(bearer(read), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.deepEqual(message.result.tools.map((tool) => tool.name).sort(),
-    ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_reply']);
+    ['files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_idle', 'wait_for_reply']);
   assert.equal(message.result.tools.find((tool) => tool.name === 'memory').inputSchema.properties.action.const, 'read');
   for (const [name, args] of [['create_project', {}], ['send_to_projects', {}], ['memory', { action: 'write' }]]) {
     const denied = await rpc(bearer(read), { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });

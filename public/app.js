@@ -20,6 +20,8 @@ import { settingsPageHtml, updateSpending, wireSettingsPage } from './js/setting
 import { makeSortable, settleFrom } from './js/sortable.js';
 import { openMenu, closeMenu, menuOpen } from './js/menu.js';
 import { projectLists as groupProjects, projectIndicator } from './js/sidebar.js';
+// feat/idle-projects: the "Keep going" toggle in the Setup tab.
+import { keepGoingFieldHtml, syncKeepGoingField } from './js/idle.js';
 import { searchDialog } from './js/searchDialog.js';
 // feat/agent-stand-in: when an agent is out of usage or credit, another agent can take its new work.
 import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
@@ -1985,6 +1987,8 @@ async function renderSetupTab(el) {
       <label class="inline-choice"><input type="checkbox" name="enabled"${p.run_blocked_reason ? ' disabled' : p.enabled ? ' checked' : ''}/> Run on a schedule</label>
       ${scheduleEditorHtml(p.schedule, p.timezone)}
 
+      ${keepGoingFieldHtml(p, s, { disabled: Boolean(p.run_blocked_reason) })}
+
       <div class="row" style="margin-top:18px"><button class="primary" type="submit">Save</button></div>
     </form>
     <div class="panel">
@@ -1995,6 +1999,12 @@ async function renderSetupTab(el) {
   const form = $('#setup-form');
   let savedSchedule = JSON.stringify(readSchedule(form));
   let savedEnabled = form.enabled.checked;
+  let savedKeepGoing = form.keep_going.checked;
+  // feat/idle-projects: keep going changes also outside this form (Stop, the app switching it off, a new note); the
+  // live updates show it here (refreshCurrent), without undoing a change the owner has not saved yet.
+  form.syncKeepGoing = (fresh) => {
+    if (fresh?.id === p.id) savedKeepGoing = syncKeepGoingField(form, fresh, savedKeepGoing);
+  };
   wireCodexEffort(form, agentsInfo);
   wireOpenRouterModel(form);
   wireScheduleEditor($('.schedule-editor', form));
@@ -2041,13 +2051,17 @@ async function renderSetupTab(el) {
     const schedule = readSchedule(form);
     if (JSON.stringify(schedule) !== savedSchedule) Object.assign(body, schedule);
     if (form.enabled.checked !== savedEnabled) body.enabled = form.enabled.checked;
+    if (form.keep_going.checked !== savedKeepGoing) body.keep_going = form.keep_going.checked;
     if (form.budget_usd) body.budget_usd = form.budget_usd.value;
     if (form.effort) body.effort = form.effort.value;
     if (await attempt(() => api('PUT', `/api/projects/${p.id}`, body), 'Saved') && !stale()) {
       savedSchedule = JSON.stringify(schedule);
       if ('enabled' in body) savedEnabled = body.enabled;
+      if ('keep_going' in body) savedKeepGoing = body.keep_going;
       state.editing = false;
       await refreshProjectHeader();
+      // What the app has now: turned on, keep going may already say why it waits.
+      if (!stale()) form.syncKeepGoing(state.project);
     }
   });
   $('#delete-project').addEventListener('click', async () => {
@@ -2192,7 +2206,7 @@ async function renderRunsTab(el) {
     el.innerHTML = `<div class="empty panel"><h2>No sessions yet</h2><p>Send a message in the Chat tab, press <b>Run now</b>, or wait for the schedule.</p></div>`;
     return;
   }
-  const how = { schedule: 'Schedule', chat: 'Chat', manual: 'Run now' };
+  const how = { schedule: 'Schedule', chat: 'Chat', manual: 'Run now', continue: 'Keep going' };
   el.innerHTML = `
     <table class="runs-table">
       <thead><tr><th>#</th><th>Agent</th><th>Started</th><th>Started by</th><th>Status</th><th>Duration</th><th>Steps</th><th>Cost</th><th>Files changed</th></tr></thead>
@@ -2664,8 +2678,10 @@ function refreshCurrent() {
         renderProjectHeader();
         chatProjectUpdated(state.project);
         const content = r.panel ? panelContent : $('#tab-content', view);
-        if (!content || state.editing) return;
         const tab = currentProjectTab(r);
+        // feat/idle-projects: the Setup tab's keep going follows the app, also while other fields are being edited.
+        if (tab === 'setup') $('#setup-form')?.syncKeepGoing?.(p);
+        if (!content || state.editing) return;
         if (tab === 'runs' && !r.run) await renderRunsTab(content);
         else if (tab === 'memory' && before?.active_run_id && !state.project.active_run_id) await renderMemoryTab(content);
       }
@@ -2778,7 +2794,8 @@ function onServerEvent(ev) {
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log) $('[data-run-status]', log.parentElement).innerHTML = statusChip(ev.data.status);
     refreshCurrent();
-  } else if (['projects-changed', 'budget-paused', 'chat-queued'].includes(ev.type)) {
+  } else if (['projects-changed', 'budget-paused', 'chat-queued', 'project-idle'].includes(ev.type)) {
+    // feat/idle-projects: 'project-idle': a project has nothing left to do (the sidebar shows it).
     if (ev.type === 'chat-queued') chatOnQueue(ev.data);
     refreshCurrent();
   } else if (ev.type === 'agents-changed') {

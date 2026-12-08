@@ -284,7 +284,8 @@ before(async () => {
   assert.deepEqual([family.id, notes.id, shop.id, clash.id, gone.id], [1, 2, 3, 4, 5]);
   await ok(source, 'DELETE', '/api/projects/5');
   await ok(source, 'PUT', '/api/projects/2', { json: { budget_usd: 2.5, turn_limit: 0 } });
-  await ok(source, 'PUT', '/api/projects/3', { json: { max_minutes: 90 } });
+  // feat/idle-projects: Shop keeps going (its starter plan gives it nothing to do, so no session starts).
+  await ok(source, 'PUT', '/api/projects/3', { json: { max_minutes: 90, keep_going: true } });
   await ok(source, 'PUT', '/api/projects/1/memory', { json: { path: '/memories/notes/colors.md', content: 'Blue and white.\n' } });
   write(family.folder, 'index.html', '<h1>Hello family</h1>');
   write(family.folder, 'notlar/öğrenci çalışması.md', 'ilk sürüm');
@@ -359,6 +360,10 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.equal(shop.max_minutes, 90);
   assert.equal(shop.schedule.type, 'weekdays');
   assert.equal(projects.find((p) => p.name === 'Notes').budget_usd, 2.5);
+  // feat/idle-projects: whether keep going was on travels along; its note and since do not.
+  assert.equal(shop.keep_going, true);
+  assert.equal(projects.find((p) => p.name === 'Family site').keep_going, false);
+  assert.ok(!('keep_going_note' in shop) && !('keep_going_since' in shop));
   const memory = JSON.parse(entries.get('memory/1.json'));
   assert.equal(memory.find((e) => e.path === '/memories/notes/colors.md').content, 'Blue and white.\n');
   assert.match(memory.find((e) => e.path === '/memories/brief.md').content, /family website with photos/);
@@ -401,10 +406,17 @@ test('a restore keeps free numbers, skips names that are here and switches every
   assert.ok(report.set_again.some((t) => /Settings → Kimi.*Sign in/.test(t)));
   assert.ok(report.set_again.some((t) => /Settings → ChatGPT.*Sign in/.test(t)));
   assert.ok(report.set_again.some((t) => /Schedules: .*"Shop".*"Family site"|Schedules: .*"Family site".*"Shop"/.test(t)));
+  // feat/idle-projects: keep going comes in switched off, and the report names the project that had it on.
+  assert.equal(shop.keep_going_was_on, true);
+  assert.equal(family.keep_going_was_on, false);
+  const keepGoingLine = report.set_again.find((t) => /^Keep going: /.test(t));
+  assert.match(keepGoingLine, /switched off in every restored project.*"Shop"/);
+  assert.doesNotMatch(keepGoingLine, /Family site|Notes/);
 
   const projects = await ok(target, 'GET', '/api/projects');
   const byName = Object.fromEntries(projects.map((p) => [p.name, p]));
   for (const name of ['Shop', 'Family site', 'Notes']) assert.equal(byName[name].enabled, false, `${name}: schedule off`);
+  for (const name of ['Shop', 'Family site', 'Notes']) assert.equal(byName[name].keep_going, false, `${name}: keep going off`);
   assert.equal(byName.Shop.effort, 'xhigh');
   assert.equal(byName.Shop.max_minutes, 90);
   assert.deepEqual(byName.Shop.schedule.days, [1, 3, 5]);

@@ -539,3 +539,21 @@ test('Turn back on now on a ChatGPT, Kimi or Antigravity page checks the agent a
   assert.deepEqual(requests.filter(([, url]) => url === '/api/agents/kimi/accounts').length, 2, 'the accounts are read again');
   assert.ok(requests.some(([method, url]) => method === 'POST' && url === '/api/agents/kimi/turn-on'));
 });
+
+// feat/idle-projects
+test('Runs and limits has the keep going rows: four numbers and the paid switch, all searchable', () => {
+  const settings = { keep_going_sessions_per_day: 8, keep_going_gap_minutes: 2, keep_going_max_failures: 2, keep_going_max_parallel: 3, keep_going_paid: false };
+  const html = settingsPageHtml('limits', { ...desktop, settings });
+  assert.match(html, /<h2>Keep going<\/h2>/);
+  const rows = ['keep-going-sessions', 'keep-going-gap', 'keep-going-failures', 'keep-going-parallel', 'keep-going-paid'];
+  for (const row of rows) assert.ok(ids(html).includes(`setting-${row}`), row);
+  for (const [key, min, max] of [['keep_going_sessions_per_day', 1, 100], ['keep_going_gap_minutes', 0, 1440], ['keep_going_max_failures', 1, 10], ['keep_going_max_parallel', 1, 20]]) {
+    assert.match(html, new RegExp(`type="number" step="any" name="${key}"[^>]* min="${min}" max="${max}" value="${settings[key]}"`), key);
+  }
+  assert.match(html, /type="checkbox" role="switch" name="keep_going_paid"/);
+  assert.doesNotMatch(html, /name="keep_going_paid"[^>]* checked/);
+  assert.match(settingsPageHtml('limits', { ...desktop, settings: { ...settings, keep_going_paid: true } }), /name="keep_going_paid"[^>]* checked/);
+  const found = searchSettings('keep going', desktop).map(({ row }) => row);
+  for (const row of rows) assert.ok(found.includes(row), row);
+  assert.ok(searchSettings('continue plan', desktop).some(({ row }) => row === 'keep-going-sessions'));
+});

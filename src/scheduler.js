@@ -1,7 +1,7 @@
 import { Cron } from 'croner';
 import { listProjects, getProject, budgetPaused, AGENTS, projectRunBlock } from './projects.js';
 import { getSetting, setSetting } from './settings.js';
-import { startRun, activeRunCount, releaseWaitingForAgent } from './runner.js';
+import { startRun, activeRunCount, releaseWaitingForAgent, projectFolderBusy } from './runner.js';
 import { emit } from './events.js';
 import { db, checkpoint } from './db.js';
 
@@ -108,6 +108,11 @@ function fire(projectId) {
     // feat/agent-stand-in: messages that waited for an agent go first once one can take them.
     if (releaseWaitingForAgent(projectId)) {
       console.log(`Scheduled run for project "${project.name}": its waiting messages go first.`);
+      return;
+    }
+    // feat/idle-projects: a session (for example one "keep going" started) still works: no 'skipped' row every time.
+    if (projectFolderBusy(projectId)) {
+      console.log(`Scheduled run for project "${project.name}" not started: a session is still working.`);
       return;
     }
     console.log(`Scheduled run for project "${project.name}".`);

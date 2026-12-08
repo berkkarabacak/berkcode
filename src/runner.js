@@ -32,6 +32,12 @@ const HARD_STOP_MS = 20_000;
 const ABANDON_MS = 60_000;
 const hardStopMs = () => Number(process.env.RUNNER_HARD_STOP_MS) || HARD_STOP_MS;
 const abandonMs = () => Number(process.env.RUNNER_ABANDON_MS) || ABANDON_MS;
+// feat/idle-projects: why a session ended as limit_reached, from its error text (for "keep going", src/keepGoing.js).
+// A session that seemed stuck or looped, or reached a budget (per run or the month's cap), stops keep going; a step or
+// time limit lets it continue (as does anything else, such as a usage limit, which waits for the agent instead).
+export const LIMIT_CONTINUABLE = /^(Step|Time) limit|stopped at its own step limit|stopping when the app restarted/;
+export const LIMIT_STUCK_OR_LOOP = /seemed stuck/;
+export const LIMIT_BUDGET = /Budget limit|budget cap|cap for Claude/;
 export const PLAN_DONE_NOTE = 'All plan steps are done, so the schedule was paused. Add new steps to the plan, then turn the schedule on again under Scheduled tasks.';
 const ADAPTERS = { claude: runClaudeConversation, kimi: runKimiConversation, codex: runCodexConversation, antigravity: runAntigravityConversation, openrouter: runOpenRouterConversation };
 export const MAX_MESSAGE_LENGTH = 20_000;
@@ -193,6 +199,16 @@ export function releaseWaitingForAgent(projectId) {
   return true;
 }
 
+// feat/idle-projects: "project-idle" tells Claude Code's wait_for_idle (and the pages) that a project has nothing left
+// to do: no session runs, its folder is free and no message waits for its turn (held messages do not count). Only sent
+// while the app runs, never during shutdown.
+export function noteIfIdle(projectId) {
+  projectId = Number(projectId);
+  if (stopping || projectFolderBusy(projectId) || firstWaiting.get(projectId)) return false;
+  emit('project-idle', { projectId });
+  return true;
+}
+
 function waitingResult(waiting, item = null) {
   return {
     status: 'waiting', queued: Boolean(item), queueId: item?.id ?? null, item, agent: waiting.agent, reason: waiting.reason,
@@ -240,14 +256,19 @@ export function sendNextQueued(projectId) {
     });
   } catch (err) {
     holdQueued(projectId, `Not sent: ${err.message}`, next.id);
+    noteIfIdle(projectId);
     return null;
   }
   if (r.status === 'skipped') {
     holdQueued(projectId, `Not sent: ${r.reason.replace(/^skipped: /, '')}.`, next.id);
+    noteIfIdle(projectId);
     return null;
   }
   // feat/agent-stand-in: the message waits (held) until its agent is back or another agent can take it.
-  if (r.status === 'waiting') return null;
+  if (r.status === 'waiting') {
+    noteIfIdle(projectId);
+    return null;
+  }
   queueChanged(projectId, { started: { id: next.id, runId: r.runId, conversationId: r.conversationId, newConversation: Boolean(next.new_conversation) } });
   return r;
 }
@@ -296,14 +317,23 @@ export function releaseQueued(projectId, id = null) {
 }
 
 export function removeQueued(projectId, id) {
+  // feat/idle-projects: taking out the last message that waited for its turn leaves the project idle.
+  const forTurn = db.prepare('SELECT 1 FROM chat_queue WHERE project_id = ? AND id = ? AND held_reason IS NULL').get(Number(projectId), Number(id));
   const res = db.prepare('DELETE FROM chat_queue WHERE project_id = ? AND id = ?').run(Number(projectId), Number(id));
-  if (res.changes) queueChanged(projectId);
+  if (res.changes) {
+    queueChanged(projectId);
+    if (forTurn) noteIfIdle(projectId);
+  }
   return res.changes > 0;
 }
 
 export function clearQueue(projectId) {
+  const forTurn = firstWaiting.get(Number(projectId));
   const res = db.prepare('DELETE FROM chat_queue WHERE project_id = ?').run(Number(projectId));
-  if (res.changes) queueChanged(projectId);
+  if (res.changes) {
+    queueChanged(projectId);
+    if (forTurn) noteIfIdle(projectId);
+  }
 }
 
 // Where each queued message was handed to the agent: queue item id -> { runId, seq } of its entry in the run's log.
@@ -478,8 +508,10 @@ function waitForAgent(project, waiting, { message, newConversation, queueId, att
  * Starts a run unless one is already active for the project. Returns immediately.
  * `message` (chat): the owner's message for the agent. `newConversation`: start a new conversation with it.
  * `queueId`: the queue item the message comes from. `attribution`: who originally asked for it (kept by queued messages).
+ * `onlyAgent` (keep going): start only on this agent. When another agent would do the session now, nothing starts and
+ * no row is written: { status: 'agent_changed', agent, note }.
  */
-export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null } = {}) {
+export function startRun(projectId, trigger = 'manual', { message = null, newConversation = false, queueId = null, attribution, restart = null, onlyAgent = null } = {}) {
   requireRunningApp();
   projectId = Number(projectId);
   let project = getProject(projectId);
@@ -493,6 +525,12 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   // feat/agent-stand-in: while the project's agent is out of usage or credit, another agent does the run, or the
   // request waits (no run row) until one can.
   const plan = plannedAgent(project);
+  // feat/idle-projects: keep going checked its rules (paid agents) for one agent; another one now is not approved.
+  if (onlyAgent && !plan.waiting && plan.agent !== onlyAgent) {
+    const note = `${AGENTS[plan.agent]?.label ?? plan.agent} would do this session instead of ${AGENTS[onlyAgent]?.label ?? onlyAgent}; keep going looks again at its next check.`;
+    console.log(redact(`Project "${project.name}": ${note}`));
+    return { status: 'agent_changed', agent: plan.agent, note };
+  }
   if (plan.waiting) return waitForAgent(project, plan.waiting, { message, newConversation, queueId, attribution: attribution === undefined ? defaultAttribution(trigger) : attribution, restart });
   let agentChanged = null;
   if (plan.swap !== 'none') {
@@ -563,6 +601,8 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
     restart,
     // feat/agent-stand-in: { from, to, note } when another agent took over (or the project's own took its work back).
     agentChanged,
+    // feat/idle-projects: what started the run ('continue': "keep going"), for the prompt of a run without a message.
+    trigger,
     attribution: by,
     abort: new AbortController(),
     stopReason: null,
@@ -826,7 +866,7 @@ async function executeRun(project, runId, ctx, initialLog) {
         const restarting = restartTurn();
         const handoff = accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
-        const task = request ? buildChatPrompt(current, request) : buildPrompt(current);
+        const task = request ? buildChatPrompt(current, request) : buildPrompt(current, { trigger: ctx.trigger });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
           (restarting && !request ? RESTART_PROMPT + '\n\n' : '') + task + handoff;
       };
@@ -1081,6 +1121,8 @@ async function executeRun(project, runId, ctx, initialLog) {
         }, 300);
       }
     }
+    // feat/idle-projects: nothing waits for its turn after this session: the project is idle now.
+    if (status !== 'interrupted') noteIfIdle(projectId);
   }
 }
 
@@ -1138,11 +1180,18 @@ export function recoverInterruptedRuns() {
     // A queued user message logged in a resumed run starts its own restart allowance.
     const count = (last ? 0 : run.restart_count) + 1;
     const project = getProject(run.project_id);
+    const message = last?.content ?? run.user_message ?? restartRequest(run);
+    // feat/idle-projects: an automatic keep going session (no one's message in it) is not resumed: a resume would skip
+    // keep going's checks (it may be off now, or the agent that would resume it may be a paid one it must not use).
+    // It ends, and keep going's next look starts a fresh session if it may. A message handed to it meanwhile is resumed.
+    if (run.trigger === 'continue' && !message) {
+      endAutomaticRun(run, project);
+      continue;
+    }
     let error = count > MAX_RESTARTS ? 'The app restarted again after two automatic resumes of this request.' : null;
     // feat/agent-stand-in: with another agent allowed to take the work, startRun decides (it may wait instead).
     if (!error && !getSetting('auto_stand_in') && monthlyCapReached(project.agent)) error = 'The interrupted run could not resume because the monthly budget cap was reached.';
     if (!error) {
-      const message = last?.content ?? run.user_message ?? restartRequest(run);
       try {
         const started = startRun(run.project_id, run.trigger, {
           message,
@@ -1171,10 +1220,25 @@ export function recoverInterruptedRuns() {
       return holdWaiting.run(HELD_FAILED, run.project_id).changes;
     });
     if (held) queueChanged(run.project_id);
+    // feat/idle-projects: the interrupted work could not go on; the project is idle.
+    noteIfIdle(run.project_id);
   }
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);
   }
+}
+
+/** feat/idle-projects: why an automatic session that the app's restart interrupted was not resumed. */
+export const KEEP_GOING_RESTARTED = 'The app restarted during this automatic session, so it was not resumed. Keep going starts a fresh session when it may.';
+
+/**
+ * feat/idle-projects: an interrupted keep going session ends as limit_reached (not a failure, and not a session that
+ * says anything about progress). Marking it ends its recovery, so it is not resumed later either.
+ */
+function endAutomaticRun(run, project) {
+  db.prepare("UPDATE runs SET status = 'limit_reached', ended_at = COALESCE(ended_at, ?), error = ? WHERE id = ?").run(now(), KEEP_GOING_RESTARTED, run.id);
+  console.log(redact(`Keep going session #${run.id} of project "${project?.name ?? run.project_id}" was interrupted by the restart and is not resumed.`));
+  noteIfIdle(run.project_id);
 }
 
 /**
@@ -1192,4 +1256,6 @@ function waitAfterRestart(run, message, seq, waiting) {
     holdWaiting.run(waiting.note, run.project_id);
   });
   queueChanged(run.project_id);
+  // feat/idle-projects: the interrupted work waits for an agent; the project is idle until then.
+  noteIfIdle(run.project_id);
 }
