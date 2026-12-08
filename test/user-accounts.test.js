@@ -179,6 +179,8 @@ test('the invite and reset links’ routes are open only for their own methods',
     ['GET', `/api/reset/${token}`, true], ['HEAD', `/api/reset/${token}`, true], ['POST', `/api/reset/${token}`, true],
     ['PUT', `/api/reset/${token}`, false], ['DELETE', `/api/reset/${token}`, false], ['GET', '/api/people', false],
     ['POST', '/api/login', true], ['GET', '/api/login/options', true],
+    ['GET', `/invite/${token}`, true], ['POST', `/invite/${token}`, false], ['GET', `/reset/${token}/`, true],
+    ['GET', '/signup', true], ['GET', '/js/signinPages.js', true], ['GET', '/js/agentIcons.js', true],
   ]) assert.equal(auth.isOpenPath(method, url), open, `${method} ${url}`);
 });
 

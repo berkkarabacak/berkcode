@@ -29,6 +29,7 @@ import { searchDialog } from './js/searchDialog.js';
 import { availabilityByAgent, ownAgent, onStandIn, outageText } from './js/availability.js';
 import { availabilityBanners, scheduleAvailabilityNote, updateAvailability } from './js/availabilityUi.js';
 import { mountVoiceAssistant } from './js/voice.js';
+import { accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, showFinishAccount } from './js/account.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -104,6 +105,7 @@ function parseProgress(content) {
 // ---------------- banner & nav ----------------
 
 let stateRequest = 0;
+let accountPromptShown = false;
 async function refreshState() {
   const request = ++stateRequest;
   const s = await api('GET', '/api/state');
@@ -117,18 +119,20 @@ async function refreshState() {
   state.openAiMonthCost = s.openai_month_cost;
   state.canRestart = s.can_restart;
   state.trayAvailable = s.tray_available;
-  // The web version (on a server, with a shared password) leaves out what only works on one's own computer.
+  // The web version (on a server) leaves out what only works on one's own computer.
   state.serverMode = Boolean(s.server_mode);
   state.publicUrl = s.public_url;
   document.body.classList.toggle('server-mode', state.serverMode);
   // The view-only guest login (investor demos): a note on every page, and the server refuses every change.
   state.guest = Boolean(s.guest);
   document.body.classList.toggle('guest-mode', state.guest);
+  state.me = s.me ?? null;
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0, openai: s.openai_projects ?? 0 };
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
   state.agentsAvailability = availabilityByAgent(s.agents_availability);
   renderBanner();
+  if (accountPromptNeeded(state) && !accountPromptShown && takeFinishAccountPrompt()) openFinishAccount();
   settingsNav?.draw();
   const settingsPage = $('.settings-page', view);
   if (settingsPage) updateSpending(settingsPage, settingsPage.dataset.settingsPage, state);
@@ -142,9 +146,15 @@ async function refreshState() {
   }
 }
 
+function openFinishAccount() {
+  accountPromptShown = true;
+  showFinishAccount(state.me ?? {}, { onSaved: () => refreshState().catch(() => {}) });
+}
+
 function renderBanner() {
   const b = $('#banner');
   const parts = [];
+  if (accountPromptNeeded(state)) parts.push(accountFinishBannerHtml());
   if (state.guest) parts.push('<div class="banner guest-banner"><span>Demo login: you can look at everything and ask the voice assistant, but nothing is changed or saved.</span></div>');
   const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, antigravity: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
@@ -200,6 +210,7 @@ function renderBanner() {
   $$('.banner > span', b).forEach((span) => { span.title = span.textContent; });
   $('#resume-budget')?.addEventListener('click', () => attempt(() => api('POST', '/api/budget/resume'), 'Schedules resumed').then(refreshState));
   $('#db-recovered-ok')?.addEventListener('click', () => attempt(() => api('PUT', '/api/settings', { db_recovered: '' })).then(refreshState));
+  $('#finish-account-open')?.addEventListener('click', openFinishAccount);
 }
 
 /**

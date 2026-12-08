@@ -3,21 +3,59 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sign in · Claude Agent Runner</title>
+  <title>Sign in · Subcrew</title>
   <link rel="icon" href="/icon.ico" />
   <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body class="login-page">
-  <main class="login">
-    <img src="/icon.png" alt="" width="52" height="52" />
-    <h1>Claude Agent Runner</h1>
-    <p class="muted">Enter the password you were given.</p>
-    <form id="login-form">
-      <input type="password" id="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required autofocus />
-      <button class="primary big" type="submit">Sign in</button>
-      <div class="field-msg bad" id="login-msg" role="alert"></div>
-    </form>
+  <main class="signin-shell" id="signin-shell">
+    <section class="signin-left" aria-label="Sign in">
+      <div class="signin-brand"><img src="/icon.png" alt="" width="30" height="30" /><span>Subcrew</span></div>
+      <div class="signin-center" id="signin-center">
+        <h1 class="signin-title">Sign in to Subcrew</h1>
+        <p class="signin-lead">Use the email and password you got from the owner of this Subcrew.</p>
+        <form id="login-form">
+          <div class="signin-field">
+            <div class="signin-label"><label for="email">Email</label></div>
+            <div class="signin-input"><input id="email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required autofocus /></div>
+          </div>
+          <div class="signin-field">
+            <div class="signin-label"><label for="password">Password</label><button class="signin-link" id="forgot-password" type="button">Forgot password?</button></div>
+            <div class="signin-input">
+              <input id="password" name="password" type="password" autocomplete="current-password" required />
+              <button class="signin-eye" type="button" data-password-target="password" aria-label="Show password" aria-controls="password" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+          <p class="signin-note" id="forgot-note" role="status" hidden>Ask the owner of this Subcrew for a reset link.</p>
+          <button class="signin-btn primary" type="submit">Sign in</button>
+        </form>
+        <p class="signin-switch">No account yet? Ask the owner for an invite.</p>
+      </div>
+      <p class="signin-where"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11"/></svg><span id="signin-host">Signing in to this Subcrew</span></p>
+    </section>
+    <aside class="signin-art" aria-label="What Subcrew does">
+      <p class="signin-say">Hand off the work. Keep control.</p>
+      <p class="signin-say-sub">Subcrew hands each job to an available AI agent, keeps to your budget and shows you every step.</p>
+      <div class="signin-stage">
+        <div class="signin-window">
+          <div class="signin-window-top"><span class="signin-dot kimi" data-agent-icon="kimi"></span><b>Family website</b><span class="dim">· Kimi</span><span class="signin-status"><i></i>Working · step 12 of 50</span></div>
+          <div class="signin-window-body">
+            <div class="signin-me">Add a contact form and test it.</div>
+            <div class="signin-agent"><span class="signin-dot kimi" data-agent-icon="kimi"></span><div class="signin-agent-say"><span>Added the form and three tests. Every test passes.</span>
+              <div class="signin-minis"><span class="signin-mini ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>3 tests pass</span><span class="signin-mini"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5V10a3 3 0 0 0-3-3h-4M13 4.5 10.5 7 13 9.5"/></svg>Pull request #18</span></div>
+            </div></div>
+          </div>
+        </div>
+        <div class="signin-voice"><span class="signin-mic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></span><span>“Which agent does hard tasks?”</span><span class="signin-wave" aria-hidden="true"><i style="height:8px"></i><i style="height:14px"></i><i style="height:20px"></i><i style="height:12px"></i><i style="height:17px"></i><i style="height:9px"></i><i style="height:15px"></i><i style="height:6px"></i></span></div>
+      </div>
+      <div class="signin-crew"><span class="signin-crew-label">Works with</span>
+        <span class="signin-agent-chip"><span class="signin-dot claude" data-agent-icon="claude"></span>Claude</span><span class="signin-agent-chip"><span class="signin-dot codex" data-agent-icon="codex"></span>ChatGPT</span><span class="signin-agent-chip"><span class="signin-dot kimi" data-agent-icon="kimi"></span>Kimi</span>
+        <span class="signin-agent-chip"><span class="signin-dot antigravity" data-agent-icon="antigravity"></span>Antigravity</span><span class="signin-agent-chip"><span class="signin-dot openrouter" data-agent-icon="openrouter"></span>OpenRouter</span>
+      </div>
+    </aside>
   </main>
   <script type="module" src="/js/login.js"></script>
 </body>

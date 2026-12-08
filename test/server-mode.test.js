@@ -135,9 +135,21 @@ test('the web version lets nobody in without the password', async () => {
 
   const login = await call(web, 'GET', '/login');
   assert.equal(login.status, 200);
-  assert.match(login.text, /Enter the password you were given/);
+  assert.match(login.text, /Sign in to Subcrew/);
+  assert.match(login.text, /<title>Sign in · Subcrew<\/title>/);
   assert.equal((await call(web, 'GET', '/style.css')).status, 200);
   assert.equal((await call(web, 'GET', '/js/theme.js')).status, 200);
+  for (const asset of ['/js/login.js', '/js/signinPages.js', '/js/agentIcons.js']) {
+    assert.equal((await call(web, 'GET', asset)).status, 200, asset);
+  }
+  for (const page of ['/signup', '/invite/fixture-token', '/reset/fixture-token']) {
+    const response = await call(web, 'GET', page);
+    assert.equal(response.status, 200, page);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.match(response.text, /class="signin-shell"/);
+    assert.equal(response.text.includes('fixture-token'), false, 'the token is never written into the page');
+  }
+  assert.equal((await call(web, 'GET', '/invite/')).status, 302, 'a token page without a token is not open');
   assert.equal((await call(web, 'GET', '/', { host: 'evil.example' })).status, 403, 'other host names are refused');
 });
 
@@ -530,5 +542,7 @@ test('without RUNNER_SERVER nothing changes: no sign-in, and only this computer 
   assert.ok(ping.json.root, 'the normal health check, as before');
   assert.equal((await call(desktop, 'GET', '/api/projects', { host: '127.0.0.1' })).status, 200);
   assert.equal((await call(desktop, 'GET', '/', { host: PUBLIC })).status, 403, 'a public address is refused without server mode');
+  assert.equal((await call(desktop, 'GET', '/signup', { host: '127.0.0.1' })).status, 404, 'the new pages are web-only');
+  assert.equal((await call(desktop, 'GET', '/invite/fixture-token', { host: '127.0.0.1' })).status, 404, 'the token pages are web-only');
   assert.ok(!fs.existsSync(path.join(desktop.dir, 'data', 'initial-password.txt')));
 });
