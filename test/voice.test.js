@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -43,7 +44,11 @@ before(async () => {
   fake = api.listen(0, '127.0.0.1');
   fake.on('error', () => {});
   await once(fake, 'listening');
-  const port = 49000 + Math.floor(Math.random() * 1000);
+  // A port the system says is free: a fixed range near 49000 falls inside Windows' reserved ports on CI machines.
+  const probe = net.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
   app = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
     cwd: root,
     env: {
