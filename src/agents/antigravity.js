@@ -7,7 +7,7 @@ import {
 } from './antigravityInfo.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
 import { NO_STEPS, acpStepKind, acpThinking } from '../activity.js';
-import { antigravityUsageLimit } from './usageLimit.js';
+import { antigravityQuotaNotice, antigravityUsageLimit } from './usageLimit.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER } from '../memoryTools.js';
@@ -239,7 +239,8 @@ export async function runAntigravityConversation({
       // The turn is over: steps that never reported an end end now.
       thoughts.flush();
       activity.closeOpen();
-      const usageLimit = antigravityUsageLimit(failure ?? response);
+      // The quota notice can also come as the turn's reply, with a normal end of the turn.
+      const usageLimit = antigravityUsageLimit(failure ?? response) ?? (failure ? null : antigravityQuotaNotice(lastAssistant));
       const outcome = stepLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' :
         failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';
       out.outcomes.push(outcome);

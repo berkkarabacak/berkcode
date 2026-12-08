@@ -84,3 +84,22 @@ export function antigravityUsageLimit(value, now = Date.now()) {
   const relative = [delay, ...objects.map((item) => item.retryDelay)].map((item) => now + quotaDelay(item));
   return { kind: 'usage_limit', resetAt: [...absolute, ...relative].find((time) => Number.isFinite(time) && time > now) ?? null };
 }
+
+/**
+ * Antigravity can also end a turn normally with its quota notice as the reply ("⚠ Individual quota reached. Please
+ * upgrade your subscription to increase your limits. Resets in 128h44m51s."). Only a reply that is that notice counts:
+ * the agent's own words about quotas do not.
+ */
+export function antigravityQuotaNotice(text, now = Date.now()) {
+  if (typeof text !== 'string') return null;
+  const reply = text.trim();
+  if (reply.length > 400) return null;
+  const notice = /^\W{0,3}(?:[\w-]+\s+){0,2}quota (?:reached|exhausted|exceeded)\b/i.test(reply) ||
+    /^\W{0,3}(?:you have|you['’]ve) (?:reached|exhausted|used up) (?:your |the )?(?:[\w-]+\s+){0,2}quota\b/i.test(reply) ||
+    /\bplease upgrade your (?:subscription|plan) to increase your limits\b/i.test(reply);
+  if (!notice) return null;
+  const delay = /\b(?:resets?|try again)[ \t]+(?:in|after)[ \t]+((?:\d+(?:\.\d+)?[ \t]*(?:ms|[hms])[ \t]*)+)/i.exec(reply)?.[1];
+  const absolute = /\b(?:resets?|try again) at\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d\d:\d\d))/i.exec(reply)?.[1];
+  const resetAt = [resetTime(absolute), now + quotaDelay(delay)].find((time) => Number.isFinite(time) && time > now) ?? null;
+  return { kind: 'usage_limit', resetAt };
+}
