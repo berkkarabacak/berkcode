@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-daily-stats-'));
 Object.assign(process.env, { RUNNER_SERVER: '', RUNNER_DATA_DIR: path.join(tmp, 'data'), RUNNER_PROJECTS_DIR: path.join(tmp, 'projects') });
 
@@ -16,7 +18,7 @@ const ds = await import('../src/dailyStats.js');
 
 after(() => {
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 // Istanbul wall-clock times: '12-04 09:00' is 4 December 2026, 09:00 in Istanbul (06:00 UTC).

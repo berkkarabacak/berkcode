@@ -18,7 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
-import { readJson, writeJson } from './json-state.mjs';
+import { changeJson, readJson } from './json-state.mjs';
 
 const STATE = process.env.FAKE_CODEX_STATE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -108,7 +108,9 @@ function appServer() {
 
 const threadsFile = path.join(STATE, 'codex-threads.json');
 const loadThreads = () => readJson(threadsFile, () => ({}));
-const saveThreads = (threads) => writeJson(threadsFile, threads);
+// Every exec (one per session, and sessions run side by side) shares this file: each change is one locked step, so no
+// thread, echo count or token total is lost.
+const changeThreads = (change) => changeJson(threadsFile, () => ({}), change);
 
 let itemNo = 0;
 const nextId = () => `item_${itemNo++}`;
@@ -152,13 +154,14 @@ const TURN_USAGE = { input_tokens: 1200, cached_input_tokens: 100, cache_write_i
 const completed = (turnUsage = TURN_USAGE) => {
   let usage = turnUsage;
   if (usageThread) {
-    const threads = loadThreads();
-    const thread = threads[usageThread] ?? {};
-    const before = thread.usage ?? {};
-    const fields = new Set([...Object.keys(before), ...Object.keys(turnUsage)]);
-    usage = Object.fromEntries([...fields].map((k) => [k, (before[k] ?? 0) + (turnUsage[k] ?? 0)]));
-    threads[usageThread] = { ...thread, usage };
-    saveThreads(threads);
+    usage = changeThreads((threads) => {
+      const thread = threads[usageThread] ?? {};
+      const before = thread.usage ?? {};
+      const fields = new Set([...Object.keys(before), ...Object.keys(turnUsage)]);
+      const total = Object.fromEntries([...fields].map((k) => [k, (before[k] ?? 0) + (turnUsage[k] ?? 0)]));
+      threads[usageThread] = { ...thread, usage: total };
+      return total;
+    });
   }
   emit({ type: 'turn.completed', usage });
 };
@@ -208,8 +211,9 @@ async function exec() {
   const switched = Boolean(resumeId) && process.env.FAKE_CODEX_SWITCH === '1';
   if (!resumeId || switched) {
     threadId = crypto.randomUUID();
-    threads[threadId] = { cwd, echoes: 0 };
-    saveThreads(threads);
+    changeThreads((all) => {
+      all[threadId] = { cwd, echoes: 0 };
+    });
   }
   usageThread = threadId;
   emit({ type: 'thread.started', thread_id: threadId });
@@ -292,10 +296,11 @@ async function exec() {
   }
   const echo = prompt.match(/\[fake:echo\]\s*([^\n]*)/);
   if (echo) {
-    const latest = loadThreads();
-    latest[threadId].echoes = (latest[threadId].echoes ?? 0) + 1;
-    saveThreads(latest);
-    message(`Echo ${latest[threadId].echoes}: ${echo[1].trim()}`);
+    const echoes = changeThreads((threads) => {
+      threads[threadId].echoes = (threads[threadId].echoes ?? 0) + 1;
+      return threads[threadId].echoes;
+    });
+    message(`Echo ${echoes}: ${echo[1].trim()}`);
     return completedFor(prompt);
   }
 

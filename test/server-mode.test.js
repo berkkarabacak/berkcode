@@ -10,6 +10,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
 const ORIGIN = `https://${PUBLIC}`;
@@ -113,7 +115,7 @@ after(async () => {
       await exited;
     }
   }
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 test('the web version lets nobody in without the password', async () => {

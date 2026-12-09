@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { codexUsageLimit, kimiUsageLimit } from '../src/agents/usageLimit.js';
 import { kimiRecord, kimiTurnTrouble } from '../src/agents/kimiRecord.js';
+import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-accounts-'));
 const data = path.join(tmp, 'data');
@@ -48,7 +49,7 @@ beforeEach(() => {
 after(async () => {
   await new Promise((resolve) => server.close(resolve));
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeFolder(tmp);
 });
 
 function project(agent, name) {

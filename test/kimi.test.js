@@ -8,6 +8,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-kimi-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 process.env.FAKE_KIMI_STATE = tmp;
@@ -38,11 +40,7 @@ setServerPort(server.address().port);
 after(() => {
   server.close();
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 function newProject(name, extra = {}) {

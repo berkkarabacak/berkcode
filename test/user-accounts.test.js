@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
 const ORIGIN = `https://${PUBLIC}`;
@@ -148,7 +150,7 @@ after(async () => {
     }
   }
   routeDb.close();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  removeFolder(tmp);
 });
 
 test('every non-GET Express route, including mounted routers, has an explicit permission', () => {

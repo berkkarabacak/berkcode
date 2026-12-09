@@ -9,6 +9,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-chat-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 process.env.FAKE_KIMI_STATE = tmp;
@@ -36,11 +38,7 @@ setServerPort(server.address().port);
 after(() => {
   server.close();
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 const folder = path.join(tmp, 'chat-site');

@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-login-sessions-'));
 // Starting a fresh Node process, especially the first one on Windows, can take several seconds.
@@ -141,7 +143,7 @@ after(async () => {
     if (server.child.exitCode === null && server.child.signalCode === null) server.child.kill();
     await server.exited;
   }
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  removeFolder(tmp);
 });
 
 for (const [agent, host, code] of [

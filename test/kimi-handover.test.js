@@ -9,6 +9,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-kimi-handover-'));
 const FAKE_KIMI = fileURLToPath(new URL('./fixtures/fake-kimi.mjs', import.meta.url));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
@@ -39,11 +41,7 @@ setServerPort(server.address().port);
 after(() => {
   server.close();
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import express from 'express';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const root = fileURLToPath(new URL('..', import.meta.url));
 const fixture = (name) => path.join(root, 'test', 'fixtures', name);
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'runner-voice-'));
@@ -100,7 +102,7 @@ after(async () => {
   }
   assert.equal(output.includes(key), false, 'the saved OpenAI key never reaches app logs');
   assert.equal(fakeOutput.includes(key), false, 'the fake does not log authorization headers');
-  await fs.rm(temp, { recursive: true, force: true });
+  removeFolder(temp);
 });
 
 async function call(method, route, body, expected = 200, signed = true) {

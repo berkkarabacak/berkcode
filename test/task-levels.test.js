@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-task-levels-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 const { db } = await import('../src/db.js');
@@ -12,7 +14,7 @@ const { getTaskLevels, validateTaskLevels, paidAgentStatus } = await import('../
 const { createProject } = await import('../src/projects.js');
 after(() => {
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeFolder(tmp);
 });
 
 const defaults = {

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { antigravityQuotaNotice, antigravityUsageLimit } from '../src/agents/usageLimit.js';
+import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-antigravity-'));
 const data = path.join(tmp, 'data');
@@ -66,7 +67,7 @@ setServerPort(server.address().port);
 after(async () => {
   await new Promise((resolve) => server.close(resolve));
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  removeFolder(tmp);
 });
 
 function project(name, options = {}) {

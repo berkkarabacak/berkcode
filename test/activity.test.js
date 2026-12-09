@@ -11,6 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = (agent) => path.join(root, 'test', 'fixtures', `fake-${agent}.mjs`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-activity-'));
@@ -88,11 +90,7 @@ after(() => {
   openRouter.close();
   openRouter.closeAllConnections();
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 function newProject(name, agent, extra = {}) {
@@ -576,7 +574,7 @@ test('the server records app_start, app_gap and app_stop, and closes a step a cr
       child.kill('SIGKILL');
       await exited;
     }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(dir);
   });
   const query = (sql, ...args) => {
     const conn = new DatabaseSync(path.join(appData, 'app.db'));

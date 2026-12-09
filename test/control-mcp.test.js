@@ -16,6 +16,7 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 import { DEFAULT_TASK_LEVELS, MEANINGS } from '../public/js/taskLevels.js';
+import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
@@ -168,7 +169,7 @@ after(async () => {
       await exited;
     }
   }
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 /** Calls a tool the way Claude Code does. Returns { isError, text, data } (data: the parsed JSON answer). */

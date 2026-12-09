@@ -13,6 +13,7 @@ import express from 'express';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
+import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const fixture = (name) => path.join(ROOT, 'test', 'fixtures', name);
@@ -89,7 +90,7 @@ after(async () => {
     }
   }
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 function project(agent = 'kimi', data = {}) {

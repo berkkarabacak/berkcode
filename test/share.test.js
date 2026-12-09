@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import yauzl from 'yauzl';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-share-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 
@@ -15,7 +17,7 @@ const { db } = await import('../src/db.js');
 
 after(() => {
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeFolder(tmp);
 });
 
 // A pretend app folder: the app's own files, next to everything that must stay out of a copy.
