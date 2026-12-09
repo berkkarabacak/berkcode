@@ -395,6 +395,73 @@ test('Insufficient quota holds OpenAI API, hands the request to a subscription a
   await call('PUT', '/api/settings', { auto_stand_in: false });
 });
 
+test('OpenAI refusing coding agents to the key is its own kind of problem: not out of credit, not a key problem', async () => {
+  const { explainOpenAiCodexError } = await import('../src/agents/codexInfo.js');
+  // As Codex CLI passed it on in a live session, and in a shorter form with a status that would read as a key problem.
+  const live = JSON.stringify({ type: 'error', error: { message: 'This organization cannot be used for Codex usage because it is enrolled in the monthly API Credits benefit with ChatGPT subscriptions. To enable Codex usage, an Organization Owner must cancel the benefit on https://platform.openai.com/settings/organization/billing/overview.', type: 'invalid_request_error', param: null, code: 'codex_byok_restricted_by_api_credit_promo' }, status: 400 });
+  for (const message of [live, 'HTTP 403 Forbidden: this organization cannot be used for Codex usage.']) {
+    const sorted = explainOpenAiCodexError(message, 'gpt-5.5');
+    assert.deepEqual([sorted.code, sorted.errorKind, sorted.fatal], ['refused', 'refused', true], message);
+    assert.equal(sorted.text, 'OpenAI does not let this API key run coding agents while your OpenAI organization gets the free monthly API credits that come with a ChatGPT subscription. The owner of the organization can leave that benefit on platform.openai.com (Settings → Billing).');
+  }
+  assert.equal(explainOpenAiCodexError('Quota exceeded. Check your plan and billing details.').code, 'credit', 'out of credit stays out of credit');
+});
+
+test('OpenAI refusing coding agents holds OpenAI API in its own words, hands the message to a subscription agent, and only Turn back on ends it', async () => {
+  await call('PUT', '/api/settings', { auto_stand_in: true, stand_in_order: ['codex', 'kimi', 'openai'] });
+  await call('GET', '/api/agents?refresh=1');
+  const p = await project('OpenAI refused handover');
+  const sent = await tool('send_message', { project: p.id, message: '[fake:codex-refused] Finish this after the refusal.', wait_seconds: 0 });
+  const outOfCredit = /out of credit|no credit left|add credit/i;
+
+  // The message is never failed: its ticket follows it to ChatGPT, which does it.
+  const reply = await tool('wait_for_reply', { ticket: sent.ticket, wait_seconds: 60 });
+  assert.equal(reply.status, 'done', JSON.stringify(reply));
+  assert.equal(reply.agent, 'codex');
+  assert.ok(reply.note.endsWith("ChatGPT answered because OpenAI API, the project's own agent, is not allowed to run coding agents. OpenAI API takes the work back by itself."), reply.note);
+  const { sessions } = await tool('get_conversation', { project: p.id });
+  assert.deepEqual(sessions.map((session) => session.status), ['limit_reached', 'done'], JSON.stringify(sessions));
+  const [refused, done] = await Promise.all(sessions.map((session) => details({ runId: session.id })));
+  assert.deepEqual([refused.agent, done.agent], ['openai', 'codex']);
+  assert.equal(refused.end_reason, 'refused');
+  assert.match(refused.error, /^OpenAI does not let this API key run coding agents while your OpenAI organization gets the free monthly API credits that come with a ChatGPT subscription\. .+ OpenAI API takes no new work until .+, or until you turn it back on once the benefit is off\.$/);
+  assert.doesNotMatch(refused.error, outOfCredit);
+  assert.ok(done.logs.some((entry) => entry.type === 'user' && entry.content === '[fake:codex-refused] Finish this after the refusal.'), 'the same message, once');
+  assert.ok(done.logs.some((entry) => entry.type === 'system' && entry.content === "OpenAI API is not allowed to run coding agents. ChatGPT does this project's new work until it is back."),
+    JSON.stringify(done.logs.filter((entry) => entry.type === 'system')));
+
+  // The agent is held, and status says so in true words.
+  const hold = () => {
+    const db = database();
+    try {
+      return db.prepare("SELECT reason FROM agent_holds WHERE agent = 'openai'").get()?.reason ?? null;
+    } finally {
+      db.close();
+    }
+  };
+  assert.equal(hold(), 'refused');
+  const state = await call('GET', '/api/state');
+  assert.equal(state.agents_availability.find((fact) => fact.agent === 'openai').reason, 'refused');
+  const status = await tool('status');
+  assert.equal(status.openai.unavailable_reason, 'not allowed to run coding agents');
+  assert.match(status.openai.problem, /^OpenAI API is not allowed to run coding agents \(the app tries again .+\)\.$/);
+  assert.doesNotMatch(JSON.stringify(status.openai), outOfCredit);
+
+  // The key works all along, so the watcher's key check (which ends a credit hold) leaves this one on ...
+  const write = database();
+  try {
+    write.prepare("UPDATE agent_holds SET set_at = ? WHERE agent = 'openai'").run(new Date(Date.now() - 31 * 60_000).toISOString());
+  } finally {
+    write.close();
+  }
+  await sleep(1500);
+  assert.equal(hold(), 'refused', 'the watcher looked many times and kept the hold');
+  // ... and "Turn back on now" ends it.
+  await call('POST', '/api/agents/openai/turn-on');
+  assert.equal(hold(), null);
+  await call('PUT', '/api/settings', { auto_stand_in: false });
+});
+
 test('Backups exclude the key and Codex API login; Remove deletes both and leaves ChatGPT strict', async () => {
   const backup = await call('GET', '/api/backup?files=0');
   const files = await unpack(backup);

@@ -6,8 +6,8 @@ import {
   answeredNote, availabilityByAgent, availabilitySentence, backWhen, effectiveLevelAgent, parseStandInOrder, restingLabel,
 } from '../public/js/availability.js';
 import {
-  availabilityBanners, levelNowHtml, moveStandIn, scheduleAvailabilityNote, standInOrderOf, standInRows, wireAvailability,
-  wireStandInOrder,
+  availabilityBanners, availabilityRowHtml, levelNowHtml, moveStandIn, scheduleAvailabilityNote, standInOrderOf, standInRows,
+  wireAvailability, wireStandInOrder,
 } from '../public/js/availabilityUi.js';
 
 const inThreeHours = () => new Date(Date.now() + 3 * 3_600_000).toISOString();
@@ -188,6 +188,21 @@ test('plain words for an agent that is out: sentences, short labels and the note
   assert.equal(answeredNote('kimi', 'codex', { available: true }), 'Kimi answered because ChatGPT was out of usage or credit.');
   assert.equal(answeredNote('codex', 'codex', usage()), null);
   assert.equal(answeredNote(null, 'codex', usage()), null);
+});
+
+test('OpenAI refusing coding agents to the key has its own words on the pages, never "out of credit"', () => {
+  const refused = { agent: 'openai', available: false, reason: 'refused', until: inThreeHours(), until_known: false };
+  assert.match(availabilitySentence('openai', { ...refused, takes_new_work_instead: 'codex' }),
+    /^OpenAI API is not allowed to run coding agents \(the app tries again .+\)\. ChatGPT takes its new work until it is back\.$/);
+  assert.equal(restingLabel(refused), 'Coding agents not allowed');
+  assert.equal(backWhen(refused), 'until it is back');
+  assert.equal(answeredNote('codex', 'openai', refused), 'ChatGPT answered because OpenAI API is not allowed to run coding agents.');
+  const row = availabilityRowHtml('openai', 'openai', refused, { auto_stand_in: true });
+  assert.match(row, /Turn back on now/);
+  assert.match(row, /after your OpenAI organization left the free monthly API credits of its ChatGPT subscription/);
+  assert.doesNotMatch(row, /out of credit|added credit/);
+  // A task level whose agent is refused goes to another agent from the order meanwhile, as when it is out of credit.
+  assert.equal(effectiveLevelAgent({ agent: 'openai' }, agentsInfo, { openai: refused }, { stand_in_order: '["codex"]' }), 'codex');
 });
 
 test('each task level shows who takes its new work now', () => {

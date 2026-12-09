@@ -52,4 +52,6 @@ export const AGENT_PROBLEMS = {
   usage: 'has no accounts with usage left',
   // feat/agent-stand-in: Claude or OpenRouter ran out of credit (src/availability.js holds it for a while).
   credit: 'is out of credit',
+  // OpenAI refuses coding agents on the key's organization for now (held the same way).
+  refused: 'is not allowed to run coding agents',
 };

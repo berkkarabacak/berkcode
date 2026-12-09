@@ -25,7 +25,7 @@ const express = (await import('express')).default;
 const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
 const { createProject, getProject } = await import('../src/projects.js');
 const { ensureStandardEntries } = await import('../src/memory.js');
-const { startRun, stopRun, sendMessage, activeRunId, queuedMessages, removeQueued, clearQueue, queueDelivery, HELD_FAILED } = await import('../src/runner.js');
+const { startRun, stopRun, sendMessage, activeRunId, queuedMessages, removeQueued, clearQueue, queueDelivery, HELD_FAILED, HELD_STOPPED } = await import('../src/runner.js');
 const { db } = await import('../src/db.js');
 
 const app = express();
@@ -86,7 +86,14 @@ const said = (runId) => logsOf(runId)
   .filter((l) => l.type === 'user' || l.type === 'assistant')
   .map((l) => `${l.type === 'user' ? 'user' : 'agent'}: ${l.content.replace(/^Echo \d+:/, 'Echo:')}`);
 const queueOf = (p) => queuedMessages(p.id).map((m) => ({ text: m.text, held: m.held_reason }));
-const PUT_BACK = /^Kimi did not work on this message, so it goes back to the front of the queue and starts the next session\.$/;
+// Whether the message then starts the next session or waits there, the queue says (it may be held).
+const PUT_BACK = /^Kimi did not work on this message, so it goes back to the front of the queue\.$/;
+/** The log of a run after the message handed over that starts with `words`. */
+const afterMessage = (runId, words) => {
+  const logs = logsOf(runId);
+  return logs.slice(logs.findIndex((l) => l.type === 'user' && l.content.startsWith(words)) + 1);
+};
+const QUIT_WORKING = /^Kimi Code CLI stopped while working on this message\./;
 
 test('a message handed over is delivered at once: it can no longer be removed or edited, and it is done once', async () => {
   const p = newProject('remove-after-hand-over');
@@ -357,4 +364,125 @@ test('a turn that did work and then failed for another reason keeps its work: th
   assert.equal(project.fresh_after_failure, false, 'no fresh Kimi chat');
   assert.equal(project.session_id, runs[0].session_id, 'the Kimi chat goes on');
   assert.deepEqual(queueOf(p), []);
+});
+
+// Kimi Code CLI quits by itself (a crash) during a message handed over (follow-up to PR #50). A message Kimi started on
+// stays with the session (Kimi had it, and may have done part of it), but it is not done: the session failed, and the
+// log says why. A message Kimi never started on goes back to the queue.
+test('Kimi Code CLI quits while it works on a message handed over: the message is not done, the session failed, and it is not sent again', async () => {
+  const p = newProject('quits-while-working');
+  sendMessage(p.id, 'Build the page. [fake:echo] built');
+  const report = sendMessage(p.id, 'Write the report. [fake:kimi-exits=500]');
+  await settle(p.id);
+
+  const runs = runsOf(p);
+  assert.equal(runs.length, 1, 'not sent again: Kimi had it');
+  assert.equal(runs[0].status, 'failed');
+  assert.match(runs[0].error, QUIT_WORKING);
+  assert.equal(queueDelivery(report.item.id)?.runId, runs[0].id, 'it stays with the session that had it');
+  const after = afterMessage(runs[0].id, 'Write the report.');
+  assert.deepEqual(after.filter((l) => l.type === 'assistant').map((l) => l.content), ['Starting on it.']);
+  assert.equal(after.some((l) => l.type === 'result'), false, 'not finished');
+  assert.ok(after.some((l) => l.type === 'error' && QUIT_WORKING.test(l.content)), 'the log shows it');
+  assert.equal(after.some((l) => PUT_BACK.test(l.content)), false);
+  assert.deepEqual(queueOf(p), []);
+});
+
+test('Kimi Code CLI quits while it works on a message it kept, where the app cannot see it: the same', async () => {
+  const p = newProject('quits-in-unseen-turn');
+  sendMessage(p.id, 'Build the page. [fake:own-turn=2500] [fake:echo] built');
+  const report = sendMessage(p.id, 'Write the report. [fake:kimi-exits=1500]');
+  await settle(p.id);
+
+  const runs = runsOf(p);
+  assert.equal(runs.length, 1, 'not sent again: Kimi had it');
+  assert.equal(runs[0].status, 'failed');
+  assert.match(runs[0].error, QUIT_WORKING);
+  assert.equal(queueDelivery(report.item.id)?.runId, runs[0].id, 'it stays with the session that had it');
+  assert.equal(unseen('Write the report.').length, 0, 'never done');
+  const after = afterMessage(runs[0].id, 'Write the report.');
+  assert.ok(after.some((l) => l.type === 'system' && l.content.startsWith('Kimi is working on this message in a turn the app cannot follow live.')), 'Kimi took it');
+  assert.equal(after.some((l) => l.type === 'result'), false, 'not finished');
+  assert.ok(after.some((l) => l.type === 'error' && QUIT_WORKING.test(l.content)), 'the log shows it');
+  assert.equal(after.some((l) => PUT_BACK.test(l.content)), false);
+  assert.deepEqual(queueOf(p), []);
+  assert.equal(getProject(p.id).consecutive_failures, 1);
+});
+
+test('Kimi Code CLI quits before it starts on a message it kept: the message goes back to the queue, and the next session does it', async () => {
+  const p = newProject('quits-before-unseen-turn');
+  sendMessage(p.id, 'Build the page. [fake:own-turn=2500] [fake:own-turn-exits] [fake:echo] built');
+  const note = sendMessage(p.id, 'Post the note. [fake:echo] posted');
+  await settle(p.id);
+
+  const [first, next] = runsOf(p);
+  assert.equal(runsOf(p).length, 2);
+  assert.equal(first.status, 'success', first.error);
+  const after = afterMessage(first.id, 'Post the note.');
+  assert.match(after.find((l) => l.type === 'warning')?.content ?? '', /^Kimi Code CLI stopped before it started on this message\./);
+  assert.ok(after.some((l) => l.type === 'system' && PUT_BACK.test(l.content)), 'back to the queue');
+  assert.equal(next.status, 'success', next.error);
+  assert.deepEqual(said(next.id), ['user: Post the note. [fake:echo] posted', 'agent: Echo: posted']);
+  assert.equal(queueDelivery(note.item.id), null, 'no longer delivered to the session that did not work on it');
+  assert.deepEqual(queueOf(p), []);
+});
+
+// A message handed over that went back to the queue, and is held there because of how the session ended, says it had
+// been handed over (follow-up to PR #50): not "Not sent" like the messages behind it.
+test('Stop before Kimi starts on a message it kept: the message goes back to the queue, held, with a reason that says it was handed over', async () => {
+  const p = newProject('stop-before-unseen-turn');
+  sendMessage(p.id, 'Build the page. [fake:own-turn=8000] [fake:echo] built');
+  sendMessage(p.id, 'Write the report. [fake:echo] report');
+  sendMessage(p.id, 'Then the footer. [fake:echo] footer');
+  const [run] = runsOf(p);
+  const busy = () => logsOf(run.id).some((l) => l.type === 'system' && l.content.startsWith('Kimi is busy with a turn it started by itself'));
+  for (let i = 0; i < 300 && !busy(); i++) await sleep(50);
+  assert.ok(busy(), 'handed over while Kimi is busy with a turn of its own');
+  stopRun(p.id);
+  await settle(p.id);
+
+  assert.equal(runsOf(p).length, 1);
+  assert.equal(runsOf(p)[0].status, 'stopped');
+  assert.ok(afterMessage(run.id, 'Write the report.').some((l) => l.type === 'system' && PUT_BACK.test(l.content)));
+  assert.deepEqual(queueOf(p), [
+    { text: 'Write the report. [fake:echo] report', held: 'Handed over, but you pressed Stop before Kimi started on it.' },
+    { text: 'Then the footer. [fake:echo] footer', held: HELD_STOPPED },
+  ]);
+});
+
+test('a message Kimi kept, whose turn finds a model the plan cannot use: the message goes back to the queue, held, with a reason that says it was handed over', async () => {
+  const p = newProject('kept-model-refused');
+  sendMessage(p.id, 'Build the page. [fake:own-turn=2000] [fake:echo] built');
+  sendMessage(p.id, 'Write the report. [fake:kimi-model-refused]');
+  sendMessage(p.id, 'Then the footer. [fake:echo] footer');
+  await settle(p.id);
+
+  const runs = runsOf(p);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, 'failed');
+  assert.match(runs[0].error, /could not use the model/);
+  assert.deepEqual(queueOf(p), [
+    { text: 'Write the report. [fake:kimi-model-refused]', held: 'Handed over, but the session ended with a problem before Kimi started on it.' },
+    { text: 'Then the footer. [fake:echo] footer', held: HELD_FAILED },
+  ]);
+});
+
+test('a message Kimi kept, whose turn finds the account out of usage: the message goes back to the queue, held, with a reason that says it was handed over', async () => {
+  const p = newProject('kept-out-of-usage');
+  sendMessage(p.id, 'Build the page. [fake:own-turn=2000] [fake:echo] built');
+  sendMessage(p.id, 'Write the report. [fake:kimi-out]');
+  sendMessage(p.id, 'Then the footer. [fake:echo] footer');
+  try {
+    await settle(p.id);
+    const runs = runsOf(p);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].status, 'limit_reached');
+    assert.deepEqual(queueOf(p), [
+      { text: 'Write the report. [fake:kimi-out]', held: 'Handed over, but the account’s usage limit was reached before Kimi started on it.' },
+      { text: 'Then the footer. [fake:echo] footer', held: 'Not sent because the previous session reached the account’s usage limit.' },
+    ]);
+  } finally {
+    // Kimi's account rests now: the tests after this one need it.
+    db.exec('UPDATE agent_accounts SET rest_until = NULL, reset_known = 0, rest_minutes = NULL');
+  }
 });

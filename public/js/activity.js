@@ -48,6 +48,7 @@ export const END_REASON_LABELS = {
   error: 'Error',
   auth: 'Sign-in or key problem',
   credit: 'Out of credit',
+  refused: 'Coding agents not allowed',
   usage_limit: 'Usage limit',
   budget: 'Budget cap',
   step_limit: 'Step limit',

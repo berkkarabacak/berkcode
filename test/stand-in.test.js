@@ -187,6 +187,9 @@ test('availability: each reason, an empty status cache, credit holds that double
   assert.equal(availability.waitingText('codex', { reason: 'usage', until: at, until_known: true }, 'UTC', Date.UTC(2026, 11, 7)),
     'Waiting for ChatGPT: out of usage until Thu 10 Dec, 09:00.');
   assert.ok(availability.waitingText('openrouter', { reason: 'credit', until: at }, 'UTC').startsWith(`${HELD_WAITING_PREFIX}credit: OpenRouter is out of credit`));
+  assert.equal(availability.waitingText('openai', { reason: 'refused', until: at }, 'UTC', Date.UTC(2026, 11, 7)),
+    'Waiting for OpenAI API: not allowed to run coding agents (the app tries again Thu 10 Dec, 09:00).');
+  assert.equal(availability.reasonWords('refused'), 'not allowed to run coding agents');
 });
 
 test('a rest that ends within 5 minutes waits; a longer one goes to another agent', async () => {

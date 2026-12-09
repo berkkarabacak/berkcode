@@ -79,12 +79,14 @@ export function untilText(ms, tz, now = Date.now()) {
 
 /**
  * "ChatGPT is out of usage until Wed 10 Dec, 09:00", "Claude reached its monthly cap until Fri 1 Jan, 00:00",
- * "OpenRouter is out of credit (the app tries again today 23:00)". `state`: { reason, until (ms or ISO), until_known }.
+ * "OpenRouter is out of credit (the app tries again today 23:00)", "OpenAI API is not allowed to run coding agents (the
+ * app tries again today 23:00)". `state`: { reason, until (ms or ISO), until_known }.
  */
 export function outageText(agent, state, tz, now = Date.now()) {
   const when = untilText(state.until, tz, now);
   if (state.reason === 'cap') return `${label(agent)} reached its monthly cap until ${when}`;
   if (state.reason === 'credit') return `${label(agent)} is out of credit (the app tries again ${when})`;
+  if (state.reason === 'refused') return `${label(agent)} is not allowed to run coding agents (the app tries again ${when})`;
   if (toMs(state.until) == null || !state.until_known) return `${label(agent)} is out of usage (reset time unknown; the app tries again ${when})`;
   return `${label(agent)} is out of usage until ${when}`;
 }
@@ -104,8 +106,9 @@ export function backWhen(fact, { tz, now = Date.now() } = {}) {
   return fact && knownUntil(fact) ? `until ${untilText(fact.until, tz, now)}` : 'until it is back';
 }
 
-/** "is out of usage", "reached its monthly cap", "is out of credit". */
+/** "is out of usage", "reached its monthly cap", "is out of credit", "is not allowed to run coding agents". */
 export function outWords(reason) {
+  if (reason === 'refused') return 'is not allowed to run coding agents';
   return reason === 'cap' ? 'reached its monthly cap' : reason === 'credit' ? 'is out of credit' : 'is out of usage';
 }
 
@@ -131,6 +134,7 @@ export function restingLabel(fact, { tz, now = Date.now() } = {}) {
   if (!fact || fact.available) return null;
   if (fact.reason === 'cap') return toMs(fact.until) == null ? 'Monthly cap reached' : `Monthly cap reached until ${localWhen(toMs(fact.until), tz, now).date}`;
   if (fact.reason === 'credit') return 'Out of credit';
+  if (fact.reason === 'refused') return 'Coding agents not allowed';
   return knownUntil(fact) ? `Out of usage until ${untilText(fact.until, tz, now)}` : 'Out of usage';
 }
 
@@ -167,7 +171,7 @@ export function effectiveLevelAgent(entry, info, availability, settings = {}) {
   const main = problem(entry.agent);
   if (!main) return entry.agent;
   if (entry.backup && !problem(entry.backup)) return entry.backup;
-  if (!['usage', 'cap', 'credit'].includes(main) || settings.auto_stand_in === false) return undefined;
+  if (!['usage', 'cap', 'credit', 'refused'].includes(main) || settings.auto_stand_in === false) return undefined;
   const fact = availability?.[entry.agent];
   const until = toMs(fact?.until);
   if (fact?.reason === 'usage' && until != null && until - Date.now() <= 5 * 60_000) return entry.agent;

@@ -61,6 +61,11 @@ export function scheduleAvailabilityNote(project, availability, settings) {
 
 // ---------- Settings: the agent's Availability row and "Turn back on now" ----------
 
+const TURN_ON_EXAMPLES = {
+  credit: 'you added credit',
+  refused: 'your OpenAI organization left the free monthly API credits of its ChatGPT subscription',
+};
+
 /** The Availability row of an agent's Settings page (`page`: its Settings page; `fact`: its availability or null). */
 export function availabilityRowHtml(page, agent, fact, settings) {
   if (!fact) return pageRow(page, 'availability', { description: 'Not checked yet.' });
@@ -76,7 +81,7 @@ export function availabilityRowHtml(page, agent, fact, settings) {
   return pageRow(page, 'availability', {
     description,
     control: `<button type="button" class="small" data-turn-on="${esc(agent)}">Turn back on now</button>`,
-    detail: `<p>Use this when you know ${esc(label(agent))} works again, for example after ${fact.reason === 'credit' ? 'you added credit' : 'its limit ended early'}.</p>`,
+    detail: `<p>Use this when you know ${esc(label(agent))} works again, for example after ${TURN_ON_EXAMPLES[fact.reason] ?? 'its limit ended early'}.</p>`,
   });
 }
 

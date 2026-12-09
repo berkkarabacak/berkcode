@@ -27,14 +27,18 @@ const UNSEEN_START_MS = Math.min(QUIET_MS, 2000);
 /** Extra rule for Kimi: its background tasks split work across turns, which unattended runs must avoid. */
 export const KIMI_RULES = '- Do not run commands as background tasks (no run_in_background, TaskOutput or TaskStop). Run them in the foreground and give long commands a timeout, for example: timeout 120 <command>.';
 
+/** Words of a problem that passes by itself: the model is busy or overloaded for now. */
+const PASSING = /try again|temporar|overload|right now|\bbusy\b|\b50[23]\b/i;
+
 /** Turns a Kimi error into a plain-language message. */
 export function explainKimiError(err, model) {
   const msg = String(err?.message ?? err ?? 'unknown error');
   if (isAuthError(err)) {
     return { code: 'auth', fatal: true, text: 'Kimi Code CLI is not signed in. Open Settings → Kimi and press "Sign in", then start the run again.' };
   }
-  // Only a problem with the model itself: a usage limit also says "upgrade your plan", and is not one.
-  if (model && !kimiUsageLimit(err) && /\bmodel\b/i.test(msg) && /\b40[13]\b|not (available|allowed|permitted|supported)|entitle|membership|\bplan\b/i.test(msg)) {
+  // Only a lasting problem with the model itself: a usage limit also says "upgrade your plan", and a model that is busy
+  // or overloaded for now is an ordinary failure.
+  if (model && !kimiUsageLimit(err) && !PASSING.test(msg) && /\bmodel\b/i.test(msg) && /\b40[13]\b|not (available|allowed|permitted|supported)|entitle|membership|\bplan\b/i.test(msg)) {
     return { code: 'model', fatal: true, text: `Your Kimi plan could not use the model "${model}". Choose another model in the project's Setup tab.` };
   }
   return { code: 'error', fatal: false, text: `Kimi Code CLI reported a problem: ${redact(msg)}` };
@@ -224,6 +228,11 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   const onAbort = () => killTree(child);
   ctx.abort.signal.addEventListener('abort', onAbort);
 
+  // The last lines Kimi Code CLI wrote to its error output, as more lines for an error message.
+  const errorTail = () => {
+    const tail = stderrTail.join('').trim();
+    return tail ? `\n${redact(tail.split('\n').slice(-3).join('\n'))}` : '';
+  };
   const fail = (err, usageLimit = kimiUsageLimit(err)) => {
     if (usageLimit) {
       out.usageLimit = usageLimit;
@@ -234,17 +243,30 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     out.error = e.text;
     out.fatal = e.fatal;
     if (e.code === 'auth') invalidateKimiStatus(home);
-    const tail = stderrTail.join('').trim();
-    if (e.code === 'error' && tail) out.error += `\n${redact(tail.split('\n').slice(-3).join('\n'))}`;
+    if (e.code === 'error') out.error += errorTail();
+  };
+  /**
+   * Kimi Code CLI quit by itself (the app did not stop it) during a prompt. `taken`: Kimi had started on it. A message
+   * it started on is not done: out.unfinished fails the session (runner.js), and the message stays with it. One it never
+   * started on goes back to the queue (runner.js, returnHandOver).
+   */
+  const stopped = (taken) => {
+    out.error = `Kimi Code CLI stopped ${taken ? 'while working on' : 'before it started on'} ${limitActive ? 'this message' : 'its progress note'}.${errorTail()}`;
+    // The progress note is not a message: without it, the runner's own check decides.
+    if (taken && limitActive) out.unfinished = true;
   };
 
   let record = null;
+  // Kimi Code CLI quit by itself while the app followed the prompt in Kimi's record: 'working' (Kimi had started on it)
+  // or 'waiting' (it had not).
+  let quitUnseen = null;
   /**
    * Kimi answered the last prompt at once, with no step and no word. While Kimi is busy with a turn it started by
    * itself, it keeps a prompt and works on it after that turn, and ACP shows nothing of that work; its record does
    * (see kimiRecord.js). This waits while the record shows Kimi working (on its own turn, then on the prompt), then
    * shows what Kimi did. Returns whether Kimi did anything on the prompt. Should the session end while Kimi works on the
-   * prompt, onTaken says so: Kimi has it, and may have done part of it.
+   * prompt, onTaken says so: Kimi has it, and may have done part of it. Should Kimi Code CLI quit by itself, quitUnseen
+   * says so.
    */
   const followUnseenTurn = async () => {
     let lastSign = Date.now();
@@ -256,7 +278,9 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       said = text;
       log('system', text);
     };
-    while (!ctx.stopReason && !rpc.closed) {
+    while (!ctx.stopReason) {
+      // Read before the record: once Kimi Code CLI has quit, the record holds all it did, so the app looks once more.
+      const closed = rpc.closed;
       const turn = record.promptTurn();
       if (turn?.ended) {
         const work = record.turnWork(turn);
@@ -287,10 +311,11 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       }
       if (turn && !started) {
         started = true;
-        note('Kimi is working on this message in a turn the app cannot follow live. Its reply shows here when it is done.');
-      } else if (!turn && record.busy()) {
+        if (!closed) note('Kimi is working on this message in a turn the app cannot follow live. Its reply shows here when it is done.');
+      } else if (!turn && !closed && record.busy()) {
         note('Kimi is busy with a turn it started by itself, which the app cannot follow live. It takes this message after that turn.');
       }
+      if (closed) break;
       // The record grows while Kimi works: a sign of life, also for the check for a stuck session.
       const size = record.size();
       if (size !== grown) {
@@ -303,6 +328,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (started) onTaken();
+    if (rpc.closed && !ctx.stopReason) quitUnseen = started ? 'working' : 'waiting';
     return false;
   };
 
@@ -373,7 +399,9 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       } catch (err) {
         flush();
         out.outcomes.push(forcedLimit ? 'max_turns' : 'error');
-        if (!forcedLimit) fail(err);
+        // Kimi Code CLI quit by itself during a later prompt: it had started on it if it did or said anything since.
+        if (!forcedLimit && rpc.closed && !ctx.stopReason && !first) stopped(out.turns > stepsAtPrompt || saidSincePrompt);
+        else if (!forcedLimit) fail(err);
         break;
       }
       const usageLimit = kimiUsageLimit(response);
@@ -397,6 +425,11 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       // of its own and work on the prompt after it, out of ACP's sight (its record shows that).
       let worked = out.turns > stepsAtPrompt || saidSincePrompt;
       if (!worked && !forcedLimit && !ctx.stopReason && mapStopReason(response?.stopReason) === 'success') worked = await followUnseenTurn();
+      if (quitUnseen) {
+        out.outcomes.push('error');
+        stopped(quitUnseen === 'working');
+        break;
+      }
       // Kimi Code CLI 2.8 answers a failed turn (for example: out of usage) as a normal end, with no word; its record
       // says why. A turn it started by itself counts for the usage limit too.
       const trouble = forcedLimit || ctx.stopReason ? null : kimiTurnTrouble(record.read());

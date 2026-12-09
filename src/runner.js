@@ -27,7 +27,7 @@ import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
-import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, HELD_WAITING_PREFIX } from './availability.js';
+import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX } from './availability.js';
 import { swapProjectAgent, swapProjectHome } from './projects.js';
 import { recordAgentEvent } from './agentEvents.js';
 
@@ -578,10 +578,11 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       agentChanged = { from: last, to: project.agent, note };
     }
   }
-  const outOfCredit = agentAvailability(project.agent);
-  if (outOfCredit.reason === 'credit') {
-    return recordSkipped(project, trigger, `skipped: ${AGENTS[project.agent].label} is out of credit until ${untilText(outOfCredit.until, project.timezone)}`, by);
+  const held = agentAvailability(project.agent);
+  if (held.reason === 'credit') {
+    return recordSkipped(project, trigger, `skipped: ${AGENTS[project.agent].label} is out of credit until ${untilText(held.until, project.timezone)}`, by);
   }
+  if (held.reason === 'refused') return recordSkipped(project, trigger, `skipped: ${outageText(project.agent, held, project.timezone)}`, by);
   if (monthlyCapReached(project.agent)) {
     const reason = project.agent === 'openrouter'
       ? 'OpenRouter reached its monthly budget cap'
@@ -723,8 +724,8 @@ async function executeRun(project, runId, ctx, initialLog) {
   // (returnHandOver): a session that is just ending can answer it at once without doing anything (Kimi does, while it is
   // busy with a turn of its own).
   let handOver = null;
-  // The queue item of a message handed over that went back to the queue: it starts the next session, so this session
-  // hands over no other message.
+  // The queue item of a message handed over that went back to the queue: it is first in line for the next session, so
+  // this session hands over no other message.
   let leftOver = null;
   // The agent cannot work now (signed out, or a model it may not use): nothing that waits goes on by itself.
   let unusable = false;
@@ -765,7 +766,8 @@ async function executeRun(project, runId, ctx, initialLog) {
     });
     if (inFlight.seq === handedSeq) inFlight = { message: null, seq: 0, limited: false };
     queueChanged(projectId);
-    log('system', `${agent.label} did not work on this message, so it goes back to the front of the queue and starts the next session.`);
+    // Whether it starts the next session or waits (Stop, a usage limit, an agent that cannot work), the queue says.
+    log('system', `${agent.label} did not work on this message, so it goes back to the front of the queue.`);
   }
 
   let status = 'failed';
@@ -783,7 +785,7 @@ async function executeRun(project, runId, ctx, initialLog) {
   let before = null;
   let progressBefore = '';
   let quotaMessage = null;
-  // feat/agent-stand-in: why the agent could not go on ('usage', 'credit' or 'cap'), and the steps of the
+  // feat/agent-stand-in: why the agent could not go on ('usage', 'credit', 'refused' or 'cap'), and the steps of the
   // interrupted request (null: not known).
   let outage = null;
   let interruptedSteps = null;
@@ -1027,16 +1029,25 @@ async function executeRun(project, runId, ctx, initialLog) {
       error = quotaMessage;
       outage = 'usage';
       interruptedSteps = r.interruptedSteps ?? null;
-    } else if (r.fatal && r.errorKind === 'credit') {
-      // feat/agent-stand-in: out of credit is not a failure of the project: the agent takes no new work for a while.
-      const hold = setCreditHold(project.agent, { runId, projectId, detail: r.error });
+    } else if (r.fatal && (r.errorKind === 'credit' || r.errorKind === 'refused')) {
+      // feat/agent-stand-in: out of credit, or refused by OpenAI for coding agents ('refused'), is not a failure of the
+      // project: the agent takes no new work for a while.
+      const hold = setCreditHold(project.agent, { runId, projectId, detail: r.error, reason: r.errorKind });
       status = 'limit_reached';
-      error = `${r.error} ${agent.label} takes no new work until ${untilText(hold.until, project.timezone)}, or until you add credit and turn it back on.`;
-      outage = 'credit';
+      const until = untilText(hold.until, project.timezone);
+      error = r.errorKind === 'credit'
+        ? `${r.error} ${agent.label} takes no new work until ${until}, or until you add credit and turn it back on.`
+        : `${r.error} ${agent.label} takes no new work until ${until}, or until you turn it back on once the benefit is off.`;
+      outage = r.errorKind;
       interruptedSteps = r.interruptedSteps ?? null;
     } else if (r.fatal) {
       unusable = true;
       throw new RunError(r.error);
+    } else if (r.unfinished) {
+      // The agent quit by itself in the middle of a message it had started on (Kimi Code CLI stopped): that message is
+      // not done, even if the session's first turn was. It stays with this session (the agent has it).
+      status = 'failed';
+      error = r.error;
     } else if (main === 'success') {
       summary = r.summary;
       // A later turn of the session ended with a problem (the first one, the session's own work, succeeded).
@@ -1206,11 +1217,23 @@ async function executeRun(project, runId, ctx, initialLog) {
       requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps: interruptedSteps != null ? interruptedSteps > 0 : turns > 0 });
     // Messages still waiting start the next run. Shutdown leaves them waiting for startup.
     if (!handedOn && status !== 'interrupted' && firstWaiting.get(projectId)) {
-      if (ctx.stopReason === 'stopped') holdQueued(projectId, HELD_STOPPED);
-      else if (quotaMessage) holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
-      // A message the agent never worked on goes on (the problem was not its own), unless the agent cannot work now.
-      // The others are held.
-      else if (status === 'failed') holdQueued(projectId, HELD_FAILED, null, { except: unusable ? null : leftOver });
+      // The message handed over that went back to the queue says, when held, that it had been handed over (unlike the
+      // messages behind it, it was sent). Waiting for its agent (requeueAfterOutage) it keeps that reason, which is true.
+      const holdLeftOver = (why) => {
+        if (leftOver != null) holdQueued(projectId, `Handed over, but ${why} before ${agent.label} started on it.`, leftOver);
+      };
+      if (ctx.stopReason === 'stopped') {
+        holdLeftOver('you pressed Stop');
+        holdQueued(projectId, HELD_STOPPED);
+      } else if (quotaMessage) {
+        holdLeftOver('the account’s usage limit was reached');
+        holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
+      } else if (status === 'failed') {
+        // A message the agent never worked on goes on (the problem was not its own), unless the agent cannot work now.
+        // The others are held.
+        if (unusable) holdLeftOver('the session ended with a problem');
+        holdQueued(projectId, HELD_FAILED, null, { except: unusable ? null : leftOver });
+      }
       // Whatever still waits for its turn starts the next run.
       if (!stopping && firstWaiting.get(projectId)) {
         setTimeout(() => {
@@ -1227,7 +1250,7 @@ async function executeRun(project, runId, ctx, initialLog) {
   }
 }
 
-const OUTAGE_WORDS = { usage: 'ran out of usage', credit: 'ran out of credit', cap: 'reached its monthly cap' };
+const OUTAGE_WORDS = { usage: 'ran out of usage', credit: 'ran out of credit', refused: 'was not allowed to go on', cap: 'reached its monthly cap' };
 
 /**
  * feat/agent-stand-in: the project's agent could not go on (`outage`). When another agent can take the work, or it
