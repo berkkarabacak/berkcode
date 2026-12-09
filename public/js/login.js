@@ -34,7 +34,7 @@ function draw({ preservePassword = false, focus = false } = {}) {
   else if (state.view === 'demo') html = demoHtml(state);
   else if (state.view === 'signup') html = signupHtml(state);
   else if (state.view === 'signupClosed') html = signupClosedHtml();
-  else if (state.view === 'invite') html = inviteHtml(state);
+  else if (state.view === 'invite') html = inviteHtml({ ...state, showForm: state.showInviteForm });
   else if (state.view === 'reset') html = resetHtml(state);
   else if (state.view === 'invalid') html = invalidLinkHtml(route.page, state.error?.message);
   else if (state.view === 'loading') html = loadingHtml;

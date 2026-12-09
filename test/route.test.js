@@ -23,7 +23,7 @@ test('Settings has an index, a route for every page and row links for search', (
 });
 
 test('links to the old Access page open where its rows are now', () => {
-  assert.deepEqual(parseRoute('#/settings/password'), { name: 'settings', page: 'web-address', index: false });
+  assert.deepEqual(parseRoute('#/settings/password'), { name: 'settings', page: 'account', index: false, row: 'password' });
   assert.deepEqual(parseRoute('#/settings/password/password'), { name: 'settings', page: 'account', index: false, row: 'password' });
   assert.deepEqual(parseRoute('#/settings/password/guest-login'), { name: 'settings', page: 'people', index: false, row: 'guest-login' });
   assert.deepEqual(parseRoute('#/settings/password/web-address'), { name: 'settings', page: 'web-address', index: false, row: 'web-address' });

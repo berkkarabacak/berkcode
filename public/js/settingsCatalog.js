@@ -130,6 +130,8 @@ export const SETTINGS_PAGES = {
       row('email', 'Email', 'You sign in with it.', { keywords: 'account address sign-in' }),
       row('password', 'Sign-in password', 'Changing it signs you out on every other browser.', { keywords: 'change password' }),
       row('sign-out', 'Sign out', 'Sign out on this browser.', { keywords: 'log out logout' }),
+      // Members cannot open General, so their colour scheme choice is here.
+      row('appearance', 'Appearance', 'Choose the colour scheme for this browser.', { keywords: 'theme dark light system', forRole: 'member' }),
     ],
   },
   'web-address': {
@@ -197,7 +199,7 @@ export const SETTINGS_GROUPS = [
 
 /** Settings addresses from before Settings → People: the old page (and row) → where it is now. */
 export const MOVED_SETTINGS = {
-  password: ['web-address'],
+  password: ['account', 'password'],
   'password/web-address': ['web-address', 'web-address'],
   'password/password': ['account', 'password'],
   'password/guest-login': ['people', 'guest-login'],
@@ -212,6 +214,7 @@ export function settingsAvailable(entry, flags = {}) {
   return (entry.mode !== 'desktop' || !flags.serverMode) &&
     (entry.mode !== 'web' || Boolean(flags.serverMode)) &&
     (!entry.tray || Boolean(flags.trayAvailable)) && (!entry.restart || Boolean(flags.canRestart)) &&
+    (!entry.forRole || (Boolean(flags.serverMode) && flags.me?.role === entry.forRole)) &&
     (!entry.rows || roleAllows(entry, flags.serverMode ? flags.me?.role : null));
 }
 

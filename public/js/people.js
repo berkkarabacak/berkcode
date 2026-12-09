@@ -2,7 +2,7 @@
 // accounts, part 3. The server checks every change again (src/accountRoutes.js). An invite or reset link is shown once,
 // in the page or its dialog, and never kept or logged here.
 import { $, $$, api, confirmModal, esc, icon, modal, timeAgo, toast } from './util.js';
-import { commandBox, pageRow, settingRow, settingsSection, wireCopyButtons } from './settingsUi.js';
+import { appearanceControl, commandBox, pageRow, settingRow, settingsSection, wireCopyButtons } from './settingsUi.js';
 import { openMenu } from './menu.js';
 
 const ROLE_WORDS = { owner: 'Owner', member: 'Member' };
@@ -27,7 +27,7 @@ export function personMenuItems(person, me) {
   const items = [];
   if (person.role === 'member') items.push({ label: 'Make owner', action: 'owner' });
   else if (!person.main_owner) items.push({ label: 'Make member', action: 'member' });
-  if (person.id !== me) items.push({ label: 'Make a reset link', action: 'reset' });
+  if (person.id !== me && !person.main_owner) items.push({ label: 'Make a reset link', action: 'reset' });
   if (person.id !== me && !person.main_owner) items.push({ label: 'Remove', action: 'remove', danger: true });
   return items;
 }
@@ -39,7 +39,7 @@ export function personRowHtml(person, me) {
     person.last_sign_in_at ? `Last sign-in ${timeAgo(person.last_sign_in_at)}` : 'Has not signed in yet',
   ].filter(Boolean);
   const signedIn = person.signed_in > 0
-    ? '<span class="settings-dot ready" role="img" aria-label="Signed in now" title="Signed in now"></span>' : '';
+    ? '<span class="settings-dot ready" role="img" aria-label="Active in the last 2 hours" title="Active in the last 2 hours"></span>' : '';
   const menu = personMenuItems(person, me).length
     ? `<button type="button" class="small ghost person-menu" data-person-menu="${Number(person.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(`Options for ${displayName(person)}`)}" title="Options">${icon('dots', 16)}</button>`
     : '';
@@ -355,7 +355,9 @@ export function accountPage({ me }) {
     </form><div class="field-msg" id="password-msg" role="status"></div>`,
   });
   const signOut = pageRow('account', 'sign-out', { control: '<button type="button" id="account-sign-out">Sign out</button>' });
-  return settingsSection('Profile', `<div id="account-profile">${profileHtml(me)}</div>`) + settingsSection('Sign-in', password + signOut);
+  const display = me.role === 'member'
+    ? settingsSection('Display', pageRow('account', 'appearance', { labelFor: 'appearance', control: appearanceControl() })) : '';
+  return settingsSection('Profile', `<div id="account-profile">${profileHtml(me)}</div>`) + settingsSection('Sign-in', password + signOut) + display;
 }
 
 function wireField(box, field, { save, onSaved }) {

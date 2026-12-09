@@ -3,9 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { firstSettingsPage, SETTINGS_GROUPS, SETTINGS_PAGES, settingsAvailable } from '../public/js/settingsCatalog.js';
+import { firstSettingsPage, searchSettings, SETTINGS_GROUPS, SETTINGS_PAGES, settingsAvailable } from '../public/js/settingsCatalog.js';
 import { settingsNavigation } from '../public/js/settingsNav.js';
-import { settingsPageHtml } from '../public/js/settingsPages.js';
+import { settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
 import {
   accountPage, inviteResultHtml, isMember, peopleNoteHtml, personMenuItems, personRowHtml, profileHtml, resetLinkHtml,
   signupChoicesHtml, wireAccount, wirePassword, wirePeople,
@@ -88,10 +88,29 @@ test('the Settings list leaves out groups with nothing to show, so a Member sees
   assert.match(forOwner, /<h3>App<\/h3>/);
 });
 
+test('a Member chooses the colour scheme on Your account; owners keep it on General only', () => {
+  assert.match(accountPage({ me: sam }), /<h2>Display<\/h2>[\s\S]*<select id="appearance"/);
+  assert.doesNotMatch(accountPage({ me: alex }), /id="appearance"/);
+  assert.deepEqual(searchSettings('appearance', member), [{ page: 'account', row: 'appearance', title: 'Appearance' }]);
+  assert.deepEqual(searchSettings('appearance', owner), [{ page: 'general', row: 'appearance', title: 'Appearance' }]);
+  assert.deepEqual(searchSettings('appearance', desktop), [{ page: 'general', row: 'appearance', title: 'Appearance' }]);
+  const chosen = [];
+  globalThis.appTheme = { get: () => 'dark', set: (value) => chosen.push(value) };
+  try {
+    assert.match(accountPage({ me: sam }), /<option value="dark" selected>Dark<\/option>/);
+    const root = fakeElement('account');
+    wireSettingsPage(root, 'account', { ...member, refresh() {} });
+    root.querySelector('#appearance').listeners.change[0]({ currentTarget: { value: 'light' } });
+    assert.deepEqual(chosen, ['light']);
+  } finally {
+    delete globalThis.appTheme;
+  }
+});
+
 test('a person’s menu never removes or demotes the main owner, and nobody removes themselves', () => {
   const labels = (person, me) => personMenuItems(person, me).map(({ label }) => label);
   assert.deepEqual(labels(alex, 1), [], 'the main owner looking at their own row');
-  assert.deepEqual(labels(alex, 3), ['Make a reset link'], 'another owner looking at the main owner');
+  assert.deepEqual(labels(alex, 3), [], 'another owner looking at the main owner: no reset link, no take-over');
   assert.deepEqual(labels(sam, 1), ['Make owner', 'Make a reset link', 'Remove']);
   const second = { ...sam, id: 3, role: 'owner' };
   assert.deepEqual(labels(second, 1), ['Make member', 'Make a reset link', 'Remove']);
@@ -105,12 +124,12 @@ test('a person’s row shows name, email, role, last sign-in and the signed-in d
   assert.match(row, /&lt;img src=x/);
   assert.match(row, /sam@example\.com · Has not signed in yet/);
   assert.match(row, /class="person-role member">Member</);
-  assert.doesNotMatch(row, /Signed in now/);
+  assert.doesNotMatch(row, /Active in the last 2 hours/);
   assert.match(row, /data-person-menu="2"/);
   const mine = personRowHtml({ ...alex, email: null, signed_in: 2, last_sign_in_at: new Date().toISOString() }, 1);
   assert.match(mine, /Alex Morgan \(you\)/);
   assert.match(mine, /No email yet · Main owner · Last sign-in just now/);
-  assert.match(mine, /aria-label="Signed in now"/);
+  assert.match(mine, /aria-label="Active in the last 2 hours"/);
   assert.match(mine, /class="person-role owner">Owner</);
   assert.doesNotMatch(mine, /data-person-menu/, 'no menu when it would be empty');
 });
@@ -426,5 +445,5 @@ test('a Member gets no owner-only buttons outside Settings', () => {
   assert.match(app, /id="db-recovered-ok" data-owner-only/);
   assert.match(app, /Only an owner of this Subcrew can delete a project someone else made\./);
   assert.match(app, /settingsAvailable\(SETTINGS_PAGES\.help, state\)/);
-  assert.match(app, /page: firstSettingsPage\(state\)/);
+  assert.match(app, /page: firstSettingsPage\(state\), index: Boolean\(state\.route\.index\)/, 'a Member on a phone keeps the Settings list and its way back');
 });

@@ -142,7 +142,8 @@ web servers stream without changes.
   `/api/backup/import` in section 9; Caddy needs nothing).
 - **Sharing:** each person should have their own account. An Owner invites them under Settings → People: an email and
   a role (Member by default) make a link that works for 7 days, once; the Owner sends it. People also has each
-  person's role, a reset link when someone forgot their password (24 hours, once), Remove, **Who may join** (Invite
+  person's role, a reset link when someone forgot their password (24 hours, once; never for the main Owner, who uses
+  `node src/cli.js new-password` here if locked out), Remove, **Who may join** (Invite
   only, Anyone with the address, or Nobody new, which also stops invite links) and the read-only demo login. Anyone
   given the main Owner's password still signs in as that Owner, so share it only with someone who should have full
   control.

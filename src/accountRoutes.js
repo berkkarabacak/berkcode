@@ -17,6 +17,9 @@ const MAIN_OWNER_ERROR = "The main owner of this Subcrew can't be removed or mad
 // Who may join: "Nobody new" ('closed') turns off sign-up and invite links, also links made before.
 const CLOSED_INVITE_ERROR = 'Who may join is set to Nobody new. Change it to make an invite link.';
 const CLOSED_ERROR = 'This Subcrew is not taking new people right now. Ask the owner.';
+const MAIN_OWNER_RESET_ERROR = 'The main owner changes their password under Your account. If they cannot sign in, run node src/cli.js new-password on the server.';
+// People → the green dot: a browser of theirs used Subcrew in the last 2 hours. src/auth.js updates last_seen at most hourly.
+const recentlySeen = () => new Date(Date.now() - 2 * 3_600_000).toISOString();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
@@ -147,8 +150,8 @@ export function mountAccountRoutes(app) {
     const at = now();
     const people = db.prepare(`SELECT u.id, u.name, u.email, u.role, u.created_at, u.last_sign_in_at,
       inviter.name AS invited_by_name,
-      (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at >= ?) AS signed_in
-      FROM users u LEFT JOIN users inviter ON inviter.id = u.invited_by ORDER BY u.id`).all(at);
+      (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at >= ? AND s.last_seen >= ?) AS signed_in
+      FROM users u LEFT JOIN users inviter ON inviter.id = u.invited_by ORDER BY u.id`).all(at, recentlySeen());
     const invites = db.prepare(`SELECT i.id, i.email, i.role, i.created_at, i.expires_at, creator.name AS created_by_name
       FROM invites i LEFT JOIN users creator ON creator.id = i.created_by
       WHERE i.used_at IS NULL AND i.expires_at > ? ORDER BY i.id`).all(at);
@@ -221,6 +224,8 @@ export function mountAccountRoutes(app) {
   app.post('/api/people/:id/reset-link', requireBrowser, requireOwner, route((req, res) => {
     const user = userById(req.params.id);
     if (!user) throw httpError(404, 'This person is no longer here.');
+    // A reset link for the main owner would let another owner take over that account and the shared password.
+    if (Number(user.id) === Number(mainOwner()?.id)) throw httpError(409, MAIN_OWNER_RESET_ERROR);
     const createdAt = now();
     const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
     const link = makeLink('reset');

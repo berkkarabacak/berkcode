@@ -1305,7 +1305,8 @@ async function router() {
   closeUsage();
   state.route = parseRoute();
   if (state.route.name === 'settings' && !settingsAvailable(SETTINGS_PAGES[state.route.page], state)) {
-    state.route = { name: 'settings', page: firstSettingsPage(state), index: false };
+    // Keep the index: on a phone it is where Settings shows its list and the way back out.
+    state.route = { name: 'settings', page: firstSettingsPage(state), index: Boolean(state.route.index) };
   }
   const r = state.route;
   if (r.name !== 'project' || previousRoute?.id !== r.id) {

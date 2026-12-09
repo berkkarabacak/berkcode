@@ -451,6 +451,11 @@ test('a reset link ends other sessions, signs this browser in and works only onc
   const other = await signIn(web, memberPassword, { email: memberEmail });
   const made = await call(web, 'POST', `/api/people/${memberId}/reset-link`, { cookie: owner.cookie, body: {} });
   assert.equal(made.status, 200);
+  // Never for the main owner: another owner could take over that account and the shared password with it.
+  const mainOwnerLink = await call(web, 'POST', '/api/people/1/reset-link', { cookie: owner.cookie, body: {} });
+  assert.equal(mainOwnerLink.status, 409);
+  assert.match(mainOwnerLink.json.error, /changes their password under Your account/);
+  assert.equal(mainOwnerLink.json.link, undefined);
   const token = new URL(made.json.link).pathname.split('/').at(-1);
   assert.deepEqual((await call(web, 'GET', `/api/reset/${token}`)).json, { email: memberEmail });
   memberPassword = 'member reset password 2026';

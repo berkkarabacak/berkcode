@@ -1,6 +1,6 @@
 import { $, $$, api, attempt, confirmModal, esc, fmtCost, fmtTime, timeAgo, toast } from './util.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
-import { commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
+import { appearanceControl, commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
 // feat/idle-projects
 import { keepGoingSettingsHtml } from './idle.js';
 import { subscriptionSettingsHtml, wireSubscriptionSettings } from './subscriptionSettings.js';
@@ -20,15 +20,7 @@ const button = (id, label, style = '') =>
 
 function generalPage({ settings, serverMode, trayAvailable }) {
   const field = (id, key, options) => instantRow('general', id, key, settings[key], options);
-  const choice = globalThis.appTheme?.get() ?? 'system';
-  const options = ['System', 'Light', 'Dark'].map((label) => {
-    const value = label.toLowerCase();
-    return `<option value="${value}"${choice === value ? ' selected' : ''}>${label}</option>`;
-  }).join('');
-  const appearance = pageRow('general', 'appearance', {
-    labelFor: 'appearance',
-    control: `<select id="appearance" aria-describedby="setting-appearance-description">${options}</select>`,
-  });
+  const appearance = pageRow('general', 'appearance', { labelFor: 'appearance', control: appearanceControl() });
   const behaviour = settingsSection('Behaviour', [
     field('switch-accounts', 'switch_accounts_on_limit', {
       describedBy: 'account-switch-warning',
@@ -413,8 +405,8 @@ export function wireSettingsPage(root, page, context) {
   const { settings, serverMode, refresh, onSave } = context;
   wireCopyButtons(root);
   wireInstantSettings(root, { request: context.saveSetting ?? api, onSaved: onSave });
-  if (page === 'general') {
-    $('#appearance', root).addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
+  if (page === 'general' || page === 'account') {
+    $('#appearance', root)?.addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
   }
   if (page === 'task-levels') {
     wireTaskLevelSettings(root, context);
