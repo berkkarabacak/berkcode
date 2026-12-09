@@ -658,12 +658,14 @@ export const GUEST_REFUSAL = 'This is a view-only demo login. Nothing can be cha
 const GUEST_WRITES = new Set(['/api/login', '/api/logout', '/api/login/email-link', '/api/voice/session', '/api/voice/usage', '/api/voice/tool']);
 /** An emailed sign-in link works in a browser that has the demo login open, as the password sign-in does. */
 const GUEST_SIGN_IN_LINK = /^\/api\/login\/link\/[^/]+$/;
-/** Pages and data a guest may not open even to look: downloads, backups, tokens, sign-ins, diagnostics and app connections. */
+/** Pages and data a guest may not open even to look: downloads, backups, tokens, sign-ins, diagnostics, app connections and credits. */
 const GUEST_HIDDEN = [
   /^\/api\/backup/, /^\/api\/projects\/[^/]+\/download/, /^\/api\/access-tokens/, /^\/api\/diagnostics/, /^\/api\/connected-apps/,
   /^\/api\/agents\/[^/]+\/accounts/, /^\/api\/guest-login/, /^\/api\/mcp/, /^\/oauth/, /^\/mcp/,
   // Settings → Sign-in and email: client IDs, secrets' last characters and the mail account (owners only anyway).
   /^\/api\/settings\/(?:sign-in|mail)(?:\/|$)/,
+  // feat/agent-credits: what each agent has left (money for the paid ones) is the owner's.
+  /^\/api\/credits/,
 ];
 /** Files whose names suggest secrets are not shown to a guest. */
 const SECRET_FILE = /(^|[\\/])(\.env[^\\/]*|\.npmrc|\.netrc|id_[a-z0-9]+|[^\\/]*(secret|credential|password|token|private)[^\\/]*|[^\\/]*\.(pem|key|p12|pfx))$/i;

@@ -506,6 +506,8 @@ test('the guest demo login: guests look at everything but change, download and s
     ['GET', '/api/backup'],
     ['GET', '/api/access-tokens'],
     ['GET', '/api/diagnostics'],
+    // feat/agent-credits: what each agent has left (money for the paid ones) is the owner's.
+    ['GET', '/api/credits'],
   ]) {
     const res = await call(web, method, url, { cookie: guest, body: method === 'GET' ? undefined : {} });
     assert.equal(res.status, 403, `${method} ${url}: ${res.status} ${res.text.slice(0, 120)}`);
@@ -526,6 +528,24 @@ test('the guest demo login: guests look at everything but change, download and s
   assert.equal((await call(web, 'GET', '/api/projects', { cookie: owner })).json.filter((p) => p.name === 'Guest demo').length, 1, 'nothing was changed');
   const voice = (name, args = {}) => call(web, 'POST', '/api/voice/tool', { cookie: guest, body: { name, arguments: args, session_id: 'guest-voice' } });
   assert.equal((await voice('get_settings')).status, 200, 'the voice assistant answers guests');
+  // feat/agent-credits: the owner sees what each agent has left; the voice assistant leaves it out for a guest.
+  const credits = await call(web, 'GET', '/api/credits', { cookie: owner });
+  assert.equal(credits.status, 200);
+  assert.equal(credits.json.credits.claude.kind, 'paid');
+  assert.equal(credits.json.credits.kimi.kind, 'subscription');
+  const guestStatus = await voice('get_status');
+  assert.equal(guestStatus.status, 200);
+  assert.ok(Object.values(guestStatus.json.result.agents).every((agent) => !('credits' in agent)), 'no credits for a guest');
+  assert.ok(Object.values(guestStatus.json.result.task_levels).every((level) => !('suggested_order' in level)));
+  assert.doesNotMatch(JSON.stringify(guestStatus.json.result), /left_usd|left_percent|spent_this_month_usd|monthly_cap_usd/);
+  // /api/v1 opens with the guest's cookie too: everything but the credits, suggestions and money figures.
+  for (const url of ['/api/v1/status', '/api/v1/status?detail=true', '/api/v1/overview', '/api/v1/usage']) {
+    const res = await call(web, 'GET', url, { cookie: guest });
+    assert.equal(res.status, 200, url);
+    assert.doesNotMatch(res.text, /"(credits|suggested_order|not_suggested|left_usd|cap_usd|monthly_cap_usd|spent_usd|spent_this_month_usd|cost_usd)"/, url);
+  }
+  const ownerStatus = await call(web, 'GET', '/api/v1/status?detail=true', { cookie: owner });
+  assert.ok(ownerStatus.json.claude.credits && 'monthly_cap_usd' in ownerStatus.json.claude, 'the owner still gets them');
   for (const name of ['apply_change', 'undo_last_change']) {
     const refused = await voice(name, { change_id: 'change_x' });
     assert.equal(refused.status, 403, name);

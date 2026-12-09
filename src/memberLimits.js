@@ -134,6 +134,8 @@ const MEMBER_HIDDEN = [
   /^\/oauth(?:\/|$)/i,
   /^\/mcp(?:\/|$)/i,
   /^\/api\/mcp(?:\/|$)/i,
+  // feat/agent-credits: the owner's fuel gauge (what each agent has left).
+  /^\/api\/credits(?:\/|$)/i,
 ];
 
 export function routeIn(table, method, requestPath) {

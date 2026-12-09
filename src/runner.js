@@ -26,6 +26,7 @@ import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
+import { recordCodexReading } from './credits.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
 import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX, rewordWaiting } from './availability.js';
 import { swapProjectAgent, swapProjectHome } from './projects.js';
@@ -978,6 +979,8 @@ async function executeRun(project, runId, ctx, initialLog) {
       }
 
       sessionAccount = account;
+      // feat/agent-credits: ChatGPT's latest rate limits (what is left of its usage) for this account.
+      if (project.agent === 'codex' && r.rateLimits) recordCodexReading(account?.label ?? '', r.rateLimits);
       turns += r.turns;
       if (!account || !r.usageLimit || ctx.stopReason) break;
       const resting = restAccount(account, r.usageLimit.resetAt);

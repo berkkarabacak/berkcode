@@ -4,6 +4,8 @@ import { settingsIcon } from './icons.js';
 import { searchSettings, settingsAvailable, SETTINGS_GROUPS, SETTINGS_PAGES } from './settingsCatalog.js';
 // feat/agent-stand-in: the dot rests while the agent is out of usage, credit or its monthly cap.
 import { restingLabel } from './availability.js';
+// feat/agent-credits: what the agent has left, under its name (the owner only gets credits).
+import { fuelLine, fuelShort } from './credits.js';
 
 /**
  * The dot next to an agent's Settings page: [style, words]. feat/agent-stand-in: 'resting' while it takes no new work
@@ -37,8 +39,10 @@ export function settingsNavigation(sidebar, { back, getContext, onCurrentRow }) 
       const active = page === route.page && !row;
       const [color, status] = entry.agent ? agentReadiness(entry.agent, settings, agents, flags?.agentsAvailability) : [];
       const icon = entry.agent ? agentIcon(entry.agent, { size: 18, label: false }) : settingsIcon(entry.icon);
+      const credit = entry.agent && !row ? flags?.credits?.[entry.agent] : null;
+      const fuel = fuelShort(credit);
       return `<a class="settings-link${active ? ' active' : ''}" href="#/settings/${page}${row ? `/${row}` : ''}"${active ? ' aria-current="page"' : ''}>
-        ${icon}<span class="settings-link-label">${esc(title || entry.title)}${row ? `<small>${esc(entry.title)}</small>` : ''}</span>
+        ${icon}<span class="settings-link-label">${esc(title || entry.title)}${row ? `<small>${esc(entry.title)}</small>` : ''}${fuel ? `<small class="fuel-line" title="${esc(fuelLine(credit))}">${esc(fuel)}</small>` : ''}</span>
         ${status && !row ? `<span class="settings-dot ${color}" role="img" aria-label="${esc(status)}" title="${esc(status)}"></span>` : ''}
       </a>`;
     };

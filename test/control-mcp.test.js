@@ -214,14 +214,36 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   assert.match(client.getInstructions() ?? '', /give create_project a level \(easy, medium or hard\)/);
   assert.match(client.getInstructions() ?? '', /only work on projects the user named or that you created/, 'the app is shared with family and friends');
   assert.match(client.getInstructions() ?? '', /CLAUDE_CODE\.md/, 'it points to the full guide');
+  assert.match(client.getInstructions() ?? '', /Before you choose an agent, read status: each agent's credits/, 'feat/agent-credits');
+  assert.match(client.getInstructions() ?? '', /Never switch a project to another agent yourself in the middle of a conversation/);
+  // Claude Code keeps only the first 4096 characters of a server's instructions: every rule must fit.
+  const instructions = client.getInstructions() ?? '';
+  assert.ok(instructions.length <= 4096, `the instructions are ${instructions.length} characters; Claude Code cuts them at 4096`);
+  for (const rule of [/"waiting_for_agent": it starts by itself, so do not send it again|"waiting_for_agent" starts by itself, so do not send it again/, /To keep agents busy/, /Keep going \(set_schedule keep_going/, /Never send a message again because a call failed/]) {
+    assert.match(instructions, rule);
+  }
+  // feat/agent-credits: status is compact by default (no model lists), detail: true answers as before.
   const status = await tool('status');
   assert.match(status.app, /^Claude Agent Runner /);
   assert.equal(status.kimi.ready, true);
-  assert.ok(status.kimi.models.includes('kimi-code/k3.1-pro'));
+  assert.equal(status.kimi.models, undefined, 'no model lists unless asked');
+  assert.ok(status.kimi.model_count > 0);
+  assert.equal(status.kimi.credits.kind, 'subscription');
+  assert.equal(status.claude.credits.kind, 'paid');
+  assert.equal(status.idle_projects, undefined);
+  assert.equal(typeof status.idle_projects_count, 'number');
   assert.equal(status.codex.ready, true);
   assert.equal(status.codex.default_model, 'gpt-5.6-sol');
-  assert.ok(status.codex.models.includes('gpt-5.5'));
+  const full = await tool('status', { detail: true });
+  assert.ok(full.kimi.models.includes('kimi-code/k3.1-pro'));
+  assert.ok(full.codex.models.includes('gpt-5.5'));
+  assert.ok((await tool('status', { models: true })).codex.models.includes('gpt-5.5'), 'models: true adds only the lists');
   assert.equal(Object.hasOwn(status, 'gemini'), false);
+  for (const level of Object.keys(status.task_levels)) {
+    assert.ok(Array.isArray(status.task_levels[level].suggested_order), level);
+    assert.ok(status.task_levels[level].suggested_order.every((entry) => entry.agent && entry.why), level);
+    delete status.task_levels[level].suggested_order;
+  }
   // effective_agent: who a new project at this level gets now; backup_ready: whether its backup could take over.
   assert.deepEqual(status.task_levels, {
     hard: { agent: 'codex', model: 'gpt-5.6-sol', effort: 'high', backup: 'kimi', ready: true, effective_agent: 'codex', backup_ready: true, meaning: MEANINGS.hard },
@@ -504,7 +526,7 @@ test('set_schedule turns keep going on and off, and its note shows why it does n
   const listed = (await tool('list_projects')).find((p) => p.id === made.id);
   assert.equal(listed.keep_going, true);
   assert.equal(listed.keep_going_note, project.keep_going_note);
-  assert.ok((await tool('status')).keep_going.some((p) => p.id === made.id && p.note === project.keep_going_note));
+  assert.ok((await tool('status', { detail: true })).keep_going.some((p) => p.id === made.id && p.note === project.keep_going_note));
   const off = await tool('set_schedule', { project: made.id, keep_going: false });
   assert.equal(off.keep_going, false);
   assert.equal(off.keep_going_note, undefined, 'turning it off clears the note');
@@ -539,7 +561,7 @@ test('steps and minutes per session: set when a project is made, changed later; 
   assert.equal(looping.status, 'limit_reached', JSON.stringify(looping));
   assert.match(looping.session.error, /same step 25 times in a row with the same result .*seemed stuck in a loop/);
   assert.match(looping.session.next, /get_conversation .*what to do differently/);
-  assert.deepEqual((await tool('status', {})).stuck_check, { minutes_without_work: 30, same_step_times_in_a_row: 25 });
+  assert.deepEqual((await tool('status', { detail: true })).stuck_check, { minutes_without_work: 30, same_step_times_in_a_row: 25 });
   await tool('set_limits', { project: made.id, steps: 'default', minutes: 'default' });
 
   const slow = await tool('send_message', { project: made.id, message: '[fake:slow] take your time', wait_seconds: 0 });
@@ -1534,7 +1556,7 @@ test('Antigravity can be selected directly or through any task level and used as
       const { status, json } = await save(settings(agent, backup, agent === 'antigravity' ? 'minimal' : ''));
       assert.equal(status, 200);
       assert.equal(JSON.parse(json.task_levels).hard.effort, agent === 'antigravity' ? 'minimal' : '');
-      const { antigravity, task_levels: facts } = await tool('status');
+      const { antigravity, task_levels: facts } = await tool('status', { models: true });
       assert.equal(antigravity.default_model, 'fixture-neon');
       assert.deepEqual(antigravity.thinking_levels, ['low', 'high', 'minimal']);
       for (const level of levels) {
@@ -1782,4 +1804,68 @@ test('Kimi Code CLI quits while it works on a message handed over: its ticket sa
   const { sessions } = await tool('get_conversation', { project: made.id });
   assert.equal(sessions.length, 1, 'not sent again: Kimi had it');
   assert.deepEqual((await tool('queue', { project: made.id, action: 'list' })).queue, []);
+});
+
+// feat/agent-credits: what each agent has left, and the agents suggested for each task level.
+test('ChatGPT reports what it has left, status suggests it first, and create_project can take the top suggestion', async () => {
+  const made = await tool('create_project', { name: 'Zz Credits', agent: 'codex', brief: 'A project for checking what ChatGPT has left.' });
+  // Weekly window 36% used (refills in 2 hours), 5-hour window 12% used: the weekly one limits the work.
+  const reply = await tool('send_message', { project: made.id, message: 'Check. [fake:rate-limits=36,10080,7200;12,300,600] [fake:echo] checked', wait_seconds: 60 });
+  assert.equal(reply.status, 'done', JSON.stringify(reply));
+  const status = await tool('status');
+  const { credits } = status.codex;
+  assert.equal(credits.kind, 'subscription');
+  assert.equal(credits.confidence, 'reported');
+  assert.equal(credits.left_percent, 64);
+  assert.ok(Math.abs(Date.parse(credits.resets_at) - (Date.now() + 7_200_000)) < 120_000, credits.resets_at);
+  assert.match(credits.source, /^Codex CLI reported \d+ min ago \(weekly 36% used, 5-hour 12% used\)\.$/);
+  assert.equal(credits.windows, undefined, 'the windows only with detail: true');
+  assert.equal((await tool('status', { detail: true })).codex.credits.windows.length, 2);
+
+  const top = status.task_levels.medium.suggested_order[0];
+  assert.equal(top.agent, 'codex', JSON.stringify(status.task_levels.medium));
+  assert.match(top.why, /^Subscription \(no per-use cost\): 64% left \(reported \d+ min ago\), refills today .+; use it before it refills\. The owner's choice for medium work\.$/);
+  const paid = status.task_levels.medium.suggested_order.findIndex((entry) => ['openai', 'claude', 'openrouter'].includes(entry.agent));
+  const subscription = status.task_levels.medium.suggested_order.findLastIndex((entry) => ['codex', 'kimi', 'antigravity'].includes(entry.agent));
+  assert.ok(paid === -1 || paid > subscription, 'subscriptions come before paid agents');
+
+  const suggested = await tool('create_project', { name: 'Zz Suggested', agent: 'suggested', level: 'medium', brief: 'A project made from the top suggestion.' });
+  assert.equal(suggested.created, true);
+  assert.equal(suggested.agent, 'codex');
+  assert.equal(suggested.level, 'medium');
+  assert.equal(suggested.suggested.agent, 'codex');
+  assert.match(suggested.suggested.why, /64% left/);
+  assert.equal((await tool('get_project', { project: suggested.id })).task_level, 'medium');
+  const plain = await tool('create_project', { name: 'Zz Nothing', agent: 'suggested', brief: 'No level: medium is used.' });
+  assert.equal(plain.level, 'medium');
+  const ids = [made.id, suggested.id, plain.id];
+
+  // Every subscription out: "suggested" never takes a paid agent by itself; allow_paid lets it.
+  const accounts = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
+  const rest = accounts.prepare("UPDATE agent_accounts SET rest_until = ? WHERE agent IN ('codex', 'kimi', 'antigravity')");
+  rest.run(Date.now() + 60 * 60_000);
+  // A Claude key (the last test of this file): a paid agent with money left under its cap.
+  assert.equal((await call(desktop, 'PUT', '/api/settings', { ...LOCAL, body: { api_key: 'sk-ant-test-0123456789abcdef' } })).status, 200);
+  try {
+    const args = { name: 'Zz Paid', agent: 'suggested', level: 'medium', brief: 'A project for when no subscription is left.' };
+    const refused = await callTool('create_project', args);
+    assert.ok(refused.isError, refused.text);
+    const after = await tool('status');
+    const paidLeft = after.task_levels.medium.suggested_order.filter((entry) => ['openai', 'claude', 'openrouter'].includes(entry.agent));
+    assert.ok(!after.task_levels.medium.suggested_order.some((entry) => ['codex', 'kimi', 'antigravity'].includes(entry.agent)), 'no subscription is suggested');
+    assert.ok(paidLeft.some((entry) => entry.agent === 'claude'), JSON.stringify(after.task_levels.medium));
+    assert.match(refused.text, /No subscription agent qualifies for medium work now .*Paid agents that can work: .*claude \(\$\d+\.\d\d left\).*allow_paid: true/);
+    assert.equal((await tool('list_projects')).filter((row) => row.name === 'Zz Paid').length, 0, 'a refusal makes nothing');
+    const paidMade = await tool('create_project', { ...args, allow_paid: true });
+    assert.equal(paidMade.agent, paidLeft[0].agent);
+    assert.equal(paidMade.suggested.agent, paidLeft[0].agent);
+    ids.push(paidMade.id);
+  } finally {
+    rest.run(null);
+    accounts.close();
+  }
+  for (const id of ids) {
+    const p = await tool('get_project', { project: id });
+    await tool('delete_project', { project: id, confirm_name: p.name, delete_files: true });
+  }
 });

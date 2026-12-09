@@ -74,6 +74,7 @@ export BASE="https://agents.example.com"
 export TOKEN="<token>"
 
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/overview"
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/status"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects/1"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/projects/1/runs?limit=20"
@@ -82,8 +83,10 @@ curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/usage?period=7d"
 curl -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/activity?period=7d&agent=kimi"
 ```
 
-`overview` includes the app version and mode, agent readiness, monthly spending and caps, active projects, and queue
-counts. Run lists default to 20 sessions and allow at most 100. Usage periods are `today`, `7d`, and `30d`.
+`overview` includes the app version and mode, agent readiness, monthly spending and caps, each agent's `credits`,
+active projects, and queue counts. `status` is the `status` tool's answer (compact; `?detail=true` for everything,
+`?models=true` for only the model lists), with the credits and the suggestions per task level. Credits, suggestions and money figures (spending, caps, costs) are
+the owner's: a demo guest's or a Member's browser session gets the rest without them. Run lists default to 20 sessions and allow at most 100. Usage periods are `today`, `7d`, and `30d`.
 `activity` shows how the agents spent their time (the same as the `activity` tool below), for `today`, `7d`, `30d`
 or `90d`, optionally for one `project` (its id) or one `agent`. Its slowest steps give only their kind and length,
 never their text.
@@ -120,11 +123,11 @@ The signed-in browser has a microphone and a text-capable assistant panel on eve
   - a $5 budget for Claude, OpenRouter and OpenAI API.
 
   `set_limits` changes a project's steps and minutes (`get_project` shows them); 0, shown as "no limit", means none.
-  The user can change budgets and defaults in the app. A per-session budget of 0 leaves the monthly cap in effect. Claude’s monthly cap starts at $100, OpenRouter’s at $20 and OpenAI API’s at $50. OpenAI API costs are estimates from Codex usage and public model prices. The `status` tool shows spending for each.
+  The user can change budgets and defaults in the app. A per-session budget of 0 leaves the monthly cap in effect. Claude’s monthly cap starts at $100, OpenRouter’s at $20 and OpenAI API’s at $50. OpenAI API costs are estimates from Codex usage and public model prices. `status` with `detail: true` shows the spending for each (`spent_this_month_usd`, `monthly_cap_usd`); compact `status` shows what is left in `credits`.
 
   The app also stops a session that seems stuck, with or without limits: no sign of work for 30 minutes (for example
-  a command or a server that never ends), or the same step with the same result 25 times in a row. `status` shows
-  both checks (`stuck_check`); the user can change them, or turn them off, in Settings.
+  a command or a server that never ends), or the same step with the same result 25 times in a row. `status` with
+  `detail: true` shows both checks (`stuck_check`); the user can change them, or turn them off, in Settings.
 - **Conversation:** sessions that continue one another, so the agent remembers what was said. Your messages continue
   the project's current conversation; `new_chat: true` starts a fresh one, in which the agent knows the project only
   from its memory.
@@ -148,14 +151,75 @@ says which agent a new project at that level gets now, `backup_ready` whether th
 `main_available_again_at` when an agent that is out of usage or credit is expected back.
 You can override the model or effort in your call. Give `agent` instead of `level` when the user asks for a specific agent.
 
+### What each agent has left, and which one to use
+
+Read `status` before you choose. Each agent has `credits`:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `subscription` (ChatGPT, Kimi, Antigravity: no per-use cost) or `paid` (OpenAI API, Claude, OpenRouter) |
+| `left_percent` | The share left, 0 to 100 (left out while it is not known) |
+| `left_usd` | Paid agents: dollars left this month (the monthly cap minus this month's spending; for OpenRouter the key's own remaining limit when that is smaller). `cap_usd` is the cap |
+| `resets_at` | When it refills (ChatGPT: the usage window's reset; paid agents: the next month; unknown: left out) |
+| `confidence` | `exact` (paid agents, from the app's own records), `reported` (ChatGPT: Codex CLI reported it after a session; `updated_at` and `source` say how old the reading is), `estimate` (Kimi and Antigravity, learned from their past limits; a ChatGPT reading whose window has refilled since) or `unknown` |
+| `held`, `available_again_at` | The agent is out now (usage, credit or its cap): 0 left until then |
+
+Kimi and Antigravity tell nothing about what is left. The app counts their steps since the last refill and learns their
+limit from the steps done between a refill and the next time they ran out. Until it has seen one such cycle the
+answer is `unknown` (`source` says "Learning: …"). Never treat an estimate as exact.
+
+Each level in `task_levels` has `suggested_order`: the agents to use now, best first, each with `why` in plain words.
+
+- Subscriptions come first. Among them, the one that refills soonest with plenty left (30% or more) is at the top:
+  use it before it refills. Then the ones whose share is not known, then those with little left.
+- Paid agents come after, most dollars left first, and only while under their cap.
+- Agents with less than 10% left (estimates count too), agents that are out, and agents that are not set up are not
+  suggested; `not_suggested` says why.
+- The suggestion is advice. It never changes the owner's task levels or backups: `create_project` with only a
+  `level` still uses those.
+- `create_project` with `"agent": "suggested"` and a `level` (default `medium`) takes the top subscription in the
+  level's `suggested_order` and answers with `suggested: { agent, why }`. It never takes a paid agent unless you pass
+  `"allow_paid": true`. When no subscription qualifies, it makes nothing and its error lists the paid agents with
+  their dollars left: ask the user, then call again with `allow_paid: true`, name the agent, or give only `level` for
+  the owner's choice.
+- Never switch a project to another agent yourself in the middle of a conversation. Only the app does that, while
+  an agent is out (below). To use another agent, start a new project, or a new chat (`new_chat`) in a project made for
+  that agent.
+
+Example (compact `status`, shortened):
+
+```json
+{
+  "codex": { "ready": true, "available": true, "default_model": "gpt-5.6-sol", "model_count": 4,
+    "credits": { "kind": "subscription", "left_percent": 64, "resets_at": "2026-12-10T09:24:00.000Z", "confidence": "reported",
+      "source": "Codex CLI reported 12 min ago (weekly 36% used).", "updated_at": "2026-12-09T09:48:00.000Z" } },
+  "kimi": { "ready": true, "available": true, "model_count": 2,
+    "credits": { "kind": "subscription", "left_percent": 75, "confidence": "estimate",
+      "source": "Estimated from its past limits: about 200 steps from a refill to running out (1 time), 50 steps used since it refilled (…)." } },
+  "openrouter": { "ready": true, "available": true, "model_count": 412,
+    "credits": { "kind": "paid", "left_percent": 42.5, "left_usd": 8.5, "cap_usd": 20, "confidence": "exact",
+      "source": "The OpenRouter key's own limit has $8.50 left, less than the monthly cap allows." } },
+  "task_levels": { "medium": { "agent": "codex", "backup": "kimi", "ready": true, "suggested_order": [
+    { "agent": "codex", "why": "Subscription (no per-use cost): 64% left (reported 12 min ago), refills tomorrow 12:24; use it before it refills. The owner's choice for medium work.", "left_percent": 64, "confidence": "reported" },
+    { "agent": "kimi", "why": "Subscription (no per-use cost): about 75% left (estimate). The owner's backup for medium work.", "left_percent": 75, "confidence": "estimate" },
+    { "agent": "antigravity", "why": "Subscription (no per-use cost); how much is left is not known yet.", "confidence": "unknown" },
+    { "agent": "openrouter", "why": "Paid per use: $8.50 left on the OpenRouter key's own limit.", "left_percent": 42.5, "left_usd": 8.5, "confidence": "exact" } ] } },
+  "not_suggested": [ { "agent": "claude", "why": "Claude has no API key." } ],
+  "working_now": [], "projects_on_stand_in": [], "projects": 12, "idle_projects_count": 3
+}
+```
+
+ChatGPT is first although Kimi has more left: both have plenty, and ChatGPT's share refills tomorrow, so what it
+does not use by then is lost.
+
 | | ChatGPT (`codex`) | Kimi (`kimi`) | Antigravity (`antigravity`) | OpenAI API (`openai`) | Claude (`claude`) | OpenRouter (`openrouter`) |
 |---|---|---|---|---|---|---|
 | Paid by | ChatGPT subscription quota | Kimi subscription quota | The owner's personal Google AI plan quota | OpenAI platform credits, with estimated cost counted against the monthly cap | Anthropic API use, counted against the monthly cap | OpenRouter credits, counted against the monthly cap |
 
-When giving an agent directly, leave `model` out for its default. For OpenRouter, you can pass a tool-capable model ID from `status`. Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. For OpenAI API, use a model ID from its `status` block; Codex's default is used otherwise. `effort` is the thinking level for `kimi` (`low`,
+When giving an agent directly, leave `model` out for its default. For OpenRouter, you can pass a tool-capable model ID from `status` with `models: true` (compact `status` gives only `default_model` and `model_count`). Its default is `deepseek/deepseek-v4.1-flash-1017` when available, or a cheap tool-capable model. For OpenAI API, use a model ID from its `status` block (`models: true`); Codex's default is used otherwise. `effort` is the thinking level for `kimi` (`low`,
 `high` or `max`, default `max`) and for `codex` and `openai` (`low`, `medium`, `high`, `xhigh`, `max` or `ultra`), as far as the model
 offers them (default `high`; a level the model does not have falls back to the model's own default). Higher levels
-are slower and use more of the subscription's limits or paid tokens. Antigravity uses the CLI's current model and thinking level by default. Check `status` for the available Antigravity model IDs and thinking levels.
+are slower and use more of the subscription's limits or paid tokens. Antigravity uses the CLI's current model and thinking level by default. Call `status` with `models: true` for the available Antigravity model IDs and thinking levels.
 
 ### When an agent runs out of usage or credit
 
@@ -201,11 +265,11 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
-| `status` | Task levels, agent readiness and models, which agents are out of usage or credit (and until when), monthly spending and caps, projects another agent works on, who is working, and which projects have nothing to do (`idle_projects`) | none |
+| `status` | What each agent has left (`credits`), the suggested agents per task level (`suggested_order`, `not_suggested`), task levels, agent readiness and default model, which agents are out of usage or credit (and until when), projects another agent works on, who is working, and how many projects have nothing to do. Compact by default; `detail: true` adds every model list, monthly spending and caps, the idle projects (`idle_projects`), `keep_going` and the stuck check; `models: true` adds only the model lists | [`detail`, `models`] |
 | `activity` | How the agents spent their time, day by day for up to 90 days: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. With a `project`, its idle time counts on days it worked or worked in the week before, and on every day it has keep going on. `availability` gives each agent's state now (as in `status`: `available`, `unavailable_reason`, `available_again_at`, `takes_new_work_instead`) and its time out in the period: `out_hours`, `times_out`, `out_hours_by_reason` (`usage`, `credit`, `refused`, `cap`) and `stood_in` (how often it took over another agent's project). Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Only reads | [`period` (`today`/`7d`/`30d`/`90d`, default `7d`), `project`, `agent`] |
 | `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules, last sessions (with `ended_at`), and for an idle project `idle_since`, `idle_reason` and `open_plan_steps` | none |
 | `get_project` | Agent, folder, limits, plan steps, queue, recent conversations, and since when and why it is idle, for one project | `project` |
-| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`openai`/`claude`/`openrouter`), [`schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
+| `create_project` | Creates a project with its brief. Enable `schedule_on` to run it on a schedule. | `name`, `brief`, either `level` (`hard`/`medium`/`easy`) or `agent` (`codex`/`kimi`/`antigravity`/`openai`/`claude`/`openrouter`, or `suggested` for the top subscription in the level's `suggested_order`; with `allow_paid: true` a paid agent may be taken), [`allow_paid`, `schedule`, `schedule_on`, `model`, `effort`, `folder`, `steps`, `minutes`] |
 | `send_message` | A task, an answer or a follow-up for the agent; waits for its reply | `project`, `message` (at most 20,000 characters), [`new_chat`, `wait_seconds`] |
 | `send_to_projects` | Sends a batch and waits for the first finished ticket or for all tickets | `messages` (1 to 10 items with `project`, `message` and optional `new_chat`), [`wait_seconds`, `wait_for` (`"any"` or `"all"`, default `"any"`)] |
 | `wait_for_reply` | Follows one or more tickets, or waits until a project's agent has nothing left to do | `ticket`, `tickets` (up to 10) or `project`, [`wait_seconds`, `wait_for` for a ticket list (default `"any"`)] |
@@ -297,7 +361,8 @@ project folder. The owner merges the pull request.
 ## 5. Working well with the agents
 
 ### New work
-1. `status`: are the agents ready?
+1. `status`: are the agents ready, and what does each have left? Take the first agent in the level's
+   `suggested_order` (subscriptions before paid agents), or pass `agent: "suggested"` to `create_project`.
 2. `create_project` with a good **brief**. The agent reads it at the start of every session. Include:
    - what to build and for whom;
    - the tech stack and constraints;
@@ -389,7 +454,7 @@ idle its next job. Pass the previous reply's `checked_at` as `since`.
   Claude, OpenRouter and OpenAI API keep going only when the owner allows paid agents and the project has a budget per session.
   An automatic session that the app's restart interrupts is not resumed: keep going starts a fresh one when it may.
   - `list_projects` and `get_project` show `keep_going_note`: why a project does not continue now, or why it was
-    turned off. `status` lists the projects with keep going on in `keep_going`, each as `id`, `name` and `note` (the
+    turned off. `status` with `detail: true` lists the projects with keep going on in `keep_going`, each as `id`, `name` and `note` (the
     same text).
   - The answer of `set_schedule` has `keep_going_note` when keep going is on but does not start a session now (for
     example "Plan is done; …" or "It waits a moment after the last session."). Without a note, a session starts at

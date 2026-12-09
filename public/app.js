@@ -32,6 +32,7 @@ import { mountVoiceAssistant } from './js/voice.js';
 import { accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, showFinishAccount } from './js/account.js';
 // Sign-in and accounts, part 3: what a Member is not offered (the server refuses it anyway).
 import { isMember } from './js/people.js';
+import { updateFuel } from './js/credits.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -133,6 +134,7 @@ async function refreshState() {
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0, openai: s.openai_projects ?? 0 };
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
   state.agentsAvailability = availabilityByAgent(s.agents_availability);
+  refreshCredits();
   renderBanner();
   if (accountPromptNeeded(state) && !accountPromptShown && takeFinishAccountPrompt()) openFinishAccount();
   settingsNav?.draw();
@@ -147,6 +149,27 @@ async function refreshState() {
     allAgentsLoaded = false;
     loadAgents().then(renderBanner);
   }
+}
+
+// feat/agent-credits: what each agent has left (the fuel gauge line in Settings). Only the owner gets it: the server
+// refuses a demo guest and a Member. At most every 15 seconds, and at once after an agent ran out or came back.
+let creditsAt = 0;
+let creditsLoading = null;
+function refreshCredits({ force = false } = {}) {
+  if (state.guest || isMember(state)) {
+    state.credits = null;
+    return;
+  }
+  if (creditsLoading || (!force && Date.now() - creditsAt < 15_000)) return;
+  creditsLoading = api('GET', '/api/credits').then(({ credits }) => {
+    state.credits = credits;
+    creditsAt = Date.now();
+    settingsNav?.draw();
+    const page = $('.settings-page', view);
+    if (page) updateFuel(page, state.credits);
+  }).catch(() => {}).finally(() => {
+    creditsLoading = null;
+  });
 }
 
 /**
@@ -2859,6 +2882,8 @@ function onServerEvent(ev) {
     chatOnRunUpdated(ev.data);
     const log = $(`[data-run-log="${Number(ev.data.runId)}"]`);
     if (log) $('[data-run-status]', log.parentElement).innerHTML = statusChip(ev.data.status);
+    // feat/agent-credits: a finished session changes what its agent has left.
+    if (ev.data.status !== 'running') creditsAt = 0;
     refreshCurrent();
   } else if (['projects-changed', 'budget-paused', 'chat-queued', 'project-idle'].includes(ev.type)) {
     // feat/idle-projects: 'project-idle': a project has nothing left to do (the sidebar shows it).
@@ -2868,6 +2893,7 @@ function onServerEvent(ev) {
     // feat/agent-stand-in: an agent ran out or came back; check the agents again and redraw.
     allAgentsLoaded = false;
     state.agentsCheckedAt = 0;
+    creditsAt = 0;
     refreshCurrent();
   } else if (ev.type === 'sidebar-changed') {
     // Another page changed the order; this page already shows its own changes.

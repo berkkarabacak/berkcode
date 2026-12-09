@@ -259,7 +259,7 @@ test('Agent, MCP status, model choices and availability expose OpenAI API withou
   assert.equal(agents.openai.preferredModel, 'gpt-5.6-sol');
   assert.deepEqual(agents.openai.models.map((model) => model.id), ['gpt-5.6-sol', 'gpt-5.5']);
   assert.equal(agents.codex.loggedIn, true, 'ChatGPT keeps its own sign-in');
-  const status = await tool('status');
+  const status = await tool('status', { detail: true });
   assert.equal(status.openai.ready, true);
   assert.equal(status.openai.available, true);
   assert.equal(status.openai.default_model, 'gpt-5.6-sol');
@@ -326,10 +326,15 @@ test('The monthly cap ends the current turn, refuses new sessions and marks avai
   const skipped = await call('POST', `/api/projects/${blocked.id}/run`);
   assert.equal(skipped.status, 'skipped');
   assert.match(skipped.reason, /OpenAI API reached its monthly budget cap/);
-  const status = await tool('status');
+  const status = await tool('status', { detail: true });
   assert.equal(status.openai.ready, false);
   assert.equal(status.openai.available, false);
   assert.equal(status.openai.unavailable_reason, 'monthly cap reached');
+  // feat/agent-credits: at its cap it has nothing left until the month ends, and it is not suggested.
+  assert.equal(status.openai.credits.left_usd, 0);
+  assert.equal(status.openai.credits.held, true);
+  assert.ok(status.not_suggested.some((item) => item.agent === 'openai'));
+  assert.ok(Object.values(status.task_levels).every((level) => level.suggested_order.every((entry) => entry.agent !== 'openai')));
   assert.ok(status.openai.spent_this_month_usd >= 2);
   await call('PUT', '/api/settings', { openai_monthly_cap_usd: 50 });
 });

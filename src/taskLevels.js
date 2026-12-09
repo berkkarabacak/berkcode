@@ -19,7 +19,7 @@ const OUT_FOR_NOW = new Set(['usage', 'cap', 'credit', 'refused']);
 const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
 
 /** Why `agent` cannot take a new project's work now (agentProblem, or a credit hold), or null. */
-function levelProblem(agent, status, now = Date.now()) {
+export function levelProblem(agent, status, now = Date.now()) {
   const problem = agentProblem(agent, status);
   if (problem) return problem;
   const state = agentAvailability(agent, now);
@@ -90,7 +90,7 @@ export function paidAgentStatus(agent) {
   };
 }
 
-async function loadAgent(agent) {
+export async function loadAgent(agent) {
   if (agent === 'openai') {
     const status = await openAiStatus().catch(() => null);
     return { ...status, ...paidAgentStatus(agent), ready: Boolean(status?.installed && status.loggedIn && getSetting('openai_key')) };

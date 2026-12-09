@@ -44,6 +44,7 @@ import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailability
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
 import { mountPublicApi } from './publicApi.js';
+import { loadCredits } from './credits.js';
 import { mountVoice } from './voice.js';
 import {
   listEntries, getEntry, memoryStore, searchMemory, entryHistory, historyVersion, ensureStandardEntries,
@@ -396,6 +397,10 @@ app.get('/api/state', wrap((req) => {
 }));
 
 app.get('/api/settings', wrap(() => uiSettings()));
+
+// feat/agent-credits: what each agent has left (the fuel gauge line on its Settings page and in the Settings list).
+// Owner only: a demo guest and a Member are refused (src/auth.js GUEST_HIDDEN, src/memberLimits.js MEMBER_HIDDEN).
+app.get('/api/credits', wrap(async () => ({ credits: await loadCredits() })));
 
 if (SERVER_MODE) app.put('/api/settings/web-address', requireBrowser, wrap((req) => {
   const address = normalizeWebAddress(req.body?.web_address);

@@ -445,6 +445,17 @@ test('Member limits allow project work but hide owner data and protect other peo
   const state = await call(web, 'GET', '/api/state', { cookie: memberCookie });
   assert.equal(state.json.me.role, 'member');
   assert.equal(state.json.me.id, memberId);
+  // feat/agent-credits: the fuel gauge (what each agent has left) is the owner's.
+  assert.equal((await call(web, 'GET', '/api/credits', { cookie: memberCookie })).status, 403);
+  // Nor through /api/v1, which a Member's browser cookie opens: credits, suggestions and money figures are left out.
+  for (const url of ['/api/v1/status', '/api/v1/status?detail=true', '/api/v1/overview', '/api/v1/usage']) {
+    const res = await call(web, 'GET', url, { cookie: memberCookie });
+    assert.equal(res.status, 200, url);
+    assert.doesNotMatch(res.text, /"(credits|suggested_order|not_suggested|left_usd|cap_usd|monthly_cap_usd|spent_usd|spent_this_month_usd|cost_usd)"/, url);
+  }
+  const memberVoice = await call(web, 'POST', '/api/voice/tool', { cookie: memberCookie, body: { name: 'get_status', arguments: {}, session_id: 'member-voice' } });
+  assert.equal(memberVoice.status, 200);
+  assert.doesNotMatch(memberVoice.text, /"(credits|suggested_order|left_usd|spent_this_month_usd|monthly_cap_usd)"/, 'nor in the voice assistant');
 
   for (const [method, url, body] of [
     ['GET', '/api/backup/info'], ['GET', '/api/access-tokens'], ['GET', '/api/diagnostics'],

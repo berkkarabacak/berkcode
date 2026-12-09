@@ -452,7 +452,8 @@ test('wait_for_idle: returns at once when none is working; returns on the first 
   const one = await tool('get_project', { project: a.id });
   assert.equal(one.idle_since, listed.idle_since);
   assert.equal(one.idle_reason, 'waiting for a task');
-  const status = await tool('status');
+  const status = await tool('status', { detail: true });
+  assert.ok((await tool('status')).idle_projects_count >= 2, 'the compact status counts them');
   const idle = status.idle_projects.map((p) => p.id);
   assert.ok(idle.includes(a.id) && idle.includes(b.id), 'they worked lately and have nothing to do');
   assert.ok(status.idle_projects.every((p) => p.idle_since && p.idle_reason));
