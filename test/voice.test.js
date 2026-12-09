@@ -219,10 +219,11 @@ test('the card names an agent OpenAI refuses coding agents to in the shared word
   hold(true);
   try {
     const backup = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'kimi', backup: 'openai' } }]);
-    assert.match(backup.summary, /The backup OpenAI API is not allowed to run coding agents until /);
+    // A refusal does not end at its hold's end: the app tries again then, as the pages say.
+    assert.match(backup.summary, /The backup OpenAI API is not allowed to run coding agents \(the app tries again [^)]+\)\./);
     const swapped = await propose([{ type: 'task_level', level: 'hard', value: { agent: 'openai' } }]);
-    assert.match(swapped.summary, /OpenAI API is not allowed to run coding agents until [^.]+\. New hard tasks use their backup Kimi until then\./);
-    assert.doesNotMatch(`${backup.summary} ${swapped.summary}`, /out of usage/);
+    assert.match(swapped.summary, /OpenAI API is not allowed to run coding agents \(the app tries again [^)]+\)\. New hard tasks use their backup Kimi until then\./);
+    assert.doesNotMatch(`${backup.summary} ${swapped.summary}`, /out of usage|coding agents until/);
   } finally {
     hold(false);
   }

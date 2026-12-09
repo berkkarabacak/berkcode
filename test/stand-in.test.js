@@ -1151,6 +1151,46 @@ test('the note of a project whose stand-in cannot take work either says what its
   }
 });
 
+// Follow-up to PR #52: a waiting message's words are written when it is held. While it waits, what it waits for can
+// change without a new attempt; the watcher (and a newer message) keep the words true everywhere they show.
+test('the words of a waiting message follow what it waits for now: the watcher and a newer message reword them', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', []);
+  const p = project('kimi');
+  rest('kimi', Date.now() + 2 * HOUR, true);
+  swapProjectAgent(p.id, { agent: 'openai' });
+  setCreditHold('openai', { reason: 'refused' }); // 6 to 24 hours
+  const hooks = { releaseWaiting: (id) => id === p.id && releaseWaitingForAgent(id) };
+  const words = () => queuedMessages(p.id).map((m) => m.held_reason);
+  try {
+    assert.equal(sendMessage(p.id, 'First.').status, 'waiting');
+    assert.match(words()[0], /^Waiting for Kimi: out of usage until /);
+    // Kimi's rest now ends after OpenAI API's hold: the message waits for OpenAI API instead, and the watcher says so.
+    rest('kimi', Date.now() + 30 * HOUR, true);
+    assert.deepEqual((await availabilityTick({ hooks })).released, []);
+    const [later] = words();
+    assert.match(later, /^Waiting for OpenAI API: not allowed to run coding agents \(the app tries again .+\)\.$/);
+    assert.equal(standInText(getProject(p.id)), later, 'the project note says the same');
+    // Kimi is back sooner again and a second message waits: both say the same, new words at once.
+    rest('kimi', Date.now() + HOUR, true);
+    assert.equal(sendMessage(p.id, 'Second.').status, 'waiting');
+    const both = words();
+    assert.match(both[0], /^Waiting for Kimi: out of usage until /);
+    assert.deepEqual(both, [both[0], both[0]]);
+    // Its time moves: the watcher writes the new time.
+    rest('kimi', Date.now() + 90 * MINUTE, true);
+    await availabilityTick({ hooks });
+    const moved = words();
+    assert.notEqual(moved[0], both[0]);
+    assert.match(moved[0], /^Waiting for Kimi: out of usage until /);
+    assert.deepEqual(moved, [moved[0], moved[0]]);
+  } finally {
+    clearCreditHold('openai');
+    db.prepare('DELETE FROM chat_queue WHERE project_id = ?').run(p.id);
+    swapProjectHome(p.id);
+  }
+});
+
 /**
  * Starts the app itself (src/server.js) with the fake agents, its own data folder and a random port (never 4280).
  * Returns { base, dir, call(method, route, body, status = 200), tool(name, args) }, tool calling over MCP.

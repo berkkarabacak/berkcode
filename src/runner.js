@@ -27,7 +27,7 @@ import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
-import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX } from './availability.js';
+import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX, rewordWaiting } from './availability.js';
 import { swapProjectAgent, swapProjectHome } from './projects.js';
 import { recordAgentEvent } from './agentEvents.js';
 
@@ -302,6 +302,7 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
     const waiting = project ? plannedAgent(project).waiting : null;
     if (waiting) {
       holdQueued(projectId, waiting.text);
+      rewordWaiting(projectId, waiting.text);
       return waitingResult(waiting, queuedMessages(projectId).find((m) => m.id === item.id) ?? item);
     }
     releaseWaitingForAgent(projectId);
@@ -521,6 +522,7 @@ function waitForAgent(project, waiting, { message, newConversation, queueId, att
     if (queueId != null) id = Number(queueId);
     else if (message) id = queueMessage(project.id, message, { newConversation, attribution }).id;
     holdQueued(project.id, waiting.text);
+    rewordWaiting(project.id, waiting.text);
   }
   const item = id == null ? null : queuedMessages(project.id).find((m) => m.id === id) ?? null;
   console.log(redact(`Project "${project.name}": ${waiting.text}`));

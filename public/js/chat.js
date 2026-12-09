@@ -179,7 +179,7 @@ export function composerChoicesHtml(project, info = null) {
   const effort = effortDetails(project, info, current);
   // feat/agent-stand-in: the choices are for the project's own agent; another agent standing in keeps its own.
   const away = onStandIn(project);
-  const awayTitle = away ? `${agentLabel(project.agent)} does this project's work instead of ${agentLabel(ownAgent(project))} for now. Choose ${agentLabel(ownAgent(project))}'s model and thinking in Setup.` : '';
+  const awayTitle = away ? `${project.queued?.find(waitsForAgent)?.held_reason ?? `${agentLabel(project.agent)} does this project's work instead of ${agentLabel(ownAgent(project))} for now.`} Choose ${agentLabel(ownAgent(project))}'s model and thinking in Setup.` : '';
   return `<span class="composer-choice model-choice"><select id="composer-model" aria-label="Model" title="${esc(awayTitle || `Choose ${agentLabel(project.agent)} model`)}"${info && !away ? '' : ' disabled'}>${options.join('')}</select>${icon('chevron', 12)}</span>
     ${effort ? `<span class="composer-choice effort-choice"><select id="composer-effort" aria-label="Thinking effort" title="${esc(awayTitle || 'Choose thinking effort')}"${away ? ' disabled' : ''}>${effort.levels.map((level) => `<option value="${level}"${level === effort.selected ? ' selected' : ''}>${EFFORT_LABELS[level]}</option>`).join('')}</select>${icon('chevron', 12)}</span>` : ''}`;
 }

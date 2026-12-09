@@ -171,6 +171,9 @@ test('while another agent does the work, the composer names both agents and its 
   assert.match(html, /<select id="composer-model" aria-label="Model" title="Kimi does this project&#39;s work instead of ChatGPT for now\. Choose ChatGPT&#39;s model and thinking in Setup\." disabled>/);
   assert.match(html, /<select id="composer-effort"[^>]* disabled>/);
   assert.match(composerHtml(away, false), />Kimi \(instead of ChatGPT for now\) · 50 steps · 60 min per session<\/a>/);
+  // While its message waits (the agent it is on cannot take work either), the title says what for.
+  const waits = { ...away, queued: [{ held_reason: 'Waiting for ChatGPT: out of usage until today 21:00.' }] };
+  assert.match(composerChoicesHtml(waits, kimiInfo), /title="Waiting for ChatGPT: out of usage until today 21:00\. Choose ChatGPT&#39;s model and thinking in Setup\." disabled>/);
   // Back on its own agent, nothing changes.
   const home = { ...kimi, home_agent: null };
   assert.doesNotMatch(composerChoicesHtml(home, kimiInfo), /disabled/);

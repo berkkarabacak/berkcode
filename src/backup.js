@@ -51,7 +51,7 @@ export const PORTABLE_SETTINGS = {
   catch_up_missed: 'Run once at startup if a scheduled run was missed',
   backup_size_limit_mb: 'Backup size limit for restore points (MB)',
   // feat/agent-stand-in
-  auto_stand_in: 'When an agent runs out of usage or credit, let another agent take its new work',
+  auto_stand_in: "When an agent runs out or can't take work, let another agent take its new work",
   stand_in_order: 'Agents that may take over, in order',
   // feat/idle-projects: "keep going"
   keep_going_sessions_per_day: 'Keep going: sessions per project and day',

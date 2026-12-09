@@ -53,7 +53,7 @@ export const SETTINGS_PAGES = {
         'Used when the chosen agent is not ready: signed out, out of usage, or over its monthly cap.',
         { keywords: 'level routing which agent fallback' })),
       // feat/agent-stand-in
-      row('auto-stand-in', 'When an agent runs out of usage or credit, let another agent take its new work',
+      row('auto-stand-in', "When an agent runs out or can't take work, let another agent take its new work",
         'Its projects go back to it by itself when it can work again.', { keywords: 'out of usage credit limit take over replace' }),
       row('stand-in-order', 'Try these agents, in this order',
         'The first one that is signed in and has usage left takes the work. A project made for a task level tries that level’s agent and backup first.',
