@@ -1710,3 +1710,38 @@ test('a multi-ticket wait sends combined progress every five seconds and applies
     await stream('wait_for_reply', { tickets, wait_for: 'all', wait_seconds: SILENT_MAX_WAIT });
   }
 });
+
+// A message handed over between turns counts as handed over only once the agent works on it. Kimi, busy with a turn of
+// its own that ACP does not show (a background task finished), answers a prompt at once without doing anything; that
+// message must not be marked done: it starts the next session. Seen 2026-12-08: a review message handed over as a
+// session ended was never acted on.
+test('a message handed to a session that is just ending is not lost: it starts the next session', async () => {
+  const made = await tool('create_project', { name: 'Zz Busy Kimi', agent: 'kimi', brief: 'A small page, checked by a background task.' });
+  const first = await tool('send_message', { project: made.id, message: 'Build the page. [fake:wait=1000] [fake:own-turn=4000] [fake:echo] built', wait_seconds: 0 });
+  assert.equal(first.status, 'working', JSON.stringify(first));
+  const review = await tool('send_message', { project: made.id, message: 'Review the page. [fake:echo] reviewed', wait_seconds: 0 });
+  assert.equal(review.status, 'queued', JSON.stringify(review));
+
+  const built = await tool('wait_for_reply', { ticket: first.ticket, wait_seconds: 60 });
+  assert.equal(built.status, 'done', JSON.stringify(built));
+  assert.match(built.reply, /^Echo \d+: built$/);
+  const reviewed = await tool('wait_for_reply', { ticket: review.ticket, wait_seconds: 60 });
+  assert.equal(reviewed.status, 'done', JSON.stringify(reviewed));
+  assert.match(reviewed.reply, /^Echo \d+: reviewed$/, 'the review was done, not only marked done');
+  assert.notEqual(reviewed.session.id, built.session.id, 'by the next session');
+  assert.equal(reviewed.session.conversation_id, built.session.conversation_id, 'in the same conversation');
+
+  const { sessions } = await tool('get_conversation', { project: made.id });
+  const said = (id) => sessions.find((s) => s.id === id).messages.map((m) => `${m.from}: ${m.text}`);
+  assert.deepEqual(said(built.session.id).map((line) => line.replace(/Echo \d+/, 'Echo')), [
+    'user: Build the page. [fake:wait=1000] [fake:own-turn=4000] [fake:echo] built',
+    'agent: Echo: built',
+  ], 'the review is not in the session that ended');
+  assert.deepEqual(said(reviewed.session.id).map((line) => line.replace(/Echo \d+/, 'Echo')), [
+    'user: Review the page. [fake:echo] reviewed',
+    'agent: Echo: reviewed',
+  ]);
+  const idle = await tool('wait_for_reply', { project: made.id, wait_seconds: 30 });
+  assert.equal(idle.status, 'idle');
+  assert.deepEqual((await tool('queue', { project: made.id, action: 'list' })).queue, [], 'nothing left in the queue');
+});

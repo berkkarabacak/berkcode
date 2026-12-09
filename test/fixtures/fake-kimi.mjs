@@ -7,6 +7,14 @@
 // echoes of this process), and [fake:chatty] (like the real Kimi: a few words before each step, then the answer, then
 // the progress note). Activity log: [fake:activity] with [fake:think-ms=<ms>], [fake:step-ms=<ms>] and [fake:parallel]
 // (see the "activity markers" block).
+// Like Kimi Code CLI 2.8, a turn that fails ends "normally" (stopReason end_turn) with no word; only Kimi's own record
+// of the session says why (written when the tests give Kimi a home, KIMI_CODE_HOME: see record()). [fake:kimi-out]: every
+// Kimi account is out of usage (no reset time given); [fake:kimi-out-at=<ISO time>]: out of usage, and the message says
+// when it resets; [fake:kimi-out-after-step]: out of usage after one step; [fake:kimi-turn-fails]: the turn fails for
+// another reason; [fake:kimi-silent]: the turn ends at once, no word, no step, and the record says nothing went wrong.
+// [fake:own-turn=<ms>] (3000 if no number): after its answer, Kimi starts a turn of its own (a background task finished)
+// that lasts <ms>. ACP shows nothing of it, and a prompt that comes meanwhile is queued behind it and answered at once,
+// with no word and no step. Kimi works on such a prompt only after its own turn, unseen (listed in unseen.jsonl).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -37,6 +45,47 @@ const update = (sessionId, u) => send({ method: 'session/update', params: { sess
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cancelled = new Set();
 let echoes = 0;
+
+// Kimi's own record of a session: <home>/sessions/wd_<folder>/<session>/agents/main/wire.jsonl. Only with a home given
+// by the tests, so that a test never writes into a real ~/.kimi-code.
+let turnCount = 0;
+function record(sid, entry) {
+  if (!home) return;
+  const file = path.join(home, 'sessions', 'wd_fake', sid, 'agents', 'main', 'wire.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify({ ...entry, agentId: 'main', time: Date.now() })}\n`);
+}
+function beginTurn(sid, trigger = 'normal') {
+  const turnId = `${process.pid}.${++turnCount}`;
+  record(sid, { type: 'turn.prompt', turnId, trigger, origin: { kind: trigger === 'notify' ? 'task' : 'user' } });
+  return turnId;
+}
+const endTurn = (sid, turnId, reason, error) => record(sid, { type: 'turn.ended', turnId, reason, ...(error ? { error } : {}) });
+const outOfUsage = (resetAt) => ({
+  code: 'provider.api_error',
+  name: 'APIProviderQuotaExhaustedError',
+  message: resetAt
+    ? `You've reached your 5-hour usage limit. Your quota resets at ${resetAt}.`
+    : "You've reached your monthly usage limit for this billing cycle. Your quota will reset in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/settings/subscription?tab=quota",
+  details: { requestId: null, statusCode: 429, traceId: 'fake' },
+  retryable: false,
+});
+
+// A turn Kimi started by itself, while it lasts: { waiting: prompts queued behind it, ... }.
+let ownTurn = null;
+function startOwnTurn(sid, ms) {
+  const turnId = beginTurn(sid, 'notify');
+  ownTurn = { waiting: [], sid, turnId };
+  ownTurn.timer = setTimeout(() => {
+    endTurn(sid, turnId, 'completed');
+    const { waiting } = ownTurn;
+    ownTurn = null;
+    for (const text of waiting) {
+      endTurn(sid, beginTurn(sid), 'completed');
+      fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'unseen.jsonl'), `${JSON.stringify({ sessionId: sid, text })}\n`);
+    }
+  }, ms);
+}
 
 const configOptions = (session) => [
   { id: 'model', currentValue: session.model, options: [{ value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
@@ -85,15 +134,40 @@ async function writeProgress(session, sessionId, cwd, title) {
 }
 
 async function prompt(params) {
-  const state = loadState();
-  const session = state.sessions[params.sessionId];
-  let text = params.prompt.map((p) => p.text ?? '').join('\n');
+  const text = params.prompt.map((p) => p.text ?? '').join('\n');
   const sid = params.sessionId;
   cancelled.delete(sid);
   fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({
     sessionId: sid, text, home: process.env.HOME, kimiHome: home ?? null,
     noUpdate: process.env.KIMI_CODE_NO_AUTO_UPDATE, noCron: process.env.KIMI_DISABLE_CRON, steps: process.env.KIMI_LOOP_MAX_STEPS_PER_TURN,
   })}\n`);
+  if (ownTurn) {
+    ownTurn.waiting.push(text);
+    return { stopReason: 'end_turn' };
+  }
+  const turnId = beginTurn(sid);
+  let result;
+  try {
+    result = await work(params, text);
+  } catch (err) {
+    endTurn(sid, turnId, 'failed', { code: 'provider.api_error', name: 'APIProviderError', message: err.message });
+    throw err;
+  }
+  if (result.failed) {
+    endTurn(sid, turnId, 'failed', result.failed);
+    return { stopReason: 'end_turn' };
+  }
+  endTurn(sid, turnId, result.stopReason === 'cancelled' ? 'cancelled' : 'completed');
+  const own = text.match(/\[fake:own-turn(?:=(\d+))?\]/);
+  if (own) setTimeout(() => startOwnTurn(sid, Number(own[1] ?? 3000)), 20);
+  return result;
+}
+
+async function work(params, prompted) {
+  const state = loadState();
+  const session = state.sessions[params.sessionId];
+  let text = prompted;
+  const sid = params.sessionId;
   if (text.startsWith('The app restarted while you were working.')) {
     text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
   }
@@ -105,6 +179,12 @@ async function prompt(params) {
     throw Object.assign(new Error('Quota exceeded'), { code: -32000, data: { code: 'exceeded_current_quota_error', reset_at } });
   }
   // end of stand-in markers
+  const outAt = text.match(/\[fake:kimi-out-at=([^\]]+)\]/);
+  if (outAt || text.includes('[fake:kimi-out]')) return { stopReason: 'end_turn', failed: outOfUsage(outAt?.[1]) };
+  if (text.includes('[fake:kimi-turn-fails]')) {
+    return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'Internal server error', details: { statusCode: 500 } } };
+  }
+  if (text.includes('[fake:kimi-silent]')) return { stopReason: 'end_turn' };
   if (!extra && text.includes('[fake:main-quota]')) {
     throw Object.assign(new Error('Authentication required'), { code: -32000, data: { code: 'exceeded_current_quota_error' } });
   }
@@ -171,6 +251,7 @@ async function prompt(params) {
   }
   update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking memory first. ' } });
   await tool(sid, 'mcp__agent_memory__memory', 'other', { command: 'view', path: '/memories' }, () => memoryCall(session, { command: 'view', path: '/memories' }));
+  if (text.includes('[fake:kimi-out-after-step]')) return { stopReason: 'end_turn', failed: outOfUsage() };
   if (/\[fake:fail\]/.test(text)) {
     // The session breaks after some work, for example because it has grown too long for the model.
     throw Object.assign(new Error('Internal error: the conversation is too long for the model'), { code: -32603 });
@@ -264,6 +345,15 @@ async function handle(msg) {
       throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
   }
 }
+
+// Like Kimi Code CLI, which shuts down when the app closes its input: a turn of its own ends there, and the prompts
+// queued behind it are dropped.
+process.stdin.on('end', () => {
+  if (!ownTurn) return;
+  clearTimeout(ownTurn.timer);
+  endTurn(ownTurn.sid, ownTurn.turnId, 'cancelled');
+  ownTurn = null;
+});
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);

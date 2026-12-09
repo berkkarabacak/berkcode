@@ -482,6 +482,78 @@ test('a request cut off by a usage limit goes to the front of the queue, and its
   assert.match(continued.user_message, /^The previous agent \(ChatGPT\) ran out of usage in the middle of this task\. Check the project folder and memory for what it already did, then finish the task:\n\nFix the bug\./);
 });
 
+// Kimi Code CLI 2.8 says nothing when the account is out of usage: the turn "ends normally" over ACP, with no word and no
+// step. Only Kimi's own record of the session (written by the fake into KIMI_CODE_HOME, like the real one) says why.
+test("Kimi out of usage: its own record shows it, Kimi rests, and another agent does the work, with the caller's ticket", async () => {
+  await ready('codex');
+  setSetting('stand_in_order', ['codex']);
+  const p = project('kimi');
+  const text = 'Review the pull request. [fake:kimi-out] [fake:echo] reviewed';
+  const first = sendMessage(p.id, text);
+  assert.equal(first.status, 'running');
+  db.prepare("INSERT INTO mcp_tickets (id, kind, project_id, run_id, queue_id) VALUES ('t_kimi_out', 'message', ?, ?, NULL)").run(p.id, first.runId);
+  const runs = await settle(p);
+  assert.deepEqual(runs.map((r) => [r.agent, r.status, r.user_message]), [
+    ['kimi', 'limit_reached', text],
+    ['codex', 'success', text],
+  ], 'not a success: the request is done again by the stand-in');
+  assert.equal(runs[0].error, 'Kimi account Main reached its usage limit. Reset time unknown.');
+  assert.ok(!logsOf(runs[0]).some((l) => l.type === 'result'), 'Kimi did not finish anything');
+  const [main] = accountsFor('kimi');
+  assert.deepEqual([main.reset_known, main.rest_minutes], [0, 60], 'no reset time given: an hour first, then longer');
+  const kimi = agentAvailability('kimi');
+  assert.deepEqual([kimi.available, kimi.reason, kimi.until_known], [false, 'usage', false]);
+  assert.ok(kimi.until > Date.now() + 55 * MINUTE);
+  assert.equal(availabilityFacts().find((f) => f.agent === 'kimi').available, false);
+  const ticket = db.prepare("SELECT run_id, queue_id FROM mcp_tickets WHERE id = 't_kimi_out'").get();
+  assert.equal(ticket.run_id, null);
+  assert.equal(queueDelivery(ticket.queue_id).runId, runs[1].id, "the caller's ticket gets the stand-in's reply");
+  assert.match(logsOf(runs[1]).filter((l) => l.type === 'assistant').at(-1).content, /^Echo \d+: reviewed$/);
+  const now = getProject(p.id);
+  assert.deepEqual([now.agent, now.home_agent, now.consecutive_failures], ['codex', 'kimi', 0]);
+  // Task levels: easy work, Kimi's, goes to its backup while Kimi is out.
+  const levels = {
+    hard: { agent: 'codex', model: '', effort: '', backup: 'kimi' },
+    medium: { agent: 'codex', model: '', effort: '', backup: '' },
+    easy: { agent: 'kimi', model: '', effort: '', backup: 'codex' },
+  };
+  const easy = taskLevelFacts(levels, { codex: await subscriptionStatus('codex'), kimi: await subscriptionStatus('kimi') }).easy;
+  assert.deepEqual([easy.ready, easy.effective_agent], [false, 'codex']);
+
+  // Out of usage after a step: the stand-in is told to finish the task.
+  db.exec('UPDATE agent_accounts SET rest_until = NULL, reset_known = 0, rest_minutes = NULL');
+  const q = project('kimi');
+  sendMessage(q.id, 'Fix the bug. [fake:kimi-out-after-step]');
+  const [cut, continued] = await settle(q);
+  assert.deepEqual([cut.agent, cut.status, cut.turns], ['kimi', 'limit_reached', 1]);
+  assert.equal(continued.agent, 'codex');
+  assert.match(continued.user_message, /^The previous agent \(Kimi\) ran out of usage in the middle of this task\. Check the project folder and memory for what it already did, then finish the task:\n\nFix the bug\./);
+});
+
+test('Kimi out of usage with a reset time in its message: Kimi rests until then, and with no other agent free the message waits', async () => {
+  setSetting('stand_in_order', []);
+  const resetAt = new Date(Math.ceil((Date.now() + 3 * HOUR) / 1000) * 1000).toISOString();
+  const p = project('kimi');
+  const text = `Write the tests. [fake:kimi-out-at=${resetAt}]`;
+  const first = sendMessage(p.id, text);
+  db.prepare("INSERT INTO mcp_tickets (id, kind, project_id, run_id, queue_id) VALUES ('t_kimi_wait', 'message', ?, ?, NULL)").run(p.id, first.runId);
+  const runs = await settle(p);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, 'limit_reached');
+  assert.match(runs[0].error, /^Kimi account Main reached its usage limit\. It resets (at|tomorrow at) \d\d:\d\d\.$/);
+  const [main] = accountsFor('kimi');
+  assert.deepEqual([main.rest_until, main.reset_known], [Date.parse(resetAt), 1]);
+  const kimi = agentAvailability('kimi');
+  assert.deepEqual([kimi.available, kimi.until, kimi.until_known], [false, Date.parse(resetAt), true]);
+  // The message is not done: it waits in the queue for Kimi (or another agent), and its ticket with it.
+  const queue = queuedMessages(p.id);
+  assert.deepEqual(queue.map((m) => m.text), [text]);
+  assert.match(queue[0].held_reason, /^Waiting for Kimi: out of usage until /);
+  const ticket = db.prepare("SELECT run_id, queue_id FROM mcp_tickets WHERE id = 't_kimi_wait'").get();
+  assert.deepEqual([ticket.run_id, ticket.queue_id], [null, queue[0].id]);
+  assert.equal(queueDelivery(ticket.queue_id), null);
+});
+
 test('with an empty status cache, a usage limit makes one session row and one waiting message, without a loop', async () => {
   invalidateKimiStatus(undefined);
   invalidateAntigravityStatus(undefined);

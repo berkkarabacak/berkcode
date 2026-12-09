@@ -362,6 +362,9 @@ const insertLog = db.prepare('INSERT INTO run_logs(run_id, seq, ts, type, conten
 const recordSession = db.prepare('UPDATE runs SET session_id = ?, session_account_id = ? WHERE id = ?');
 const runSession = db.prepare('SELECT session_id FROM runs WHERE id = ?');
 const restartForTurn = db.prepare('SELECT id FROM runs WHERE restart_from = ? AND restart_seq = ?');
+// Log entries that show the agent working on a turn (the same as turnStarted below, without the result line).
+const TURN_WORK = new Set(['assistant', 'tool', 'tool_result', 'tool_error', 'memory']);
+const isWork = (type, content) => TURN_WORK.has(type) && (type !== 'assistant' || String(content ?? '').trim() !== '');
 const lastUser = db.prepare("SELECT seq, content FROM run_logs WHERE run_id = ? AND type = 'user' ORDER BY seq DESC LIMIT 1");
 const turnStarted = db.prepare(`
   SELECT 1 FROM run_logs WHERE run_id = ? AND seq > ?
@@ -702,7 +705,16 @@ async function executeRun(project, runId, ctx, initialLog) {
       log('warning', loopWarning(found, repeats));
     }
   };
+  // A queued message handed to this session between turns ({ id, text }), until the agent works on it: only then does it
+  // leave the queue, with its entry in the log right before that work (see onTurnEnd).
+  let handOver = null;
+  // Whether the agent did or said anything in this run (a session with no step and no word is not a success).
+  let worked = false;
   const log = (type, content, queueId = null) => {
+    if (isWork(type, content)) {
+      if (handOver) takeHandOver();
+      worked = true;
+    }
     const entry = { runId, projectId, seq: ++seq, ts: now(), type, content: redact(content) };
     const write = () => {
       insertLog.run(runId, entry.seq, entry.ts, entry.type, entry.content);
@@ -716,7 +728,16 @@ async function executeRun(project, runId, ctx, initialLog) {
   // feat/activity-log: the step records of this run, and what the agent returned (for its timing and end reason).
   const steps = createSteps({ runId, projectId, ctx });
   let agentOutcome = null;
+  // inQueue: a message handed over between turns that the agent has not worked on yet; it is still in the queue.
   let inFlight = { message: ctx.message, seq: chat && !ctx.restart ? initialLog.seq : 0, limited: true };
+  /** The agent works on the message handed over: it is delivered now, and its tickets follow this run. */
+  function takeHandOver() {
+    const { id, text } = handOver;
+    handOver = null;
+    inFlight.seq = log('user', text, id).seq;
+    inFlight.inQueue = false;
+    queueChanged(projectId);
+  }
 
   let status = 'failed';
   let error = null;
@@ -835,13 +856,20 @@ async function executeRun(project, runId, ctx, initialLog) {
     const kimiRules = `${systemAppend.trim()}\n${KIMI_RULES}\n\n`;
     let followUpSent = false;
     // Between turns: first hand over messages the owner typed meanwhile, then make sure progress was recorded.
+    // A message handed over counts as delivered only once the agent works on it (takeHandOver): a session that is just
+    // ending can answer it at once without doing anything (Kimi does, while it is busy with a turn of its own).
     const onTurnEnd = () => {
       if (ctx.stopReason) return null;
+      if (handOver) {
+        // The agent ended its turn without working on the message: it stays in the queue and starts the next session.
+        handOver = null;
+        log('system', `${agent.label} did not start on the next message, so it stays in the queue and starts the next session.`);
+        return null;
+      }
       const queued = firstWaiting.get(projectId);
       if (queued && !queued.new_conversation) {
-        const entry = log('user', queued.text, queued.id);
-        queueChanged(projectId);
-        inFlight = { message: queued.text, seq: entry.seq, limited: true, attribution: attributionFields(attributionFromRow(queued)) };
+        handOver = { id: queued.id, text: queued.text };
+        inFlight = { message: queued.text, seq: 0, limited: true, attribution: attributionFields(attributionFromRow(queued)), inQueue: true };
         return { text: chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
       }
       if (followUpSent || progressWritten()) return null;
@@ -868,7 +896,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       ctx.rememberSession = (id) => recordSession.run(id, account?.id ?? null, runId);
       ctx.rememberSession(resumeId);
 
-      const restartTurn = () => ctx.restart && inFlight.seq === 0 && inFlight.limited;
+      const restartTurn = () => ctx.restart && inFlight.seq === 0 && inFlight.limited && !inFlight.inQueue;
       let restartPrompt = RESTART_PROMPT;
       if (ctx.restart?.repeatRequest) {
         restartPrompt += ctx.message ? `\n\nOriginal request:\n${ctx.message}` : `\n\nProject's standing task:\n${fresh.task_prompt}`;
@@ -978,7 +1006,11 @@ async function executeRun(project, runId, ctx, initialLog) {
       throw new RunError(r.error);
     } else if (main === 'success') {
       summary = r.summary;
-      if (progressWritten() || chat) {
+      if (!turns && !worked && !memoryWritten.size) {
+        // The agent "finished" without one step, one word or one memory note: nothing was done.
+        status = 'failed';
+        error = `${agent.label} ended the session without doing any work or replying.`;
+      } else if (progressWritten() || chat) {
         status = 'success';
       } else {
         status = 'failed';
@@ -1169,7 +1201,8 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
   if (!latest) return false;
   const plan = plannedAgent(latest);
   if (plan.swap === 'none' && !plan.waiting) return false;
-  const original = inFlight.limited && inFlight.message ? inFlight.message : null;
+  // A message handed over that the agent never worked on is still in the queue, where its tickets wait for it.
+  const original = inFlight.limited && inFlight.message && !inFlight.inQueue ? inFlight.message : null;
   const text = original && didSteps
     ? `The previous agent (${AGENTS[project.agent].label}) ${OUTAGE_WORDS[outage]} in the middle of this task. Check the project folder and memory for what it already did, then finish the task:\n\n${original}`
     : original;

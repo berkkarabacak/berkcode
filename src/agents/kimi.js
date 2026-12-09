@@ -2,6 +2,7 @@
 // The project memory is attached to the session as an MCP server over HTTP (see src/mcpHttp.js).
 import { spawn } from 'node:child_process';
 import { kimiUsageLimit } from './usageLimit.js';
+import { kimiRecord, kimiTurnTrouble } from './kimiRecord.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import {
   ACP_CLIENT_CAPABILITIES, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
@@ -86,6 +87,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   let textBuffer = '';
   let lastFlush = Date.now();
   let lastAssistant = '';
+  // Whether Kimi said anything since the last prompt was sent.
+  let saidSincePrompt = false;
   // The step limit counts the steps (tool calls) of each piece of work: the first prompt and every message from
   // the owner. The short progress-note turn is exempt.
   let limitActive = initialTurnLimited;
@@ -138,7 +141,10 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     thoughts.see(u.sessionUpdate);
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
-        if (u.content?.type === 'text') textBuffer += u.content.text;
+        if (u.content?.type === 'text') {
+          textBuffer += u.content.text;
+          if (String(u.content.text).trim()) saidSincePrompt = true;
+        }
         break;
       case 'tool_call': {
         flush();
@@ -255,6 +261,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     }
     out.sessionId = sessionId;
     ctx.rememberSession?.(sessionId);
+    // Kimi's own record of the session: the only place that says why a turn that "ended normally" really ended.
+    const record = kimiRecord(home, sessionId, { fresh: !out.resumed });
 
     await rpc.request('session/set_mode', { sessionId, modeId: 'auto' }, 30_000).catch((err) => log('warning', `Could not switch Kimi to "Never Ask" mode: ${err.message}`));
 
@@ -283,6 +291,10 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     // A fresh session (also when continuing the old one failed) needs the full first prompt with the memory snapshot.
     let text = out.resumed ? prompt : freshPrompt;
     while (text && !ctx.stopReason) {
+      const first = out.outcomes.length === 0;
+      const stepsAtPrompt = out.turns;
+      saidSincePrompt = false;
+      record.mark();
       let response;
       try {
         steps.promptSent(); // feat/activity-log: start-up and session load were setup
@@ -310,11 +322,36 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       steps.idle(lastActivity, Date.now());
       steps.closeOpen();
       if (out.turns > stepsAtAnswer) log('system', `Kimi kept working on its own for ${out.turns - stepsAtAnswer} more step(s) after its answer.`);
+      // Kimi Code CLI 2.8 answers a failed turn (for example: out of usage) as a normal end, with no word; its record
+      // says why. A turn it started by itself counts for the usage limit too.
+      const trouble = forcedLimit || ctx.stopReason ? null : kimiTurnTrouble(record.read());
+      if (trouble?.usageLimit) {
+        out.outcomes.push('error');
+        fail(null, trouble.usageLimit);
+        break;
+      }
+      if (trouble?.error) {
+        out.outcomes.push('error');
+        fail(trouble.error);
+        break;
+      }
       const outcome = forcedLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' : mapStopReason(response?.stopReason);
-      out.outcomes.push(outcome);
-      if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
-      log('result', `${outcome === 'success' ? 'Finished' : 'Ended'} (${response?.stopReason ?? outcome}) · ${out.turns} steps · included in your Kimi subscription`);
-      if (outcome === 'error' && !out.error) out.error = `Kimi stopped the session (${response?.stopReason ?? 'unknown reason'}).`;
+      // Not one step and not one word since the prompt, although the turn "ended normally".
+      const untouched = outcome === 'success' && out.turns === stepsAtPrompt && !saidSincePrompt;
+      if (untouched && first) {
+        out.outcomes.push('error');
+        out.error = "Kimi ended the session without doing any work or replying, and gave no reason. If it happens again, check Kimi's usage and sign-in under Settings → Kimi.";
+        break;
+      }
+      // A later message that Kimi did not take up: it answers at once, without working on it, while it is still busy
+      // with a turn of its own (whose work ACP does not show). Nothing was answered, so there is no result line; the
+      // runner keeps that message in its queue for the next session.
+      if (!untouched) {
+        out.outcomes.push(outcome);
+        if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
+        log('result', `${outcome === 'success' ? 'Finished' : 'Ended'} (${response?.stopReason ?? outcome}) · ${out.turns} steps · included in your Kimi subscription`);
+        if (outcome === 'error' && !out.error) out.error = `Kimi stopped the session (${response?.stopReason ?? 'unknown reason'}).`;
+      }
       const next = outcome === 'success' ? onTurnEnd() : null;
       text = next == null ? null : typeof next === 'string' ? next : next.text;
       limitActive = Boolean(next && typeof next === 'object' && next.limited);
