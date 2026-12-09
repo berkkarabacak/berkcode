@@ -4,7 +4,7 @@ function diagnosticFields(value, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 3) return { text: [], times: [] };
   const nested = [value.error, value.data, value.details].map((item) => diagnosticFields(item, depth + 1));
   return {
-    text: [value.message, value.code, value.type, value.kind, ...nested.flatMap((item) => item.text)].filter((field) => typeof field === 'string'),
+    text: [value.message, value.code, value.type, value.kind, value.name, ...nested.flatMap((item) => item.text)].filter((field) => typeof field === 'string'),
     times: [value.resets_at, value.reset_at, value.reset_time, ...nested.flatMap((item) => item.times)].filter((field) => field != null),
   };
 }
@@ -50,8 +50,29 @@ export function codexUsageLimit(value, now) {
   return quota(value, /\busage_limit_reached\b|\byou['’]ve hit your usage limit\b/i, codexResetText, now);
 }
 
-export function kimiUsageLimit(value, now) {
-  return quota(value, /\b(?:exceeded_current_quota_error|quota_exhausted)\b|\b(?:you['’]ve|you have) reached your (?:(?:5-hour|weekly(?: \(7-day\))?|monthly) )?usage limit\b/i, undefined, now);
+const DURATION_UNITS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+const DURATION_PART = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
+
+/**
+ * A reset time written in a provider's message: "resets at 2026-12-09T03:00:00Z", "try again in 2h 30m", "available
+ * again in 45 minutes". Kimi's monthly limit gives none ("Your quota will reset in the next cycle.").
+ */
+function writtenResetTime(text, now) {
+  if (typeof text !== 'string') return NaN;
+  const at = /\b(?:resets?|try again|available again)\b[^.\n]{0,30}?\b(?:at|on|after)\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}:?\d{2}))/i.exec(text)?.[1];
+  if (at) {
+    // "2026-12-09 05:30 +03:00", "2026-12-09T03:00:00 UTC": only the space between the date and the time becomes a T.
+    const time = Date.parse(at.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T').replace(/\s*(?:UTC|Z)$/i, 'Z').replace(/\s*([+-]\d{2}):?(\d{2})$/, '$1:$2'));
+    if (Number.isFinite(time)) return time;
+  }
+  const delay = /\b(?:resets?|try again|available again)\b[^.\n]{0,30}?\bin\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)/i.exec(text)?.[1];
+  if (!delay) return NaN;
+  return now + [...delay.matchAll(DURATION_PART)].reduce((ms, [, amount, unit]) => ms + Number(amount) * DURATION_UNITS[unit[0].toLowerCase()], 0);
+}
+
+export function kimiUsageLimit(value, now = Date.now()) {
+  // Kimi Code CLI 2.8 records the error by name (APIProviderQuotaExhaustedError); its own log calls it quota_exhausted.
+  return quota(value, /\b(?:exceeded_current_quota_error|quota_exhausted|APIProviderQuotaExhaustedError)\b|\b(?:you['’]ve|you have) reached your (?:(?:5-hour|weekly(?: \(7-day\))?|monthly) )?usage limit\b/i, writtenResetTime, now);
 }
 
 function quotaDelay(value) {

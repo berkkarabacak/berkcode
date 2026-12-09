@@ -10,6 +10,8 @@ process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 process.env.FAKE_KIMI_STATE = tmp;
 process.env.RUNNER_KIMI_COMMAND = JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-kimi.mjs', import.meta.url))]);
 process.env.RUNNER_KIMI_QUIET_MS = '1500';
+// Kimi's own record of each session (src/agents/kimiRecord.js): the fake writes it here, never into a real ~/.kimi-code.
+process.env.KIMI_CODE_HOME = path.join(tmp, 'kimi-home');
 
 const express = (await import('express')).default;
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -280,6 +282,24 @@ test('a logged-out Kimi gives a clear message', async () => {
   }
 });
 
+// Kimi Code CLI 2.8 ends a turn that failed as a normal end over ACP, with no word: only its own record says why.
+test("a Kimi turn that failed is a failed session with Kimi's own reason, though ACP said it ended normally", async () => {
+  const project = newProject('kimi-turn-fails', { task: 'Work on it. [fake:kimi-turn-fails]' });
+  const run = await runAndWait(project.id);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error, 'Kimi Code CLI reported a problem: Internal server error');
+  assert.ok(!run.logs.some((l) => l.type === 'result'), 'no "Finished" line');
+});
+
+test('a Kimi session that ends at once, with no step, no word and no reason, is a failed session, not a success', async () => {
+  const project = newProject('kimi-silent', { task: 'Work on it. [fake:kimi-silent]' });
+  const run = await runAndWait(project.id);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error, "Kimi ended the session without doing any work or replying, and gave no reason. If it happens again, check Kimi's usage and sign-in under Settings → Kimi.");
+  assert.equal(run.turns, 0);
+  assert.ok(!run.logs.some((l) => l.type === 'result'), 'no "Finished" line');
+});
+
 test('the readiness check answers at once: an answer older than 10 minutes comes back while Kimi is asked again in the background', async (t) => {
   const first = await kimiStatus({ refresh: true });
   assert.equal(first.loggedIn, true, first.message);
@@ -328,4 +348,33 @@ test('the agent of a project is fixed and an interval schedule is required to be
   assert.equal(describeSchedule({ type: 'interval', minutes: 120 }), 'Every 2 hours');
   assert.ok(INTERVAL_MINUTES.every((m) => (m < 60 ? 60 % m === 0 : 1440 % m === 0)));
   assert.throws(() => createProject({ name: 'x', folder: tmp, agent: 'gpt' }), /Choose which agent/);
+});
+
+test("Kimi's errors: a usage limit, or a problem that is not about the model, is never taken for a model the plan cannot use", async () => {
+  const { explainKimiError } = await import('../src/agents/kimi.js');
+  const model = 'kimi-code/k3.1-pro';
+  const notModel = [
+    // The usage limit itself says "upgrade your plan".
+    "You've reached your monthly usage limit for this billing cycle. Your quota will reset in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/settings/subscription?tab=quota",
+    'Service not available right now, try again later',
+    'HTTP 401: invalid token',
+    'HTTP 403: request blocked',
+    'Rate limited for your plan',
+  ];
+  for (const message of notModel) {
+    const e = explainKimiError(new Error(message), model);
+    assert.notEqual(e.code, 'model', message);
+    assert.equal(e.fatal, false, message);
+  }
+  for (const message of [
+    'HTTP 403: the model kimi-code/k3.1-pro is not available on your plan',
+    'Model kimi-code/k3.1-pro requires a higher membership',
+    'The requested model is not supported',
+  ]) {
+    const e = explainKimiError(new Error(message), model);
+    assert.equal(e.code, 'model', message);
+    assert.equal(e.fatal, true, message);
+    assert.match(e.text, /could not use the model "kimi-code\/k3\.1-pro"/);
+  }
+  assert.equal(explainKimiError(new Error('HTTP 403: the model is not available on your plan'), null).code, 'error', 'no model chosen: not about a model');
 });

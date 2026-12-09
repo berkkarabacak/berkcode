@@ -7,6 +7,21 @@
 // echoes of this process), and [fake:chatty] (like the real Kimi: a few words before each step, then the answer, then
 // the progress note). Activity log: [fake:activity] with [fake:think-ms=<ms>], [fake:step-ms=<ms>] and [fake:parallel]
 // (see the "activity markers" block).
+// Like Kimi Code CLI 2.8, a turn that fails ends "normally" (stopReason end_turn) with no word; only Kimi's own record
+// of the session says why (written when the tests give Kimi a home, KIMI_CODE_HOME: see record()). [fake:kimi-out]: every
+// Kimi account is out of usage (no reset time given); [fake:kimi-out-at=<ISO time>]: out of usage, and the message says
+// when it resets; [fake:kimi-out-after-step]: out of usage after one step; [fake:kimi-turn-fails]: the turn fails for
+// another reason ([fake:kimi-turn-fails=<ms>]: after <ms>, still with no word and no step); [fake:kimi-silent]: the
+// turn ends at once, no word, no step, and the record says nothing went wrong.
+// [fake:own-turn=<ms>] (3000 if no number): after its answer, Kimi starts a turn of its own (a background task finished)
+// that lasts <ms>. ACP shows nothing of it, and a prompt that comes meanwhile is kept and answered at once, with no word
+// and no step. Like Kimi Code CLI 2.8, Kimi works on the prompts it kept after its own turn, one by one; ACP shows none
+// of that work either, but the record has it (its words and steps), and unseen.jsonl lists those prompts. Kimi drops
+// its own turn and the prompts it kept when the app closes its input.
+// [fake:ignore-once]: the first time a prompt with this line comes (in any process of the test), it is answered at once
+// and never started, as if Kimi had lost it; [fake:never-progress]: this session answers the reminder to write a
+// progress entry without writing one; [fake:kimi-fails-after-step]: the turn fails for a reason other than usage after
+// one step (only the record says so).
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -33,10 +48,94 @@ const loadState = () => readJson(stateFile, () => ({ sessions: {}, loads: 0, cou
 const saveState = (s) => writeJson(stateFile, s);
 
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
-const update = (sessionId, u) => send({ method: 'session/update', params: { sessionId, update: u } });
+// While Kimi works on a prompt it kept ({ sid, turnId, step, calls }), its updates go only to its record.
+let unseen = null;
+const update = (sessionId, u) => (unseen ? recordUnseen(u) : send({ method: 'session/update', params: { sessionId, update: u } }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cancelled = new Set();
 let echoes = 0;
+let neverProgress = false;
+
+// Kimi's own record of a session: <home>/sessions/wd_<folder>/<session>/agents/main/wire.jsonl. Only with a home given
+// by the tests, so that a test never writes into a real ~/.kimi-code.
+let turnCount = 0;
+function record(sid, entry) {
+  if (!home) return;
+  const file = path.join(home, 'sessions', 'wd_fake', sid, 'agents', 'main', 'wire.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify({ ...entry, agentId: 'main', time: Date.now() })}\n`);
+}
+function beginTurn(sid, trigger = 'normal') {
+  const turnId = `${process.pid}.${++turnCount}`;
+  record(sid, { type: 'turn.prompt', turnId, trigger, origin: { kind: trigger === 'notify' ? 'task' : 'user' } });
+  return turnId;
+}
+const endTurn = (sid, turnId, reason, error) => record(sid, { type: 'turn.ended', turnId, reason, ...(error ? { error } : {}) });
+const outOfUsage = (resetAt) => ({
+  code: 'provider.api_error',
+  name: 'APIProviderQuotaExhaustedError',
+  message: resetAt
+    ? `You've reached your 5-hour usage limit. Your quota resets at ${resetAt}.`
+    : "You've reached your monthly usage limit for this billing cycle. Your quota will reset in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/settings/subscription?tab=quota",
+  details: { requestId: null, statusCode: 429, traceId: 'fake' },
+  retryable: false,
+});
+
+// Kimi's loop: busy while a turn that no prompt waits for runs (its own turn, then the prompts it kept meanwhile).
+let busy = false;
+let closed = false;
+let ownTurn = null;
+const kept = [];
+const loopEvent = (event) => record(unseen.sid, { type: 'context.append_loop_event', event: { ...event, turnId: String(unseen.turnId) } });
+// Like the real Kimi, the words of a step are recorded as one block (when the step calls a tool, or the turn ends), and
+// a call with its arguments.
+function recordUnseenWords() {
+  if (!unseen.words) return;
+  loopEvent({ type: 'content.part', step: unseen.step, block: 1, part: { type: 'text', text: unseen.words } });
+  unseen.words = '';
+}
+function recordUnseen(u) {
+  if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') {
+    unseen.words += u.content.text;
+  } else if (u.sessionUpdate === 'tool_call') {
+    unseen.calls.set(u.toolCallId, { name: u.title, recorded: false });
+  } else if (u.sessionUpdate === 'tool_call_update' && unseen.calls.get(u.toolCallId)?.recorded === false) {
+    const call = unseen.calls.get(u.toolCallId);
+    call.recorded = true;
+    recordUnseenWords();
+    loopEvent({ type: 'tool.call', step: unseen.step, toolCallId: u.toolCallId, name: call.name, args: u.rawInput ?? {} });
+    unseen.step++;
+  }
+}
+async function workUnseen(params) {
+  const text = params.prompt.map((p) => p.text ?? '').join('\n');
+  const sid = params.sessionId;
+  const turnId = beginTurn(sid);
+  unseen = { sid, turnId, step: 1, calls: new Map(), words: '' };
+  let result;
+  try {
+    result = await work(params, text);
+  } catch (err) {
+    result = { failed: { code: 'provider.api_error', name: 'APIProviderError', message: err.message } };
+  } finally {
+    recordUnseenWords();
+    unseen = null;
+  }
+  endTurn(sid, turnId, result.failed ? 'failed' : 'completed', result.failed);
+  fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'unseen.jsonl'), `${JSON.stringify({ sessionId: sid, text })}\n`);
+}
+function startOwnTurn(sid, ms) {
+  if (closed) return;
+  busy = true;
+  const turnId = beginTurn(sid, 'notify');
+  ownTurn = { sid, turnId };
+  ownTurn.timer = setTimeout(async () => {
+    endTurn(sid, turnId, 'completed');
+    ownTurn = null;
+    while (kept.length && !closed) await workUnseen(kept.shift());
+    busy = false;
+  }, ms);
+}
 
 const configOptions = (session) => [
   { id: 'model', currentValue: session.model, options: [{ value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
@@ -85,15 +184,50 @@ async function writeProgress(session, sessionId, cwd, title) {
 }
 
 async function prompt(params) {
-  const state = loadState();
-  const session = state.sessions[params.sessionId];
-  let text = params.prompt.map((p) => p.text ?? '').join('\n');
+  const text = params.prompt.map((p) => p.text ?? '').join('\n');
   const sid = params.sessionId;
   cancelled.delete(sid);
   fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'prompts.jsonl'), `${JSON.stringify({
     sessionId: sid, text, home: process.env.HOME, kimiHome: home ?? null,
     noUpdate: process.env.KIMI_CODE_NO_AUTO_UPDATE, noCron: process.env.KIMI_DISABLE_CRON, steps: process.env.KIMI_LOOP_MAX_STEPS_PER_TURN,
   })}\n`);
+  if (text.includes('[fake:never-progress]')) neverProgress = true;
+  const ignoreLine = text.split('\n').find((line) => line.includes('[fake:ignore-once]'))?.trim();
+  if (ignoreLine) {
+    const ignoredFile = path.join(process.env.FAKE_KIMI_STATE, 'ignored-once.json');
+    const ignored = readJson(ignoredFile, () => []);
+    if (!ignored.includes(ignoreLine)) {
+      writeJson(ignoredFile, [...ignored, ignoreLine]);
+      return { stopReason: 'end_turn' };
+    }
+  }
+  if (busy) {
+    kept.push(params);
+    return { stopReason: 'end_turn' };
+  }
+  const turnId = beginTurn(sid);
+  let result;
+  try {
+    result = await work(params, text);
+  } catch (err) {
+    endTurn(sid, turnId, 'failed', { code: 'provider.api_error', name: 'APIProviderError', message: err.message });
+    throw err;
+  }
+  if (result.failed) {
+    endTurn(sid, turnId, 'failed', result.failed);
+    return { stopReason: 'end_turn' };
+  }
+  endTurn(sid, turnId, result.stopReason === 'cancelled' ? 'cancelled' : 'completed');
+  const own = text.match(/\[fake:own-turn(?:=(\d+))?\]/);
+  if (own) setTimeout(() => startOwnTurn(sid, Number(own[1] ?? 3000)), 20);
+  return result;
+}
+
+async function work(params, prompted) {
+  const state = loadState();
+  const session = state.sessions[params.sessionId];
+  let text = prompted;
+  const sid = params.sessionId;
   if (text.startsWith('The app restarted while you were working.')) {
     text = process.env.FAKE_RESTART_WAIT ? '[fake:hang-hard]' : '[fake:echo] Continued after restart.';
   }
@@ -105,12 +239,24 @@ async function prompt(params) {
     throw Object.assign(new Error('Quota exceeded'), { code: -32000, data: { code: 'exceeded_current_quota_error', reset_at } });
   }
   // end of stand-in markers
+  const outAt = text.match(/\[fake:kimi-out-at=([^\]]+)\]/);
+  if (outAt || text.includes('[fake:kimi-out]')) return { stopReason: 'end_turn', failed: outOfUsage(outAt?.[1]) };
+  const failsAfter = text.match(/\[fake:kimi-turn-fails=(\d+)\]/);
+  if (failsAfter) await sleep(Number(failsAfter[1]));
+  if (failsAfter || text.includes('[fake:kimi-turn-fails]')) {
+    return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'Internal server error', details: { statusCode: 500 } } };
+  }
+  if (text.includes('[fake:kimi-silent]')) return { stopReason: 'end_turn' };
   if (!extra && text.includes('[fake:main-quota]')) {
     throw Object.assign(new Error('Authentication required'), { code: -32000, data: { code: 'exceeded_current_quota_error' } });
   }
   if (text.includes('[fake:generic-429]')) throw Object.assign(new Error('HTTP 429: Too many requests.'), { code: -32603 });
   if (text.includes('[fake:overload]')) throw Object.assign(new Error('HTTP 429: The engine is currently overloaded.'), { code: -32603 });
   if (/without appending a new entry/.test(text)) {
+    if (neverProgress) {
+      update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'No progress entry this time.' } });
+      return { stopReason: 'end_turn' };
+    }
     await writeProgress(session, sid, session.cwd, 'Progress written after reminder');
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Progress entry written.' } });
     return { stopReason: 'end_turn' };
@@ -171,6 +317,10 @@ async function prompt(params) {
   }
   update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking memory first. ' } });
   await tool(sid, 'mcp__agent_memory__memory', 'other', { command: 'view', path: '/memories' }, () => memoryCall(session, { command: 'view', path: '/memories' }));
+  if (text.includes('[fake:kimi-out-after-step]')) return { stopReason: 'end_turn', failed: outOfUsage() };
+  if (text.includes('[fake:kimi-fails-after-step]')) {
+    return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'Internal server error', details: { statusCode: 500 } } };
+  }
   if (/\[fake:fail\]/.test(text)) {
     // The session breaks after some work, for example because it has grown too long for the model.
     throw Object.assign(new Error('Internal error: the conversation is too long for the model'), { code: -32603 });
@@ -264,6 +414,18 @@ async function handle(msg) {
       throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
   }
 }
+
+// Like Kimi Code CLI, which shuts down when the app closes its input: a turn of its own ends there, and the prompts
+// it kept are dropped.
+process.stdin.on('end', () => {
+  closed = true;
+  kept.length = 0;
+  if (!ownTurn) return;
+  clearTimeout(ownTurn.timer);
+  endTurn(ownTurn.sid, ownTurn.turnId, 'cancelled');
+  ownTurn = null;
+  busy = false;
+});
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);
