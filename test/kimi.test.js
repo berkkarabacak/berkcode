@@ -349,3 +349,32 @@ test('the agent of a project is fixed and an interval schedule is required to be
   assert.ok(INTERVAL_MINUTES.every((m) => (m < 60 ? 60 % m === 0 : 1440 % m === 0)));
   assert.throws(() => createProject({ name: 'x', folder: tmp, agent: 'gpt' }), /Choose which agent/);
 });
+
+test("Kimi's errors: a usage limit, or a problem that is not about the model, is never taken for a model the plan cannot use", async () => {
+  const { explainKimiError } = await import('../src/agents/kimi.js');
+  const model = 'kimi-code/k3.1-pro';
+  const notModel = [
+    // The usage limit itself says "upgrade your plan".
+    "You've reached your monthly usage limit for this billing cycle. Your quota will reset in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/settings/subscription?tab=quota",
+    'Service not available right now, try again later',
+    'HTTP 401: invalid token',
+    'HTTP 403: request blocked',
+    'Rate limited for your plan',
+  ];
+  for (const message of notModel) {
+    const e = explainKimiError(new Error(message), model);
+    assert.notEqual(e.code, 'model', message);
+    assert.equal(e.fatal, false, message);
+  }
+  for (const message of [
+    'HTTP 403: the model kimi-code/k3.1-pro is not available on your plan',
+    'Model kimi-code/k3.1-pro requires a higher membership',
+    'The requested model is not supported',
+  ]) {
+    const e = explainKimiError(new Error(message), model);
+    assert.equal(e.code, 'model', message);
+    assert.equal(e.fatal, true, message);
+    assert.match(e.text, /could not use the model "kimi-code\/k3\.1-pro"/);
+  }
+  assert.equal(explainKimiError(new Error('HTTP 403: the model is not available on your plan'), null).code, 'error', 'no model chosen: not about a model');
+});

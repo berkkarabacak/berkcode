@@ -35,6 +35,8 @@ function startServer(name, extraEnv = {}) {
     RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
     RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-kimi.mjs')]),
     RUNNER_KIMI_QUIET_MS: '800',
+    // Kimi's home: the fake writes its record of each session there, like the real one (the app reads it).
+    KIMI_CODE_HOME: path.join(dir, 'main-kimi'),
     FAKE_KIMI_STATE: dir,
     RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
     FAKE_CODEX_STATE: dir,
@@ -1715,29 +1717,42 @@ test('a multi-ticket wait sends combined progress every five seconds and applies
 // its own that ACP does not show (a background task finished), answers a prompt at once without doing anything; that
 // message must not be marked done: it starts the next session. Seen 2026-12-08: a review message handed over as a
 // session ended was never acted on.
-test('a message handed to a session that is just ending is not lost: it starts the next session', async () => {
+test('a message handed over while Kimi is busy with a turn of its own: it cannot be taken back, and the same session does it', async () => {
   const made = await tool('create_project', { name: 'Zz Busy Kimi', agent: 'kimi', brief: 'A small page, checked by a background task.' });
   const first = await tool('send_message', { project: made.id, message: 'Build the page. [fake:wait=1000] [fake:own-turn=4000] [fake:echo] built', wait_seconds: 0 });
   assert.equal(first.status, 'working', JSON.stringify(first));
   const review = await tool('send_message', { project: made.id, message: 'Review the page. [fake:echo] reviewed', wait_seconds: 0 });
   assert.equal(review.status, 'queued', JSON.stringify(review));
+  const [waiting] = (await tool('queue', { project: made.id, action: 'list' })).queue;
+  assert.match(waiting.text, /^Review the page\./);
 
   const built = await tool('wait_for_reply', { ticket: first.ticket, wait_seconds: 60 });
   assert.equal(built.status, 'done', JSON.stringify(built));
   assert.match(built.reply, /^Echo \d+: built$/);
+  // Handed over while Kimi works on a turn of its own (the app cannot see that work): Kimi has it, so it is no longer in
+  // the queue and cannot be removed (nor edited, which removes it too).
+  let queue = [waiting];
+  for (let i = 0; i < 100 && queue.length; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    ({ queue } = await tool('queue', { project: made.id, action: 'list' }));
+  }
+  assert.deepEqual(queue, [], 'handed over');
+  const removed = await callTool('queue', { project: made.id, action: 'remove', item_id: waiting.id });
+  assert.ok(removed.isError);
+  assert.match(removed.text, /no longer in the queue: the agent already has it/);
+  const working = await tool('wait_for_reply', { ticket: review.ticket, wait_seconds: 0 });
+  assert.equal(working.status, 'working', JSON.stringify(working));
+
   const reviewed = await tool('wait_for_reply', { ticket: review.ticket, wait_seconds: 60 });
   assert.equal(reviewed.status, 'done', JSON.stringify(reviewed));
-  assert.match(reviewed.reply, /^Echo \d+: reviewed$/, 'the review was done, not only marked done');
-  assert.notEqual(reviewed.session.id, built.session.id, 'by the next session');
-  assert.equal(reviewed.session.conversation_id, built.session.conversation_id, 'in the same conversation');
+  assert.match(reviewed.reply, /^Echo \d+: reviewed$/, 'the review was done, and its reply came back');
+  assert.equal(reviewed.session.id, built.session.id, 'by the same session, after the turn of its own');
 
   const { sessions } = await tool('get_conversation', { project: made.id });
-  const said = (id) => sessions.find((s) => s.id === id).messages.map((m) => `${m.from}: ${m.text}`);
-  assert.deepEqual(said(built.session.id).map((line) => line.replace(/Echo \d+/, 'Echo')), [
+  assert.equal(sessions.length, 1, 'no second session');
+  assert.deepEqual(sessions[0].messages.map((m) => `${m.from}: ${m.text}`.replace(/Echo \d+/, 'Echo')), [
     'user: Build the page. [fake:wait=1000] [fake:own-turn=4000] [fake:echo] built',
     'agent: Echo: built',
-  ], 'the review is not in the session that ended');
-  assert.deepEqual(said(reviewed.session.id).map((line) => line.replace(/Echo \d+/, 'Echo')), [
     'user: Review the page. [fake:echo] reviewed',
     'agent: Echo: reviewed',
   ]);

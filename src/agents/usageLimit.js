@@ -61,7 +61,8 @@ function writtenResetTime(text, now) {
   if (typeof text !== 'string') return NaN;
   const at = /\b(?:resets?|try again|available again)\b[^.\n]{0,30}?\b(?:at|on|after)\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}:?\d{2}))/i.exec(text)?.[1];
   if (at) {
-    const time = Date.parse(at.replace(/^(\S+)\s+/, '$1T').replace(/\s*(?:UTC|Z)$/i, 'Z').replace(/\s*([+-]\d{2}):?(\d{2})$/, '$1:$2'));
+    // "2026-12-09 05:30 +03:00", "2026-12-09T03:00:00 UTC": only the space between the date and the time becomes a T.
+    const time = Date.parse(at.replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T').replace(/\s*(?:UTC|Z)$/i, 'Z').replace(/\s*([+-]\d{2}):?(\d{2})$/, '$1:$2'));
     if (Number.isFinite(time)) return time;
   }
   const delay = /\b(?:resets?|try again|available again)\b[^.\n]{0,30}?\bin\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)/i.exec(text)?.[1];

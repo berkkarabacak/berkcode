@@ -183,6 +183,139 @@ ${JSON.stringify(ended(0, 'failed', MONTHLY))}
   assert.deepEqual(kimiRecord(path.join(tmp, 'no-such-home'), 'session-1').read(), []);
 });
 
+test("Kimi's reset time: a time with a T and its zone after a space", () => {
+  const now = Date.parse('2026-12-08T20:00:00Z');
+  const at = (message) => kimiUsageLimit({ name: 'APIProviderQuotaExhaustedError', message }, now).resetAt;
+  assert.equal(at('Your quota resets at 2026-12-09T03:00:00 UTC.'), Date.parse('2026-12-09T03:00:00Z'));
+  assert.equal(at('Your quota resets at 2026-12-09T03:00:00 +03:00.'), Date.parse('2026-12-09T00:00:00Z'));
+  assert.equal(at('Your quota resets at 2026-12-09T03:00:00+0300.'), Date.parse('2026-12-09T00:00:00Z'));
+  assert.equal(at('Your quota resets at 2026-12-09 03:00 UTC.'), Date.parse('2026-12-09T03:00:00Z'));
+});
+
+// Kimi's record, written the way Kimi Code CLI 2.8 writes it: turn entries, and the loop events of each turn (its
+// words and steps) with the turn's id as text.
+const wirePrompt = (turnId, trigger = 'normal') => ({ type: 'turn.prompt', agentId: 'main', turnId, trigger, origin: { kind: trigger === 'notify' ? 'task' : 'user' } });
+const wireEnded = (turnId, reason, error) => ({ type: 'turn.ended', agentId: 'main', turnId, reason, ...(error ? { error } : {}) });
+const loopEvent = (event, agentId = 'main') => ({ type: 'context.append_loop_event', agentId, event });
+const wireLines = (...entries) => entries.map((e) => `${JSON.stringify(e)}\n`).join('');
+const wireFile = (home, sessionId) => path.join(home, 'sessions', 'wd_project_0123456789ab', sessionId, 'agents', 'main', 'wire.jsonl');
+
+test("Kimi's record of a continued session that cannot be measured when the prompt goes out is not read: an old failure in it is not new", () => {
+  const home = path.join(tmp, 'record-unmeasured');
+  const file = wireFile(home, 'session-3');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, wireLines(wirePrompt(0), wireEnded(0, 'failed', MONTHLY)));
+  const record = kimiRecord(home, 'session-3');
+  const statSync = fs.statSync;
+  fs.statSync = (p, ...rest) => {
+    if (path.resolve(String(p)) === path.resolve(file)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return statSync(p, ...rest);
+  };
+  try {
+    record.mark();
+  } finally {
+    fs.statSync = statSync;
+  }
+  fs.appendFileSync(file, wireLines(wirePrompt(1), wireEnded(1, 'completed')));
+  assert.deepEqual(record.read(), []);
+  assert.equal(kimiTurnTrouble(record.read(), Date.parse('2026-12-09T01:00:00Z')), null, 'not out of usage');
+});
+
+test("Kimi's record of a new session that cannot be measured at its first prompt is read from its start: all of it is new", () => {
+  const home = path.join(tmp, 'record-new-unmeasured');
+  const file = wireFile(home, 'session-6');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  const record = kimiRecord(home, 'session-6', { fresh: true });
+  const statSync = fs.statSync;
+  fs.statSync = (p, ...rest) => {
+    if (path.resolve(String(p)) === path.resolve(file)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return statSync(p, ...rest);
+  };
+  try {
+    record.mark();
+  } finally {
+    fs.statSync = statSync;
+  }
+  fs.appendFileSync(file, wireLines(wirePrompt(0), wireEnded(0, 'failed', MONTHLY)));
+  assert.deepEqual(record.read().map((e) => e.type), ['turn.prompt', 'turn.ended']);
+  assert.ok(kimiTurnTrouble(record.read(), Date.parse('2026-12-09T01:00:00Z'))?.usageLimit, 'out of usage');
+});
+
+test("Kimi's record: only the lines about turns are parsed, and each part of the record once", () => {
+  const home = path.join(tmp, 'record-long');
+  const file = wireFile(home, 'session-4');
+  const record = kimiRecord(home, 'session-4', { fresh: true });
+  record.mark();
+  const filler = (n) => wireLines(...Array.from({ length: n }, (_, i) => loopEvent({ type: 'tool.result', turnId: '0', toolCallId: `call_${i}`, result: { output: 'x'.repeat(200) } })));
+  // A step's output may quote a turn entry: that line is no turn entry.
+  const quoting = loopEvent({ type: 'tool.result', turnId: '0', toolCallId: 'call_q', result: { output: '{"type":"turn.ended","turnId":0,"reason":"failed"}' } });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, wireLines(wirePrompt(0)) + filler(3000) + wireLines(quoting, wireEnded(0, 'completed')));
+  const parse = JSON.parse;
+  let parsed = 0;
+  JSON.parse = (...args) => {
+    parsed++;
+    return parse(...args);
+  };
+  try {
+    assert.deepEqual(record.read().map((e) => e.type), ['turn.prompt', 'turn.ended']);
+    assert.equal(parsed, 3, 'the two turn entries, and the line that quotes one');
+    parsed = 0;
+    record.read();
+    assert.equal(parsed, 0, 'what was read is not read again');
+    fs.appendFileSync(file, filler(1000) + wireLines(wirePrompt(1), wireEnded(1, 'completed')));
+    assert.deepEqual(record.read().map((e) => e.turnId), [0, 0, 1, 1]);
+    assert.equal(parsed, 2, 'only the new turn entries');
+  } finally {
+    JSON.parse = parse;
+  }
+});
+
+test("Kimi's record: a turn of its own, then the prompt it kept meanwhile, and what Kimi did there", () => {
+  const home = path.join(tmp, 'record-unseen');
+  const file = wireFile(home, 'session-5');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  const record = kimiRecord(home, 'session-5', { fresh: true });
+  const add = (...entries) => fs.appendFileSync(file, wireLines(...entries));
+  record.mark();
+  add(wirePrompt(0), loopEvent({ type: 'content.part', turnId: '0', step: 1, block: 1, part: { type: 'text', text: 'Built.' } }), wireEnded(0, 'completed'));
+  assert.equal(record.busy(), false);
+  assert.equal(record.promptTurn().ended.reason, 'completed', "the prompt's turn");
+  // Kimi starts a turn by itself (a background task finished), and the next prompt comes meanwhile.
+  add(wirePrompt(1, 'notify'));
+  record.mark();
+  assert.equal(record.busy(), true);
+  assert.equal(record.promptTurn(), null, 'kept, not started');
+  add(wireEnded(1, 'completed'));
+  assert.equal(record.busy(), false);
+  assert.equal(record.promptTurn(), null);
+  add(wirePrompt(2));
+  const started = record.promptTurn();
+  assert.equal(started.prompt.turnId, 2);
+  assert.equal(started.ended, null);
+  assert.deepEqual(record.turnWork(started), [], 'nothing to show before it ends');
+  add(
+    loopEvent({ type: 'step.begin', turnId: '2', step: 1 }),
+    loopEvent({ type: 'content.part', turnId: '2', step: 1, block: 0, part: { type: 'think', think: 'Post it.' } }),
+    loopEvent({ type: 'content.part', turnId: '2', step: 1, block: 1, part: { type: 'text', text: 'Posting the note.' } }),
+    loopEvent({ type: 'tool.call', turnId: '2', step: 1, toolCallId: 'call_1', name: 'Shell', args: { command: 'git push' } }),
+    loopEvent({ type: 'tool.result', turnId: '2', toolCallId: 'call_1', result: { output: 'ok' } }),
+    loopEvent({ type: 'content.part', turnId: '2', step: 1, block: 1, part: { type: 'text', text: 'A subagent.' } }, 'sub-1'),
+    loopEvent({ type: 'content.part', turnId: '2', step: 2, block: 1, part: { type: 'text', text: 'Posted.' } }),
+    wireEnded(2, 'completed'),
+  );
+  const done = record.promptTurn();
+  assert.equal(done.ended.reason, 'completed');
+  assert.deepEqual(record.turnWork(done), [
+    { text: 'Posting the note.', step: 1 },
+    { tool: { name: 'Shell', args: { command: 'git push' } }, step: 1 },
+    { text: 'Posted.', step: 2 },
+  ]);
+  assert.equal(kimiTurnTrouble(record.read(), Date.parse('2026-12-09T01:00:00Z')), null);
+});
+
 for (const agent of ['codex', 'kimi']) {
   const label = agent === 'codex' ? 'ChatGPT' : 'Kimi';
   test(`${label} stops and rests Main with switching off even when another account is ready`, async () => {

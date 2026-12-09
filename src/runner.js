@@ -137,11 +137,13 @@ export function queueMessage(projectId, text, { newConversation = false, attribu
   return queueItem(db.prepare('SELECT * FROM chat_queue WHERE id = ?').get(Number(res.lastInsertRowid)));
 }
 
-/** Holds the waiting messages (or the one with `id`). */
-function holdQueued(projectId, reason, id = null) {
+/** Holds the waiting messages (or the one with `id`; or all but the one with `except`). */
+function holdQueued(projectId, reason, id = null, { except = null } = {}) {
   const res = id
     ? db.prepare('UPDATE chat_queue SET held_reason = ? WHERE id = ? AND held_reason IS NULL').run(reason, id)
-    : holdWaiting.run(reason, projectId);
+    : except != null
+      ? db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND held_reason IS NULL AND id <> ?').run(reason, projectId, except)
+      : holdWaiting.run(reason, projectId);
   if (res.changes) queueChanged(projectId);
 }
 
@@ -154,6 +156,10 @@ const waitingForAgentRow = db.prepare('SELECT 1 FROM chat_queue WHERE project_id
 const releaseWaitingRows = db.prepare('UPDATE chat_queue SET held_reason = NULL WHERE project_id = ? AND held_reason LIKE ?');
 const insertQueuedFront = db.prepare(`INSERT INTO chat_queue(project_id, text, created_at, new_conversation, held_reason, started_by_kind, started_by, started_by_id, front)
   VALUES (?, ?, ?, 0, ?, ?, ?, ?, 1)`);
+// A message handed over between turns that the agent never started on goes back to the queue: it no longer counts as
+// delivered to that run (see returnHandOver in executeRun).
+const deliveredAt = db.prepare('SELECT queued_at FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?');
+const undoDelivery = db.prepare('DELETE FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?');
 const repointByDelivery = db.prepare(`UPDATE mcp_tickets SET queue_id = ?, run_id = NULL
   WHERE queue_id IN (SELECT queue_id FROM chat_queue_deliveries WHERE run_id = ? AND seq = ?)`);
 const repointByRun = db.prepare("UPDATE mcp_tickets SET queue_id = ?, run_id = NULL WHERE run_id = ? AND kind = 'message'");
@@ -238,9 +244,12 @@ function repointTickets(runId, seq, queueId) {
   }
 }
 
-/** Puts a request at the front of the queue (held with `heldReason`, if given). Call inside a transaction. */
-function queueAtFront(projectId, text, by, heldReason = null) {
-  const res = insertQueuedFront.run(projectId, redactOpenRouter(text), now(), heldReason, by.started_by_kind ?? null, by.started_by ?? null, by.started_by_id ?? null);
+/**
+ * Puts a request at the front of the queue (held with `heldReason`, if given; `queuedAt`: when it was first queued).
+ * Call inside a transaction.
+ */
+function queueAtFront(projectId, text, by, heldReason = null, queuedAt = null) {
+  const res = insertQueuedFront.run(projectId, redactOpenRouter(text), queuedAt ?? now(), heldReason, by.started_by_kind ?? null, by.started_by ?? null, by.started_by_id ?? null);
   return Number(res.lastInsertRowid);
 }
 
@@ -365,7 +374,11 @@ const restartForTurn = db.prepare('SELECT id FROM runs WHERE restart_from = ? AN
 // Log entries that show the agent working on a turn (the same as turnStarted below, without the result line).
 const TURN_WORK = new Set(['assistant', 'tool', 'tool_result', 'tool_error', 'memory']);
 const isWork = (type, content) => TURN_WORK.has(type) && (type !== 'assistant' || String(content ?? '').trim() !== '');
-const lastUser = db.prepare("SELECT seq, content FROM run_logs WHERE run_id = ? AND type = 'user' ORDER BY seq DESC LIMIT 1");
+// The run's last message from the owner: its first entry, or a message handed over between turns that is still delivered
+// to it. One that went back to the queue (the agent never started on it, returnHandOver) is not: the queue repeats it.
+const lastUser = db.prepare(`SELECT seq, content FROM run_logs l WHERE run_id = ? AND type = 'user'
+  AND (seq = 1 OR EXISTS (SELECT 1 FROM chat_queue_deliveries d WHERE d.run_id = l.run_id AND d.seq = l.seq))
+  ORDER BY seq DESC LIMIT 1`);
 const turnStarted = db.prepare(`
   SELECT 1 FROM run_logs WHERE run_id = ? AND seq > ?
   AND (type IN ('assistant', 'tool', 'tool_result', 'tool_error', 'memory')
@@ -705,14 +718,21 @@ async function executeRun(project, runId, ctx, initialLog) {
       log('warning', loopWarning(found, repeats));
     }
   };
-  // A queued message handed to this session between turns ({ id, text }), until the agent works on it: only then does it
-  // leave the queue, with its entry in the log right before that work (see onTurnEnd).
+  // A queued message handed to this session between turns ({ seq, text, attribution }) is delivered at once (its log
+  // entry, so a restart repeats it here), but until the agent works on it, it can still go back to the queue
+  // (returnHandOver): a session that is just ending can answer it at once without doing anything (Kimi does, while it is
+  // busy with a turn of its own).
   let handOver = null;
+  // The queue item of a message handed over that went back to the queue: it starts the next session, so this session
+  // hands over no other message.
+  let leftOver = null;
+  // The agent cannot work now (signed out, or a model it may not use): nothing that waits goes on by itself.
+  let unusable = false;
   // Whether the agent did or said anything in this run (a session with no step and no word is not a success).
   let worked = false;
   const log = (type, content, queueId = null) => {
     if (isWork(type, content)) {
-      if (handOver) takeHandOver();
+      handOver = null;
       worked = true;
     }
     const entry = { runId, projectId, seq: ++seq, ts: now(), type, content: redact(content) };
@@ -728,15 +748,24 @@ async function executeRun(project, runId, ctx, initialLog) {
   // feat/activity-log: the step records of this run, and what the agent returned (for its timing and end reason).
   const steps = createSteps({ runId, projectId, ctx });
   let agentOutcome = null;
-  // inQueue: a message handed over between turns that the agent has not worked on yet; it is still in the queue.
   let inFlight = { message: ctx.message, seq: chat && !ctx.restart ? initialLog.seq : 0, limited: true };
-  /** The agent works on the message handed over: it is delivered now, and its tickets follow this run. */
-  function takeHandOver() {
-    const { id, text } = handOver;
+  /**
+   * The agent ended its turn, or the session ended, before it worked on the message handed over (it never started on
+   * it, or its turn failed before any step or word): the message goes back to the front of the queue (with its first
+   * queue time), its tickets follow it, and it is no longer delivered to this run.
+   */
+  function returnHandOver() {
+    const { seq: handedSeq, text, attribution } = handOver;
     handOver = null;
-    inFlight.seq = log('user', text, id).seq;
-    inFlight.inQueue = false;
+    leftOver = transaction(() => {
+      const id = queueAtFront(projectId, text, attribution, null, deliveredAt.get(runId, handedSeq)?.queued_at);
+      repointTickets(runId, handedSeq, id);
+      undoDelivery.run(runId, handedSeq);
+      return id;
+    });
+    if (inFlight.seq === handedSeq) inFlight = { message: null, seq: 0, limited: false };
     queueChanged(projectId);
+    log('system', `${agent.label} did not work on this message, so it goes back to the front of the queue and starts the next session.`);
   }
 
   let status = 'failed';
@@ -856,20 +885,18 @@ async function executeRun(project, runId, ctx, initialLog) {
     const kimiRules = `${systemAppend.trim()}\n${KIMI_RULES}\n\n`;
     let followUpSent = false;
     // Between turns: first hand over messages the owner typed meanwhile, then make sure progress was recorded.
-    // A message handed over counts as delivered only once the agent works on it (takeHandOver): a session that is just
-    // ending can answer it at once without doing anything (Kimi does, while it is busy with a turn of its own).
     const onTurnEnd = () => {
       if (ctx.stopReason) return null;
-      if (handOver) {
-        // The agent ended its turn without working on the message: it stays in the queue and starts the next session.
-        handOver = null;
-        log('system', `${agent.label} did not start on the next message, so it stays in the queue and starts the next session.`);
-        return null;
-      }
-      const queued = firstWaiting.get(projectId);
+      // The agent ended its turn without working on the message handed over: it goes back to the queue, and the session
+      // goes on to the progress check.
+      if (handOver) returnHandOver();
+      const queued = leftOver == null ? firstWaiting.get(projectId) : null;
       if (queued && !queued.new_conversation) {
-        handOver = { id: queued.id, text: queued.text };
-        inFlight = { message: queued.text, seq: 0, limited: true, attribution: attributionFields(attributionFromRow(queued)), inQueue: true };
+        const entry = log('user', queued.text, queued.id);
+        queueChanged(projectId);
+        const attribution = attributionFields(attributionFromRow(queued));
+        handOver = { seq: entry.seq, text: queued.text, attribution };
+        inFlight = { message: queued.text, seq: entry.seq, limited: true, attribution };
         return { text: chatTurnPrompt(getProject(projectId) ?? project, queued.text), limited: true };
       }
       if (followUpSent || progressWritten()) return null;
@@ -896,7 +923,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       ctx.rememberSession = (id) => recordSession.run(id, account?.id ?? null, runId);
       ctx.rememberSession(resumeId);
 
-      const restartTurn = () => ctx.restart && inFlight.seq === 0 && inFlight.limited && !inFlight.inQueue;
+      const restartTurn = () => ctx.restart && inFlight.seq === 0 && inFlight.limited;
       let restartPrompt = RESTART_PROMPT;
       if (ctx.restart?.repeatRequest) {
         restartPrompt += ctx.message ? `\n\nOriginal request:\n${ctx.message}` : `\n\nProject's standing task:\n${fresh.task_prompt}`;
@@ -921,6 +948,11 @@ async function executeRun(project, runId, ctx, initialLog) {
         resumeId, runId, log, memoryWritten, onTurnEnd: steps.countTurns(onTurnEnd), systemAppend, home: account ? extraAccountHome(account) : undefined,
         steps, usageBaseline: sessionUsageOf(fresh), // feat/activity-log
         initialTurnSteps, initialTurnLimited: inFlight.limited,
+        // The session ended while the agent worked on the message handed over where the log cannot show it (Kimi, on a
+        // message it kept while busy): the agent has it, so it does not go back to the queue.
+        onTaken: () => {
+          handOver = null;
+        },
         onCost: (total, added) => {
           if (!['openrouter', 'openai'].includes(project.agent)) return;
           const wasPaused = budgetPaused(project.agent);
@@ -1003,9 +1035,12 @@ async function executeRun(project, runId, ctx, initialLog) {
       outage = 'credit';
       interruptedSteps = r.interruptedSteps ?? null;
     } else if (r.fatal) {
+      unusable = true;
       throw new RunError(r.error);
     } else if (main === 'success') {
       summary = r.summary;
+      // A later turn of the session ended with a problem (the first one, the session's own work, succeeded).
+      if (r.error) log('warning', r.error);
       if (!turns && !worked && !memoryWritten.size) {
         // The agent "finished" without one step, one word or one memory note: nothing was done.
         status = 'failed';
@@ -1052,6 +1087,9 @@ async function executeRun(project, runId, ctx, initialLog) {
       status = 'limit_reached';
       error = loopError(loopFound, repeats);
     }
+    // The session ended before the agent worked on the message handed over to it. At shutdown it stays delivered: the
+    // restart repeats it in this conversation.
+    if (handOver && ctx.stopReason !== 'shutdown') returnHandOver();
 
     const changedFiles = changesSoFar();
     const anyChange = Boolean(changedFiles && changedFiles.added.length + changedFiles.changed.length + changedFiles.removed.length);
@@ -1170,8 +1208,11 @@ async function executeRun(project, runId, ctx, initialLog) {
     if (!handedOn && status !== 'interrupted' && firstWaiting.get(projectId)) {
       if (ctx.stopReason === 'stopped') holdQueued(projectId, HELD_STOPPED);
       else if (quotaMessage) holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
-      else if (status === 'failed') holdQueued(projectId, HELD_FAILED);
-      else if (!stopping) {
+      // A message the agent never worked on goes on (the problem was not its own), unless the agent cannot work now.
+      // The others are held.
+      else if (status === 'failed') holdQueued(projectId, HELD_FAILED, null, { except: unusable ? null : leftOver });
+      // Whatever still waits for its turn starts the next run.
+      if (!stopping && firstWaiting.get(projectId)) {
         setTimeout(() => {
           try {
             sendNextQueued(projectId);
@@ -1201,8 +1242,7 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
   if (!latest) return false;
   const plan = plannedAgent(latest);
   if (plan.swap === 'none' && !plan.waiting) return false;
-  // A message handed over that the agent never worked on is still in the queue, where its tickets wait for it.
-  const original = inFlight.limited && inFlight.message && !inFlight.inQueue ? inFlight.message : null;
+  const original = inFlight.limited && inFlight.message ? inFlight.message : null;
   const text = original && didSteps
     ? `The previous agent (${AGENTS[project.agent].label}) ${OUTAGE_WORDS[outage]} in the middle of this task. Check the project folder and memory for what it already did, then finish the task:\n\n${original}`
     : original;

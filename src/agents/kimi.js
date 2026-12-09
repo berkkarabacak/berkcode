@@ -21,6 +21,8 @@ const ACTIVITY_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 
  * finishes). A session therefore only counts as finished once it has been quiet for this long.
  */
 const QUIET_MS = Number(process.env.RUNNER_KIMI_QUIET_MS) || 10_000;
+/** How long Kimi gets to start a prompt it kept once it is not busy any more (see followUnseenTurn). */
+const UNSEEN_START_MS = Math.min(QUIET_MS, 2000);
 
 /** Extra rule for Kimi: its background tasks split work across turns, which unattended runs must avoid. */
 export const KIMI_RULES = '- Do not run commands as background tasks (no run_in_background, TaskOutput or TaskStop). Run them in the foreground and give long commands a timeout, for example: timeout 120 <command>.';
@@ -31,7 +33,8 @@ export function explainKimiError(err, model) {
   if (isAuthError(err)) {
     return { code: 'auth', fatal: true, text: 'Kimi Code CLI is not signed in. Open Settings → Kimi and press "Sign in", then start the run again.' };
   }
-  if (model && /\b40[13]\b|not (available|allowed|permitted)|entitle|membership|plan/i.test(msg)) {
+  // Only a problem with the model itself: a usage limit also says "upgrade your plan", and is not one.
+  if (model && !kimiUsageLimit(err) && /\bmodel\b/i.test(msg) && /\b40[13]\b|not (available|allowed|permitted|supported)|entitle|membership|\bplan\b/i.test(msg)) {
     return { code: 'model', fatal: true, text: `Your Kimi plan could not use the model "${model}". Choose another model in the project's Setup tab.` };
   }
   return { code: 'error', fatal: false, text: `Kimi Code CLI reported a problem: ${redact(msg)}` };
@@ -56,7 +59,7 @@ function mapStopReason(reason) {
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
 export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
-  steps = NO_STEPS }) {
+  steps = NO_STEPS, onTaken = () => {} }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
   if (!cmd) {
@@ -235,6 +238,74 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     if (e.code === 'error' && tail) out.error += `\n${redact(tail.split('\n').slice(-3).join('\n'))}`;
   };
 
+  let record = null;
+  /**
+   * Kimi answered the last prompt at once, with no step and no word. While Kimi is busy with a turn it started by
+   * itself, it keeps a prompt and works on it after that turn, and ACP shows nothing of that work; its record does
+   * (see kimiRecord.js). This waits while the record shows Kimi working (on its own turn, then on the prompt), then
+   * shows what Kimi did. Returns whether Kimi did anything on the prompt. Should the session end while Kimi works on the
+   * prompt, onTaken says so: Kimi has it, and may have done part of it.
+   */
+  const followUnseenTurn = async () => {
+    let lastSign = Date.now();
+    let grown = record.size();
+    let said = null;
+    let started = false;
+    const note = (text) => {
+      if (said === text) return;
+      said = text;
+      log('system', text);
+    };
+    while (!ctx.stopReason && !rpc.closed) {
+      const turn = record.promptTurn();
+      if (turn?.ended) {
+        const work = record.turnWork(turn);
+        if (work.length && !started) note('Kimi did this message in a turn the app could not follow live; here is what its own record shows.');
+        let words = '';
+        const say = () => {
+          if (words.trim()) {
+            log('assistant', words.trim());
+            lastAssistant = words.trim();
+          }
+          words = '';
+        };
+        for (const item of work) {
+          if (item.text != null) {
+            // The record keeps a step's words as one block.
+            words += `${words ? '\n\n' : ''}${item.text}`;
+            continue;
+          }
+          say();
+          out.turns++;
+          stepsThisTurn++;
+          const args = item.tool.args == null ? '' : typeof item.tool.args === 'string' ? item.tool.args : JSON.stringify(item.tool.args);
+          log('tool', `${item.tool.name}${args && args !== '{}' ? `: ${clip(args, 300)}` : ''}`);
+        }
+        say();
+        // A turn that did nothing (it failed at once, for example) leaves the message untouched, even if Kimi took it.
+        return work.length > 0;
+      }
+      if (turn && !started) {
+        started = true;
+        note('Kimi is working on this message in a turn the app cannot follow live. Its reply shows here when it is done.');
+      } else if (!turn && record.busy()) {
+        note('Kimi is busy with a turn it started by itself, which the app cannot follow live. It takes this message after that turn.');
+      }
+      // The record grows while Kimi works: a sign of life, also for the check for a stuck session.
+      const size = record.size();
+      if (size !== grown) {
+        grown = size;
+        lastSign = Date.now();
+        ctx.touch?.();
+      }
+      if (turn || record.busy()) lastSign = Date.now();
+      else if (Date.now() - lastSign >= UNSEEN_START_MS) return false;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (started) onTaken();
+    return false;
+  };
+
   try {
     await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 60_000);
 
@@ -262,7 +333,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     out.sessionId = sessionId;
     ctx.rememberSession?.(sessionId);
     // Kimi's own record of the session: the only place that says why a turn that "ended normally" really ended.
-    const record = kimiRecord(home, sessionId, { fresh: !out.resumed });
+    record = kimiRecord(home, sessionId, { fresh: !out.resumed });
 
     await rpc.request('session/set_mode', { sessionId, modeId: 'auto' }, 30_000).catch((err) => log('warning', `Could not switch Kimi to "Never Ask" mode: ${err.message}`));
 
@@ -322,6 +393,10 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       steps.idle(lastActivity, Date.now());
       steps.closeOpen();
       if (out.turns > stepsAtAnswer) log('system', `Kimi kept working on its own for ${out.turns - stepsAtAnswer} more step(s) after its answer.`);
+      // Not one step and not one word since the prompt, although the turn "ended normally": Kimi may be busy with a turn
+      // of its own and work on the prompt after it, out of ACP's sight (its record shows that).
+      let worked = out.turns > stepsAtPrompt || saidSincePrompt;
+      if (!worked && !forcedLimit && !ctx.stopReason && mapStopReason(response?.stopReason) === 'success') worked = await followUnseenTurn();
       // Kimi Code CLI 2.8 answers a failed turn (for example: out of usage) as a normal end, with no word; its record
       // says why. A turn it started by itself counts for the usage limit too.
       const trouble = forcedLimit || ctx.stopReason ? null : kimiTurnTrouble(record.read());
@@ -330,23 +405,22 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
         fail(null, trouble.usageLimit);
         break;
       }
-      if (trouble?.error) {
+      if (trouble?.error && !worked) {
         out.outcomes.push('error');
         fail(trouble.error);
         break;
       }
+      // A turn that did work keeps it, and the session goes on: the problem is shown.
+      if (trouble?.error) log('warning', `Kimi's own record says this turn ended with a problem: ${clip(redact(trouble.error.message), 500)}. The work it did is kept.`);
       const outcome = forcedLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' : mapStopReason(response?.stopReason);
-      // Not one step and not one word since the prompt, although the turn "ended normally".
-      const untouched = outcome === 'success' && out.turns === stepsAtPrompt && !saidSincePrompt;
-      if (untouched && first) {
+      if (!worked && outcome === 'success' && first) {
         out.outcomes.push('error');
         out.error = "Kimi ended the session without doing any work or replying, and gave no reason. If it happens again, check Kimi's usage and sign-in under Settings → Kimi.";
         break;
       }
-      // A later message that Kimi did not take up: it answers at once, without working on it, while it is still busy
-      // with a turn of its own (whose work ACP does not show). Nothing was answered, so there is no result line; the
-      // runner keeps that message in its queue for the next session.
-      if (!untouched) {
+      // A later message that Kimi did not take up (nothing was answered, so there is no result line): the runner puts it
+      // back in the queue (see onTurnEnd).
+      if (worked || outcome !== 'success') {
         out.outcomes.push(outcome);
         if (outcome === 'success' && out.outcomes.length === 1) out.summary = lastAssistant || null;
         log('result', `${outcome === 'success' ? 'Finished' : 'Ended'} (${response?.stopReason ?? outcome}) · ${out.turns} steps · included in your Kimi subscription`);
