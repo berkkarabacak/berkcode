@@ -29,6 +29,11 @@ export const KIMI_RULES = '- Do not run commands as background tasks (no run_in_
 
 /** Words of a problem that passes by itself: the model is busy or overloaded for now. */
 const PASSING = /try again|temporar|overload|right now|\bbusy\b|\b50[23]\b/i;
+/**
+ * Words of a problem with the plan that lasts: refused (401/403), or the plan itself. They win over PASSING, because
+ * Kimi adds "or try again later" to them too.
+ */
+const LASTING = /\b40[13]\b|current plan|upgrade your membership/i;
 
 /** Turns a Kimi error into a plain-language message. */
 export function explainKimiError(err, model) {
@@ -37,8 +42,8 @@ export function explainKimiError(err, model) {
     return { code: 'auth', fatal: true, text: 'Kimi Code CLI is not signed in. Open Settings → Kimi and press "Sign in", then start the run again.' };
   }
   // Only a lasting problem with the model itself: a usage limit also says "upgrade your plan", and a model that is busy
-  // or overloaded for now is an ordinary failure.
-  if (model && !kimiUsageLimit(err) && !PASSING.test(msg) && /\bmodel\b/i.test(msg) && /\b40[13]\b|not (available|allowed|permitted|supported)|entitle|membership|\bplan\b/i.test(msg)) {
+  // or overloaded for now is an ordinary failure, unless the plan refuses it (LASTING).
+  if (model && !kimiUsageLimit(err) && (LASTING.test(msg) || !PASSING.test(msg)) && /\bmodel\b/i.test(msg) && /\b40[13]\b|not (available|allowed|permitted|supported)|entitle|membership|\bplan\b/i.test(msg)) {
     return { code: 'model', fatal: true, text: `Your Kimi plan could not use the model "${model}". Choose another model in the project's Setup tab.` };
   }
   return { code: 'error', fatal: false, text: `Kimi Code CLI reported a problem: ${redact(msg)}` };

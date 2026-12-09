@@ -151,7 +151,7 @@ export const waitsForAgent = (message) => typeof message?.held_reason === 'strin
  */
 export function answeredNote(runAgent, ownAgentId, ownFact, { running = false } = {}) {
   if (!runAgent || !ownAgentId || runAgent === ownAgentId || !AGENTS.some(({ id }) => id === runAgent)) return null;
-  const why = ownFact && !ownFact.available ? outWords(ownFact.reason) : 'was out of usage or credit';
+  const why = ownFact && !ownFact.available ? outWords(ownFact.reason) : 'was not available';
   return `${label(runAgent)} ${running ? 'is answering' : 'answered'} because ${label(ownAgentId)} ${why}.`;
 }
 
