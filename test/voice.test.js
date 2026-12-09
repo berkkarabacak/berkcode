@@ -45,11 +45,14 @@ before(async () => {
   fake.on('error', () => {});
   await once(fake, 'listening');
   // A port the system says is free: a fixed range near 49000 falls inside Windows' reserved ports on CI machines.
-  const probe = net.createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const port = probe.address().port;
-  await new Promise((resolve) => probe.close(resolve));
-  app = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
+  const freePort = async () => {
+    const probe = net.createServer().listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(resolve));
+    return port;
+  };
+  const start = (port) => spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
     cwd: root,
     env: {
       ...process.env,
@@ -67,13 +70,19 @@ before(async () => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  for (const stream of [app.stdout, app.stderr]) stream.on('data', (chunk) => { output += chunk; });
-  const deadline = Date.now() + 30_000;
-  while (!base && Date.now() < deadline) {
-    base = output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
-    if (!base) await sleep(50);
+  // Another test file's app can take that port first: this app then says so and stops ("already running"), and it
+  // starts again on another port.
+  for (let attempt = 0; !base; attempt++) {
+    app = start(await freePort());
+    output = '';
+    for (const stream of [app.stdout, app.stderr]) stream.on('data', (chunk) => { output += chunk; });
+    const deadline = Date.now() + 30_000;
+    while (!base && app.exitCode === null && Date.now() < deadline) {
+      base = output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+      if (!base) await sleep(50);
+    }
+    assert.ok(base || (attempt < 2 && output.includes('already running')), output);
   }
-  assert.ok(base, output);
   const page = await fetch(base + '/');
   cookie = page.headers.get('set-cookie')?.split(';')[0];
   assert.ok(cookie);

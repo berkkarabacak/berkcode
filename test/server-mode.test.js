@@ -90,7 +90,8 @@ async function startServer(name, extraEnv) {
       if (server.child.exitCode !== null || server.child.signalCode !== null) break;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
-    if (attempt === 3 || !server.output().includes('already in use')) {
+    // A port in use (on a server), or one another test file's app already runs on ("already running"): another port.
+    if (attempt === 3 || !/already (running|in use)/.test(server.output())) {
       throw new Error(`The server did not start:\n${server.output()}`);
     }
   }

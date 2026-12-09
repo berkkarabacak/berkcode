@@ -1275,6 +1275,8 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
     if (text) repointTickets(runId, inFlight.seq, queueAtFront(project.id, text, inFlight.attribution ?? ctx.attribution ?? {}));
     if (plan.waiting) holdWaiting.run(plan.waiting.text, project.id);
   });
+  // The messages that waited already say the same new words at once, not only at the watcher's next look.
+  if (plan.waiting) rewordWaiting(project.id, plan.waiting.text);
   queueChanged(project.id);
   if (plan.waiting) {
     console.log(redact(`Project "${project.name}": ${plan.waiting.text}`));

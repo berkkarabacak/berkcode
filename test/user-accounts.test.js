@@ -81,7 +81,8 @@ async function startServer(name, extraEnv = {}) {
       child.kill();
       await exited;
     }
-    if (attempt === 3 || !output.includes('already in use')) throw new Error(`The server did not start:\n${output}`);
+    // A port in use (on a server), or one another test file's app already runs on ("already running"): another port.
+    if (attempt === 3 || !/already (running|in use)/.test(output)) throw new Error(`The server did not start:\n${output}`);
   }
   throw new Error('No free port was found.');
 }

@@ -78,8 +78,7 @@ async function until(check, description, timeout = 30_000) {
 before(async () => {
   fake = fakeApis().listen(0, '127.0.0.1');
   await once(fake, 'listening');
-  const port = 41000 + Math.floor(Math.random() * 8000);
-  child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
+  const start = (port) => spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
     cwd: root,
     env: {
       ...process.env,
@@ -102,8 +101,16 @@ before(async () => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
-  base = await until(() => output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1], 'the app to start');
+  // Another test file's app can already run on the random port: this app then says so and stops ("already running"),
+  // and it starts again on another port.
+  for (let attempt = 0; !base; attempt++) {
+    child = start(41000 + Math.floor(Math.random() * 8000));
+    output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+    const running = await until(() => output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1] ?? (child.exitCode !== null), 'the app to start');
+    if (running !== true) base = running;
+    else if (attempt === 2 || !output.includes('already running')) throw new Error(`The app did not start:\n${output}`);
+  }
   mcp = new Client({ name: 'openai-test', version: '1' });
   await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), {
     requestInit: { headers: await desktopScriptAuth(base) },

@@ -31,7 +31,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 import { fakeLogin, fakeLoginReady } from './fake-login.mjs';
-import { readJson, writeJson } from './json-state.mjs';
+import { changeJson, readJson } from './json-state.mjs';
 
 const args = process.argv.slice(2);
 const version = '2.8.1';
@@ -48,8 +48,11 @@ if (args[0] === 'login' && process.env.FAKE_LOGIN_CONTROL) {
 if (args[0] !== 'acp') process.exit(2);
 const extra = path.basename(path.dirname(home ?? '')) === 'kimi' && path.basename(path.dirname(path.dirname(home ?? ''))) === 'accounts';
 const stateFile = path.join(process.env.FAKE_KIMI_STATE, extra ? `sessions-${path.basename(home)}.json` : 'sessions.json');
-const loadState = () => readJson(stateFile, () => ({ sessions: {}, loads: 0, counter: 0 }));
-const saveState = (s) => writeJson(stateFile, s);
+const emptyState = () => ({ sessions: {}, loads: 0, counter: 0 });
+const loadState = () => readJson(stateFile, emptyState);
+// The Kimi processes of one test share this file, and two can start a session at the same moment: every change is one
+// locked step, so they get two ids and neither entry is lost.
+const changeState = (change) => changeJson(stateFile, emptyState, change);
 
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
 // While Kimi works on a prompt it kept ({ sid, turnId, step, calls }), its updates go only to its record.
@@ -200,11 +203,12 @@ async function prompt(params) {
   const ignoreLine = text.split('\n').find((line) => line.includes('[fake:ignore-once]'))?.trim();
   if (ignoreLine) {
     const ignoredFile = path.join(process.env.FAKE_KIMI_STATE, 'ignored-once.json');
-    const ignored = readJson(ignoredFile, () => []);
-    if (!ignored.includes(ignoreLine)) {
-      writeJson(ignoredFile, [...ignored, ignoreLine]);
-      return { stopReason: 'end_turn' };
-    }
+    const first = changeJson(ignoredFile, () => [], (ignored) => {
+      if (ignored.includes(ignoreLine)) return false;
+      ignored.push(ignoreLine);
+      return true;
+    });
+    if (first) return { stopReason: 'end_turn' };
   }
   if (busy) {
     kept.push(params);
@@ -395,40 +399,46 @@ async function work(params, prompted) {
 
 async function handle(msg) {
   const { method, params } = msg;
-  const state = loadState();
   switch (method) {
     case 'initialize':
       return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version } };
     case 'session/new': {
       if (process.env.FAKE_KIMI_AUTH === '1' && !fakeLoginReady(home)) throw Object.assign(new Error('Authentication required'), { code: -32000 });
-      const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;
-      state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3', thinking: 'high', mode: 'default' };
-      saveState(state);
-      return { sessionId: id, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: configOptions(state.sessions[id]) };
+      const [id, session] = changeState((state) => {
+        const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;
+        state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3', thinking: 'high', mode: 'default' };
+        return [id, state.sessions[id]];
+      });
+      return { sessionId: id, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: configOptions(session) };
     }
     case 'session/load': {
-      const s = state.sessions[params.sessionId];
-      if (!s) throw Object.assign(new Error(`Session not found: ${params.sessionId}`), { code: -32602 });
-      s.mcpUrl = params.mcpServers?.[0]?.url;
-      state.loads++;
-      saveState(state);
+      const s = changeState((state) => {
+        const s = state.sessions[params.sessionId];
+        if (!s) throw Object.assign(new Error(`Session not found: ${params.sessionId}`), { code: -32602 });
+        s.mcpUrl = params.mcpServers?.[0]?.url;
+        state.loads++;
+        return s;
+      });
       update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAYED OLD HISTORY' } });
       return { configOptions: configOptions(s) };
     }
     case 'session/set_mode':
     case 'session/set_config_option': {
-      const s = state.sessions[params.sessionId];
-      if (method === 'session/set_mode') s.mode = params.modeId;
-      else if (params.configId === 'model') s.model = params.value;
-      else if (params.configId === 'thinking') s.thinking = params.value;
-      saveState(state);
+      const s = changeState((state) => {
+        const s = state.sessions[params.sessionId];
+        if (method === 'session/set_mode') s.mode = params.modeId;
+        else if (params.configId === 'model') s.model = params.value;
+        else if (params.configId === 'thinking') s.thinking = params.value;
+        return s;
+      });
       return { configOptions: configOptions(s) };
     }
     case 'session/prompt':
       return prompt(params);
     case 'session/delete':
-      delete state.sessions[params.sessionId];
-      saveState(state);
+      changeState((state) => {
+        delete state.sessions[params.sessionId];
+      });
       return {};
     default:
       throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
