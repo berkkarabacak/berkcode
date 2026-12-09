@@ -48,9 +48,18 @@ test('Codex rate limits are read from an event: absolute or relative reset times
   assert.equal(credits.parseCodexRateLimits(null), null);
   assert.equal(credits.codexReadingOfEvent({ type: 'turn.completed', usage: {} }), null);
   assert.equal(credits.parseCodexRateLimits({ primary: { used_percent: 140, window_minutes: 300 } }).windows[0].used_percent, 100);
+  // Only the account's own limit counts: one model's limit, base model inference and premium say nothing about it.
+  assert.equal(credits.parseCodexRateLimits({ limit_id: 'codex', primary: { used_percent: 9, window_minutes: 10080 } }).windows[0].used_percent, 9);
+  for (const limit_id of ['codex_bengalfox', 'base_model_inference', 'premium']) {
+    assert.equal(credits.parseCodexRateLimits({ limit_id, primary: { used_percent: 0, window_minutes: 300 } }), null, limit_id);
+  }
+  const listed = { rate_limits: [{ limit_id: 'codex_bengalfox', primary: { used_percent: 0 } }, { limit_id: 'codex', primary: { used_percent: 9 } }] };
+  assert.equal(credits.codexReadingOfEvent(listed).windows[0].used_percent, 9, 'a list of limits gives the account one');
+  const keyed = { rate_limits: { codex_bengalfox: { primary: { used_percent: 0 } }, codex: { primary: { used_percent: 9 } } } };
+  assert.equal(credits.codexReadingOfEvent(keyed).windows[0].used_percent, 9, 'a map of limits gives the account one');
 });
 
-test('the newest reading in a session file wins, plain or compressed, and a cut line is skipped', () => {
+test('the newest reading in a session file wins, plain or compressed, and a cut line is skipped', async () => {
   const home = path.join(tmp, 'codex-home');
   const day = path.join(home, 'sessions', '2026', '12', '09');
   fs.mkdirSync(day, { recursive: true });
@@ -59,7 +68,7 @@ test('the newest reading in a session file wins, plain or compressed, and a cut 
   const text = [line(10, 1000), '{"type":"response_item"}', line(20, 2000), '{"timestamp":"cut", "rate_limits": {'].join('\n');
   fs.writeFileSync(path.join(day, `rollout-2026-12-09T10-00-00-${thread}.jsonl`), text);
   assert.equal(credits.codexSessionFile(home, thread), path.join(day, `rollout-2026-12-09T10-00-00-${thread}.jsonl`));
-  const plain = credits.readCodexSessionRateLimits(home, thread);
+  const plain = await credits.readCodexSessionRateLimits(home, thread);
   assert.equal(plain.windows[0].used_percent, 20);
   assert.equal(plain.at, 2000);
 
@@ -67,11 +76,30 @@ test('the newest reading in a session file wins, plain or compressed, and a cut 
   const older = path.join(home, 'sessions', '2026', '11', '30');
   fs.mkdirSync(older, { recursive: true });
   fs.writeFileSync(path.join(older, `rollout-2026-11-30T09-00-00-${zipped}.jsonl.zst`), zlib.zstdCompressSync(Buffer.from(line(55, 3000))));
-  assert.equal(credits.readCodexSessionRateLimits(home, zipped).windows[0].used_percent, 55, 'a continued thread keeps its first day');
+  assert.equal((await credits.readCodexSessionRateLimits(home, zipped)).windows[0].used_percent, 55, 'a continued thread keeps its first day');
 
-  assert.equal(credits.readCodexSessionRateLimits(home, '01a231b2-0000-0000-0000-000000000000'), null);
-  assert.equal(credits.readCodexSessionRateLimits(home, '../../etc/passwd'), null, 'only a thread id is looked for');
-  assert.equal(credits.readCodexSessionRateLimits(path.join(tmp, 'nowhere'), thread), null);
+  assert.equal(await credits.readCodexSessionRateLimits(home, '01a231b2-0000-0000-0000-000000000000'), null);
+  assert.equal(await credits.readCodexSessionRateLimits(home, '../../etc/passwd'), null, 'only a thread id is looked for');
+  assert.equal(await credits.readCodexSessionRateLimits(path.join(tmp, 'nowhere'), thread), null);
+
+  // A Spark session: the model's own limit (0% used) comes after the account's (9% used); the account's counts.
+  const spark = '01a231b2-5a4c-7000-8000-000000000001';
+  const typed = (limit_id, used, at) => JSON.stringify({ timestamp: iso(at), type: 'event_msg', payload: { type: 'token_count', rate_limits: { limit_id, limit_name: null, primary: { used_percent: used, window_minutes: 10080, resets_at: 1796644424 }, secondary: null, plan_type: 'prolite' } } });
+  fs.writeFileSync(path.join(day, `rollout-2026-12-09T11-00-00-${spark}.jsonl`), [
+    typed('codex', 7, 4000), typed('codex', 9, 5000), typed('codex_bengalfox', 0, 6000),
+    typed('base_model_inference', 1, 7000), JSON.stringify({ timestamp: iso(8000), payload: { rate_limits: { limit_id: 'premium', primary: null, secondary: null } } }),
+  ].join('\n'));
+  const account = await credits.readCodexSessionRateLimits(home, spark);
+  assert.equal(account.windows[0].used_percent, 9);
+  assert.equal(account.at, 5000);
+
+  // The same mix, compressed; and a compressed file over 4 MB is left alone.
+  const sparkZipped = '01a231b2-5a4c-7000-8000-000000000002';
+  fs.writeFileSync(path.join(day, `rollout-2026-12-09T12-00-00-${sparkZipped}.jsonl.zst`), zlib.zstdCompressSync(Buffer.from([typed('codex', 9, 5000), typed('codex_bengalfox', 0, 6000)].join('\n'))));
+  assert.equal((await credits.readCodexSessionRateLimits(home, sparkZipped)).windows[0].used_percent, 9);
+  const big = '01a231b2-5a4c-7000-8000-000000000003';
+  fs.writeFileSync(path.join(day, `rollout-2026-12-09T13-00-00-${big}.jsonl.zst`), Buffer.concat([zlib.zstdCompressSync(Buffer.from(typed('codex', 9, 5000))), Buffer.alloc(5 * 1024 * 1024)]));
+  assert.equal(await credits.readCodexSessionRateLimits(home, big), null);
 });
 
 test('ChatGPT credit: the fullest window counts; a window that refilled since is an estimate; an older reading is ignored', () => {
@@ -221,6 +249,14 @@ test('Kimi from the database: its out-of-usage events and sessions; a resting ac
   const resting = credits.agentCredit('kimi', { now });
   assert.deepEqual([resting.held, resting.left_percent, resting.available_again_at], [true, 0, iso(now + 3 * HOUR)]);
   db.prepare("UPDATE agent_accounts SET rest_until = NULL, reset_known = 0 WHERE agent = 'kimi'").run();
+
+  // The estimate is kept for a minute: a running session's steps show within it, a new session at once.
+  db.prepare("UPDATE runs SET turns = turns + 50 WHERE agent = 'kimi' AND id = (SELECT MAX(id) FROM runs WHERE agent = 'kimi')").run();
+  assert.equal(credits.agentCredit('kimi', { now: now + 1000 }).left_percent, 75, 'kept');
+  assert.equal(credits.agentCredit('kimi', { now: now + 61_000 }).left_percent, 50, 'made again after a minute');
+  addRun.run(project.id, iso(now + 1000), 'success', 50);
+  assert.equal(credits.agentCredit('kimi', { now: now + 62_000 }).left_percent, 25, 'a new session counts at once');
+  credits.clearCreditsCache();
 });
 
 // ---------- Suggestions ----------

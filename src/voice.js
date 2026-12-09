@@ -8,7 +8,7 @@ import { getTaskLevels, validateTaskLevels } from './taskLevels.js';
 import { LEVEL_LABELS, parseTaskLevels, validTaskBackup } from '../public/js/taskLevels.js';
 import { SETTINGS_PAGES } from '../public/js/settingsCatalog.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
-import { statusFacts, projectFacts, projectListFacts } from './publicApi.js';
+import { statusFacts, projectFacts, projectListFacts, ownerRequest, withoutOwnerFields } from './publicApi.js';
 import { agentAvailability, STAND_IN_AGENTS } from './availability.js';
 import { outWords } from '../public/js/availability.js';
 import { getFolder, listFolders } from './sidebarFolders.js';
@@ -553,17 +553,14 @@ async function runTool(req, body, helpers) {
   const withSession = { ...args, session_id: body.session_id, context: body.context };
   if (name === 'get_status') {
     const status = await statusFacts({ includeTaskLevels: true });
-    // feat/agent-credits: what each agent has left is for the owner (and Members), not for a demo guest.
-    const owner = req.session?.role !== 'guest';
-    return {
-      agents: Object.fromEntries(Object.keys(AGENTS).map((agent) => {
-        const { credits, ...rest } = status[agent];
-        return [agent, owner ? status[agent] : rest];
-      })),
-      task_levels: owner ? status.task_levels : Object.fromEntries(Object.entries(status.task_levels ?? {}).map(([level, { suggested_order, ...fact }]) => [level, fact])),
+    const facts = {
+      agents: Object.fromEntries(Object.keys(AGENTS).map((agent) => [agent, status[agent]])),
+      task_levels: status.task_levels,
       stuck_check: status.stuck_check, working_now: status.working_now,
       projects: status.projects, voice: voiceStatus(),
     };
+    // feat/agent-credits: what each agent has left, the suggestions and the money figures are the owner's only.
+    return ownerRequest(req) ? facts : withoutOwnerFields(facts);
   }
   if (name === 'get_settings') return { settings: voiceSettings(), forbidden: 'Keys, passwords, tokens and account sign-in are never returned or changed.' };
   if (name === 'list_projects') return { projects: projectListFacts(helpers), sidebar_folders: listFolders().map(({ id, name: folderName }) => ({ id, name: folderName })) };

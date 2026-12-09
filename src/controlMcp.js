@@ -65,28 +65,25 @@ const PROGRESS_MS = 5000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Antigravity (personal Google AI plan, agent "antigravity"), OpenAI API (Codex CLI with an OpenAI platform key, agent "openai"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. status shows each agent's default model and model_count (models: true lists them); pass a model ID to create_project.
+// Claude Code keeps only the first 4096 characters of a server's instructions: the most important rules come first, and
+// a test keeps the whole text under that.
+export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you: the subscriptions ChatGPT (agent "codex"), Kimi ("kimi") and Antigravity ("antigravity", a Google AI plan), and the paid OpenAI API ("openai"), Claude ("claude") and OpenRouter ("openrouter"). Their work uses the app's accounts. A project is a folder one agent works in, plus a memory (brief, plan, progress notes) kept between its sessions.
 
-A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
-
-- Start with list_projects. Use create_project for new work, with the goal described in its brief.
-- To choose an agent, give create_project a level (easy, medium or hard) instead of an agent. The owner sets in Settings → Task levels which agent does each level, with a backup. status shows the current choices.
-- Before you choose an agent, read status: each agent's credits (left_percent, left_usd for paid agents, resets_at, and confidence: exact, reported, estimate or unknown; an estimate is a guess) and each task level's suggested_order (best first, each with why; not_suggested says why the others are left out). Prefer the subscriptions (ChatGPT, Kimi, Antigravity: no per-use cost) and use the one that refills soonest first; use paid agents (OpenAI API, Claude, OpenRouter) only when no subscription fits. create_project with agent "suggested" and a level takes the top suggestion and says which agent it took and why. The suggestions are advice: the owner's task levels and backups still decide create_project with only a level.
-- Never switch a project to another agent yourself in the middle of a conversation: only the app does that, while an agent is out (see below). To use another agent, start a new project, or a new chat (new_chat) in a project made for that agent.
-- send_message gives a project's agent a task, an answer or a follow-up, and waits for its reply. If the agent is not done within the wait, you get a ticket: call wait_for_reply with it until the status is no longer "working" or "queued".
-- For independent work, use send_to_projects to send up to 10 messages in one call. Set wait_seconds to 0 to get the tickets immediately. Call wait_for_reply with those tickets and wait_for "any", then repeat with still_waiting until it is empty. Use "all" to wait for every ticket or until the time is up. Batch calls return a results entry for each item, with the full reply for finished work and an error for an item that could not be sent or a ticket that was not found.
-- A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
-- Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived, and the agent keeps working. Check with wait_for_reply (with the ticket or the project) or get_conversation first.
-- Check the work: files (list and read the project's files), get_conversation (everything the agent said; a reply holds only its final message), and memory (the plan and the progress notes).
-- For a GitHub project, a finished session's github field gives the pull request or explains why publishing failed. Use publish to retry or save edits made outside a session.
-- stop interrupts an agent; undo puts a project folder back to how it was before a session.
-- delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
-- Agents work in their project folder with step and time limits per session (set_limits changes them). Claude, OpenRouter and OpenAI API also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. status shows what each agent has left (credits); status with detail: true also shows the checks and this month's spending against each cap.
-- When an agent runs out or can't take work, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
-- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status counts the idle projects (detail: true lists them as idle_projects), and list_projects shows idle_since, idle_reason and open_plan_steps.
-- Keep going (set_schedule keep_going, off by default): when nothing waits, the project's agent continues its plan by itself, within the limits the owner sets. keep_going_note says why it does not continue now. Ask the user before turning it on.
-- activity shows how the agents spent their time, day by day for up to 90 days: sessions, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. A finished session's timing field splits its own time the same way. The parts nest: tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time. So the shares overlap and do not add up to 1. Its availability part shows, per agent, whether it takes new work now and how many hours it was out of usage, credit or its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
+- Start with list_projects. Use create_project for new work, with the goal in its brief. To choose an agent, give create_project a level (easy, medium or hard) instead of an agent: the owner's Settings → Task levels pick the agent and a backup. status shows each agent's default_model and model_count (models: true lists the IDs).
+- Before you choose an agent, read status: each agent's credits and each level's suggested_order. Prefer subscriptions; agent "suggested" takes the top subscription (a paid agent only with allow_paid). Details in CLAUDE_CODE.md.
+- Never switch a project to another agent yourself in the middle of a conversation: start a new project, or new_chat in a project made for that agent.
+- send_message gives a project's agent a task or follow-up and waits for its reply. If it is not done within the wait you get a ticket: call wait_for_reply until the status is no longer "working" or "queued".
+- Never send a message again because a call failed, timed out or was cut off (for example "terminated"): it may have arrived. Check with wait_for_reply or get_conversation first.
+- When an agent runs out, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows availability and projects_on_stand_in. A message that answers "waiting_for_agent" starts by itself, so do not send it again.
+- A message continues the current conversation; new_chat starts a fresh one. Messages sent while the agent works wait in its queue, in order.
+- send_to_projects sends up to 10 messages in one call (wait_seconds 0 gives tickets at once). Then wait_for_reply with the tickets and wait_for "any", repeating with still_waiting until it is empty, or "all".
+- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle, and give each project that became idle its next job. Pass the previous reply's checked_at as since.
+- Check the work: files, get_conversation (everything the agent said; a reply holds only its final message) and memory. A finished GitHub session's github field gives the pull request or why publishing failed; publish retries.
+- stop interrupts an agent; undo puts a project folder back to how it was before a session. delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true.
+- Sessions have step and time limits (set_limits); paid agents also a budget per session and monthly caps. The app stops sessions that seem stuck or repeat themselves. status with detail: true shows the checks, the spending and the idle projects.
+- Keep going (set_schedule keep_going, off by default): when nothing waits, the agent continues its plan by itself; keep_going_note says why it does not now.
+- activity shows how the agents spent their time, day by day for up to 90 days: sessions, tools, tests, thinking, waits and time out of usage. Its shares overlap.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
 
@@ -737,8 +734,9 @@ function buildServer(helpers, viewOnly) {
       agent: z
         .enum([...Object.keys(AGENTS), 'suggested'])
         .optional()
-        .describe(`Give this when choosing an agent directly, or "suggested" for the top of the level's suggested_order in status (with level; default medium). For the owner's task settings, give only level. codex is ChatGPT.`),
+        .describe(`Give this when choosing an agent directly, or "suggested" for the top subscription in the level's suggested_order in status (with level; default medium; a paid agent only with allow_paid). For the owner's task settings, give only level. codex is ChatGPT.`),
       level: z.enum(LEVELS).optional().describe("Give this when using the owner's Settings → Task levels choices, including the backup, or with agent \"suggested\"."),
+      allow_paid: z.boolean().optional().describe('With agent "suggested": a paid agent (OpenAI API, Claude, OpenRouter) may be taken when no subscription qualifies (default false)'),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
       base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
@@ -756,7 +754,7 @@ function buildServer(helpers, viewOnly) {
       steps: stepsField.optional().describe("Steps (tool calls) per session, 1 to 500, or 0 for no limit (default: the app's setting)"),
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
-    async ({ name, agent, level, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
+    async ({ name, agent, level, allow_paid, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
       // feat/agent-credits: agent "suggested" takes the top suggestion for the level now (status suggested_order).
       const wantsSuggestion = agent === 'suggested';
       if (!wantsSuggestion && Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
@@ -764,14 +762,16 @@ function buildServer(helpers, viewOnly) {
       let suggestion = null;
       let choice = null;
       if (wantsSuggestion) {
-        suggestion = await topSuggestion(level);
-        if (suggestion.agent) {
-          choice = { agent: suggestion.agent, model: suggestion.model ?? '', effort: suggestion.effort ?? '', status: suggestion.status };
-        } else {
-          // No agent qualifies now: the owner's choice for the level, as with level alone.
-          choice = await resolveLevel(level);
-          choice.note = [`No agent qualified as a suggestion (${suggestion.not_suggested.map((item) => item.why).join(' ')}), so the owner's choice for ${level} work is used.`, choice.note].filter(Boolean).join(' ');
+        suggestion = await topSuggestion(level, { allowPaid: Boolean(allow_paid) });
+        if (!suggestion.agent) {
+          // Nothing is made: the caller decides between a paid agent, the owner's choice and waiting.
+          const reasons = suggestion.not_suggested.map((item) => item.why).join(' ');
+          const paid = suggestion.paid_options.map((option) => `${option.agent} ($${Number(option.left_usd ?? 0).toFixed(2)} left)`).join(', ');
+          throw new Error(paid && !allow_paid
+            ? `No subscription agent qualifies for ${level} work now (${reasons || 'none is ready'}). Paid agents with money left: ${paid}. To use one, call create_project again with allow_paid: true, or give the agent; or give only level for the owner's choice.`
+            : `No agent qualifies for ${level} work now (${reasons || 'none is ready'}). Give only level for the owner's choice, or wait until an agent is back.`);
         }
+        choice = { agent: suggestion.agent, model: suggestion.model ?? '', effort: suggestion.effort ?? '', status: suggestion.status };
       } else if (level) choice = await resolveLevel(level);
       if (choice) {
         agent = choice.agent;

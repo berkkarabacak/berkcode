@@ -403,7 +403,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       // feat/agent-credits: Codex writes its rate limits (used percent and reset time of each usage window) into the
       // thread's session file with every model reply. The newest one is the account's reading.
       if (!apiKey && thread) {
-        const reading = readCodexSessionRateLimits(home ?? codexHome(), thread);
+        const reading = await readCodexSessionRateLimits(home ?? codexHome(), thread);
         if (reading && !(out.rateLimits?.at > reading.at)) out.rateLimits = reading;
       }
       let turnUsage = null;

@@ -39,7 +39,13 @@ const KEY_MAX_AGE_MS = 10 * MINUTE;
 /** The learning looks back this far (out-of-usage moments and sessions). */
 const HISTORY_MS = 120 * DAY;
 /** Session files bigger than this are not read for ChatGPT's rate limits. */
-const MAX_SESSION_FILE = 64 * 1024 * 1024;
+// A compressed session file is read whole (zstd has no way in from the end): only small ones, without blocking the app.
+const MAX_ZST_FILE = 4 * 1024 * 1024;
+// The newest readings are at the end of a session file: its last part is enough.
+const SESSION_TAIL = 512 * 1024;
+// Codex's limit for the whole account. A file also has the limits of one model ("codex_<model>"), of base model
+// inference and "premium": they say nothing about what the account has left.
+const ACCOUNT_LIMIT = 'codex';
 
 export const SUBSCRIPTION_AGENTS = STAND_IN_AGENTS.filter((agent) => !PAID_AGENTS.includes(agent));
 const label = (agent) => AGENTS.find(({ id }) => id === agent)?.label ?? agent;
@@ -86,6 +92,9 @@ export function storedReading(agent, accountLabel = '') {
  */
 export function parseCodexRateLimits(limits, at = Date.now()) {
   if (!limits || typeof limits !== 'object') return null;
+  // Only the account's own limit (limit_id "codex", or none from older versions).
+  const id = limits.limit_id ?? limits.limitId;
+  if (id != null && id !== ACCOUNT_LIMIT) return null;
   const windows = [];
   for (const name of ['primary', 'secondary']) {
     const window = limits[name];
@@ -104,10 +113,18 @@ export function parseCodexRateLimits(limits, at = Date.now()) {
   return { windows, plan: typeof limits.plan_type === 'string' ? limits.plan_type : null };
 }
 
-/** The rate_limits object anywhere in one Codex event (a session file line or a --json event), or null. */
+/**
+ * The account's rate_limits object anywhere in one Codex event (a session file line or a --json event), or null. A list
+ * or a map of limits by type gives the "codex" one.
+ */
 export function findRateLimits(value, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 4) return null;
-  if (value.rate_limits && typeof value.rate_limits === 'object') return value.rate_limits;
+  const limits = value.rate_limits;
+  if (limits && typeof limits === 'object') {
+    if (Array.isArray(limits)) return limits.find((item) => (item?.limit_id ?? item?.limitId) === ACCOUNT_LIMIT) ?? null;
+    if (!limits.primary && !limits.secondary && limits[ACCOUNT_LIMIT] && typeof limits[ACCOUNT_LIMIT] === 'object') return limits[ACCOUNT_LIMIT];
+    return limits;
+  }
   for (const item of Object.values(value)) {
     const found = item && typeof item === 'object' ? findRateLimits(item, depth + 1) : null;
     if (found) return found;
@@ -166,33 +183,43 @@ export function codexSessionFile(home, threadId) {
   return null;
 }
 
-/** The newest rate-limit reading in the session file of `threadId`, or null. Never throws. */
-export function readCodexSessionRateLimits(home, threadId) {
+/**
+ * The newest account rate-limit reading in the session file of `threadId`, or null. Never throws, never blocks: a plain
+ * file gives its last 512 KB; a compressed one is decompressed as a stream (only up to 4 MB, keeping the last 512 KB).
+ */
+export async function readCodexSessionRateLimits(home, threadId) {
   try {
     const file = codexSessionFile(home, threadId);
     if (!file) return null;
-    const stat = fs.statSync(file);
-    if (stat.size > MAX_SESSION_FILE) return null;
-    let text;
-    if (file.endsWith('.zst')) {
-      if (typeof zlib.zstdDecompressSync !== 'function') return null;
-      text = zlib.zstdDecompressSync(fs.readFileSync(file)).toString('utf8');
-    } else {
-      // The newest lines are at the end: the last 512 KB are enough.
-      const size = Math.min(stat.size, 512 * 1024);
-      const buffer = Buffer.alloc(size);
-      const fd = fs.openSync(file, 'r');
-      try {
-        fs.readSync(fd, buffer, 0, size, stat.size - size);
-      } finally {
-        fs.closeSync(fd);
-      }
-      text = buffer.toString('utf8');
-    }
-    return codexReadingOfText(text, stat.mtimeMs);
+    const stat = await fs.promises.stat(file);
+    const text = file.endsWith('.zst') ? await zstTail(file, stat.size) : await fileTail(file, stat.size);
+    return text == null ? null : codexReadingOfText(text, stat.mtimeMs);
   } catch {
     return null;
   }
+}
+
+async function fileTail(file, fileSize) {
+  const size = Math.min(fileSize, SESSION_TAIL);
+  const buffer = Buffer.alloc(size);
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    await handle.read(buffer, 0, size, fileSize - size);
+  } finally {
+    await handle.close();
+  }
+  return buffer.toString('utf8');
+}
+
+async function zstTail(file, fileSize) {
+  if (fileSize > MAX_ZST_FILE || typeof zlib.createZstdDecompress !== 'function') return null;
+  let tail = Buffer.alloc(0);
+  const stream = fs.createReadStream(file).pipe(zlib.createZstdDecompress());
+  for await (const chunk of stream) {
+    tail = Buffer.concat([tail, chunk]);
+    if (tail.length > 2 * SESSION_TAIL) tail = tail.subarray(tail.length - SESSION_TAIL);
+  }
+  return tail.toString('utf8');
 }
 
 /** Keeps ChatGPT's latest rate-limit reading of an account (after a session). Returns whether it was newer. */
@@ -324,7 +351,29 @@ const agentRuns = db.prepare(`SELECT r.started_at, COALESCE(r.turns, 0) AS steps
 /** A run that switched accounts ("Main → Work") counts for the account it ended on. */
 const endAccount = (labels) => (labels == null ? null : String(labels).split(' → ').at(-1));
 
+// The estimate reads 120 days of sessions: it is kept for a minute, and made again at once when a session starts or an
+// agent runs out (a newer row). A running session's steps show within the minute.
+const HISTORY_CACHE_MS = 60_000;
+const historyCache = new Map();
+const newestRows = db.prepare("SELECT (SELECT MAX(id) FROM runs) AS run, (SELECT MAX(id) FROM agent_events) AS event");
+
+/** Forgets the kept estimates (the tests, after changing the history directly). */
+export function clearCreditsCache() {
+  historyCache.clear();
+}
+
 function historyOf(agent, account, accountCount, now) {
+  const newest = newestRows.get();
+  const slot = `${agent}|${account.label ?? ''}`;
+  const key = `${accountCount}|${newest.run ?? 0}|${newest.event ?? 0}`;
+  const kept = historyCache.get(slot);
+  if (kept?.key === key && Math.abs(now - kept.at) < HISTORY_CACHE_MS) return kept.credit;
+  const credit = historyFor(agent, account, accountCount, now);
+  historyCache.set(slot, { key, at: now, credit });
+  return credit;
+}
+
+function historyFor(agent, account, accountCount, now) {
   const since = iso(now - HISTORY_MS);
   // With one account, all of the agent's history is that account's (older rows may have no account name).
   const mine = (labels) => accountCount <= 1 || (endAccount(labels) ?? (account.is_main ? account.label : null)) === account.label;
@@ -429,7 +478,12 @@ export function agentCredits({ now = Date.now(), keyRemaining } = {}) {
 
 /** Keeps a key check's remaining limit (checkOpenRouterKey's answer). */
 export function recordOpenRouterKey(check, now = Date.now()) {
-  if (check?.ok) saveReading('openrouter', '', 'OpenRouter key check', { remaining: typeof check.remaining === 'number' ? check.remaining : null }, now);
+  if (!check?.ok) return;
+  // At most once a minute (status calls it every time).
+  const stored = storedReading('openrouter', '');
+  const remaining = typeof check.remaining === 'number' ? check.remaining : null;
+  if (stored && now - stored.at >= 0 && now - stored.at < 60_000 && stored.remaining === remaining) return;
+  saveReading('openrouter', '', 'OpenRouter key check', { remaining: typeof check.remaining === 'number' ? check.remaining : null }, now);
 }
 
 function storedOpenRouterKey() {
@@ -567,11 +621,13 @@ export function levelSuggestions({ levels = getTaskLevels(), credits, problems, 
  * create_project with agent "suggested": the top suggestion for `level` now, { agent, model, effort, why, status,
  * credit }, or { agent: null, not_suggested } when no agent qualifies.
  */
-export async function topSuggestion(level, now = Date.now()) {
+export async function topSuggestion(level, { allowPaid = false, now = Date.now() } = {}) {
   const info = Object.fromEntries(await Promise.all(STAND_IN_AGENTS.map(async (agent) => [agent, await loadAgent(agent).catch(() => null)])));
   const credits = await loadCredits(now);
   const ranked = rankAgents({ level, credits, problems: agentProblems(info, now), now });
-  const top = ranked.suggested_order[0];
-  if (!top) return { agent: null, not_suggested: ranked.not_suggested };
+  // A paid agent only when the caller allows it: the subscriptions cost nothing per use.
+  const top = ranked.suggested_order.find((entry) => allowPaid || !PAID_AGENTS.includes(entry.agent));
+  const paidOptions = ranked.suggested_order.filter((entry) => PAID_AGENTS.includes(entry.agent)).map(({ agent, left_usd, why }) => ({ agent, left_usd, why }));
+  if (!top) return { agent: null, not_suggested: ranked.not_suggested, paid_options: paidOptions };
   return { ...top, status: info[top.agent], credit: credits[top.agent] };
 }

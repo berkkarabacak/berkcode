@@ -322,6 +322,18 @@ function runLimit(raw) {
 }
 
 const USAGE_PERIODS = { today: 'today', '7d': '7days', '30d': '30days' };
+
+// feat/agent-credits: what each agent has left, the suggestions and every money figure (spending, caps, costs) are the
+// owner's. A demo guest's or a Member's browser cookie also opens /api/v1 and the voice assistant: they get the rest.
+const OWNER_ONLY_KEY = /^(credits|suggested_order|not_suggested|suggested)$|_usd$|^cost/;
+/** Whether this request is the owner's: an access token or app grant (the owner makes them), or the owner's session. */
+export const ownerRequest = (req) => Boolean(req.accessToken || req.oauthGrant) || !['guest', 'member'].includes(req.session?.role);
+/** `value` without the owner-only fields, at any depth. */
+export function withoutOwnerFields(value) {
+  if (Array.isArray(value)) return value.map(withoutOwnerFields);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !OWNER_ONLY_KEY.test(key)).map(([key, item]) => [key, withoutOwnerFields(item)]));
+}
 const yes = (value) => ['1', 'true', 'yes'].includes(String(value ?? '').toLowerCase());
 
 async function overview() {
@@ -345,7 +357,11 @@ async function overview() {
 }
 
 export function mountPublicApi(app, helpers) {
-  const { wrap, requireProject } = helpers;
+  const { wrap: wrapOwner, requireProject } = helpers;
+  const wrap = (handler) => wrapOwner(async (req, res) => {
+    const out = await handler(req, res);
+    return ownerRequest(req) ? out : withoutOwnerFields(out);
+  });
   app.use('/api/v1', (req, res, next) => {
     if (req.method !== 'GET') return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
     next();
