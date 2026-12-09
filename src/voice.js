@@ -272,12 +272,16 @@ function summarize(change) {
   return `Appearance: ${change.before} → ${change.value} in this browser.`;
 }
 
-/** "out of usage until Thu 10 Dec, 12:24" for an agent that cannot take new work now, or null. */
+/**
+ * "out of usage until Thu 10 Dec, 12:24" for an agent that cannot take new work now, or null. A refusal does not end
+ * at its hold's end, as the pages say: "not allowed to run coding agents (the app tries again Thu 10 Dec, 12:24)".
+ */
 function unavailableText(agent) {
   const status = agentAvailability(agent);
   if (status.available) return null;
   const reason = status.reason === 'cap' ? 'at its monthly cap' : outWords(status.reason).replace(/^is /, '');
-  const until = status.until ? ` until ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until))}` : '';
+  const when = status.until ? new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until)) : null;
+  const until = when == null ? '' : status.reason === 'refused' ? ` (the app tries again ${when})` : ` until ${when}`;
   return `${reason}${until}`;
 }
 

@@ -5,7 +5,7 @@
 import { db } from './db.js';
 import { emit } from './events.js';
 import { getSetting } from './settings.js';
-import { AGENTS, effortFor, monthlyCapReached } from './projects.js';
+import { AGENTS, effortFor, getProject, monthlyCapReached } from './projects.js';
 import { accountsFor, extraAccountHome, isResting, subscriptionStatus } from './accounts.js';
 import { recordAgentEvent } from './agentEvents.js';
 import { getTaskLevels } from './taskLevels.js';
@@ -405,8 +405,21 @@ const OPENROUTER_RECHECK_MS = 30 * MINUTE;
 // session, "Not sent: …") is ahead of it in the queue. Those other messages stay held: only the owner sends them.
 const WAITING_PROJECTS = db.prepare('SELECT DISTINCT project_id AS projectId FROM chat_queue WHERE held_reason LIKE ? ORDER BY project_id');
 const anyWaitingRow = db.prepare('SELECT 1 FROM chat_queue WHERE held_reason LIKE ? LIMIT 1');
+const rewordWaitingRows = db.prepare('UPDATE chat_queue SET held_reason = ? WHERE project_id = ? AND held_reason LIKE ? AND held_reason <> ?');
 const anyStandIn = db.prepare('SELECT 1 FROM projects WHERE home_agent IS NOT NULL LIMIT 1');
 const deleteExpiredHolds = db.prepare('DELETE FROM agent_holds WHERE until IS NOT NULL AND until <= ?');
+
+/**
+ * The messages of the project that wait for an agent say `text` (plannedAgent's waiting.text): what they wait for
+ * now. Their words are written when they are held, and the plan can change while they wait (the agent it waits for
+ * changes, its time moves, or a day goes by). Tells the pages when any changed. Returns whether any did.
+ */
+export function rewordWaiting(projectId, text) {
+  projectId = Number(projectId);
+  if (!rewordWaitingRows.run(text, projectId, `${HELD_WAITING_PREFIX}%`, text).changes) return false;
+  emit('chat-queued', { projectId });
+  return true;
+}
 
 let watcherHooks = {};
 let watcherTimer = null;
@@ -512,6 +525,12 @@ export async function availabilityTick({ now = Date.now(), hooks = watcherHooks 
   for (const { projectId } of WAITING_PROJECTS.all(`${HELD_WAITING_PREFIX}%`)) {
     try {
       if (hooks.releaseWaiting?.(projectId)) released.push(projectId);
+      else {
+        // Still waiting: the words say what for now, everywhere they show (queue, sidebar, project note).
+        const project = getProject(projectId);
+        const waiting = project && plannedAgent(project, now).waiting;
+        if (waiting) rewordWaiting(projectId, waiting.text);
+      }
     } catch (err) {
       console.error(redact(`The waiting messages of project ${projectId} could not be sent: ${err.message}`));
     }
