@@ -1,6 +1,8 @@
 // Settings → Sign-in and email (web version, owners only; sign-in and accounts, part 4): the GitHub and Google sign-in
 // apps and the mail server. The server never sends a saved secret back: this page sees only that it is saved and its
 // last 4 characters (src/signinSettings.js). Each way in stays off until its keys are saved and the owner turns it on.
+// The main owner whose email is not proven yet is asked to prove it here, with their password: until then Subcrew emails
+// them no reset or sign-in link (src/accountRoutes.js).
 import { $, api, confirmModal } from './util.js';
 import { commandBox, pageRow, settingRow, settingsSection, switchControl } from './settingsUi.js';
 
@@ -45,7 +47,22 @@ function providerSection(provider) {
   </form>`);
 }
 
-function mailSection() {
+/** Shown to the main owner only, while their email is not proven. */
+function proveEmailForm(me) {
+  if (!me?.main_owner || me.email_proven) return '';
+  return `<form id="mail-prove-form" novalidate>
+    ${settingRow({
+      name: 'Prove your email',
+      description: 'Prove your own email first: send yourself a test sign-in link. Until then Subcrew emails you no reset or sign-in link. '
+        + 'Type your password here, and again when you open the link in this browser.',
+      control: `<div class="setting-actions"><input id="mail-prove-password" name="current_password" type="password" autocomplete="current-password" placeholder="Your password" aria-label="Your password">
+        <button type="submit" id="mail-prove-send" disabled>Send me a sign-in link</button></div>`,
+      detail: '<div class="field-msg" id="mail-prove-msg" role="status"></div>',
+    })}
+  </form>`;
+}
+
+function mailSection(me) {
   return settingsSection('Email', `<form id="mail-form" novalidate>
     ${pageRow('sign-in', 'mail', {
       labelFor: 'mail-on',
@@ -82,11 +99,12 @@ function mailSection() {
         <button type="submit" id="mail-test-send">Send a test email</button></div>`,
       detail: '<div class="field-msg" id="mail-test-msg" role="status"></div>',
     })}
-  </form>`, 'While email is on, Subcrew emails invites and reset links, and people can use “Forgot password?” and “Email me a sign-in link”.');
+  </form>
+  ${proveEmailForm(me)}`, 'While email is on, Subcrew emails invites and reset links, and people can use “Forgot password?” and “Email me a sign-in link”.');
 }
 
-export function signInSettingsPage() {
-  return `<div id="signin-settings">${providerSection('github')}${providerSection('google')}${mailSection()}</div>`;
+export function signInSettingsPage(context = {}) {
+  return `<div id="signin-settings">${providerSection('github')}${providerSection('google')}${mailSection(context.me)}</div>`;
 }
 
 export function wireSignInSettings(root, { request = api, confirm = confirmModal, me = null } = {}) {
@@ -133,6 +151,8 @@ export function wireSignInSettings(root, { request = api, confirm = confirmModal
       : mail.ready ? 'Off. Send a test email, then turn it on.' : 'Off. Save the mail server, user name and app password first.';
     $('#mail-remove', root).hidden = !(mail.user || mail.password_saved);
     $('#mail-test-send', root).disabled = !mail.ready;
+    const prove = $('#mail-prove-send', root);
+    if (prove) prove.disabled = !mail.ready;
   }
 
   async function load() {
@@ -173,6 +193,8 @@ export function wireSignInSettings(root, { request = api, confirm = confirmModal
     on.checked = data.mail.on;
     on.disabled = !data.mail.ready && !data.mail.on;
     $('#mail-test-send', root).disabled = !data.mail.ready;
+    const prove = $('#mail-prove-send', root);
+    if (prove) prove.disabled = !data.mail.ready;
   }
 
   for (const provider of Object.keys(PROVIDERS)) {
@@ -232,6 +254,33 @@ export function wireSignInSettings(root, { request = api, confirm = confirmModal
       send.disabled = !data?.mail.ready;
     }
   });
+
+  // The test sign-in link goes to the signed-in owner's own email. Sent with their password and opened in this browser
+  // with it again, it proves the email.
+  const proveForm = $('#mail-prove-form', root);
+  if (proveForm) {
+    const proveMessage = $('#mail-prove-msg', root);
+    proveForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const password = $('#mail-prove-password', root);
+      if (!password.value) {
+        say(proveMessage, 'Type your password first.', 'bad');
+        password.focus?.();
+        return;
+      }
+      const send = $('#mail-prove-send', root);
+      send.disabled = true;
+      say(proveMessage, 'Sending…');
+      try {
+        say(proveMessage, (await request('POST', '/api/settings/mail/test-link', { current_password: password.value })).message, 'ok');
+        password.value = '';
+      } catch (error) {
+        say(proveMessage, error.message, 'bad');
+      } finally {
+        send.disabled = !data?.mail.ready;
+      }
+    });
+  }
 
   load();
   return { load };

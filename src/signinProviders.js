@@ -13,7 +13,6 @@
 // only typed here (open sign-up, or a changed email) is not signed in to until its email is proven: its password is
 // asked for once (src/signinLinking.js), so an account someone made with another person's email can't catch them.
 import crypto from 'node:crypto';
-import net from 'node:net';
 import { db, now, transaction } from './db.js';
 import { getSetting } from './settings.js';
 import { SERVER_MODE, PUBLIC_URL } from './serverMode.js';
@@ -25,6 +24,7 @@ import {
 import { SIGN_IN_PROVIDERS, callbackUrl, providerKeys, providerOn } from './signinSettings.js';
 import { emailProven, linkCookie, markEmailProven, waitForPassword } from './signinLinking.js';
 import { webOrigin } from './webAddress.js';
+import { addressGroup } from './addressGroup.js';
 import { signupAllowed, signupMade } from './accountRoutes.js';
 
 const STATE_COOKIE = 'ar_signin_state';
@@ -102,19 +102,6 @@ async function exchange(provider, code, verifier) {
 // ---------- The flows this server started ----------
 
 const flows = new Map(); // state -> { provider, verifier, invite, continuation, group, expires }
-
-/** Addresses that count together: an IPv6 address by its /64 network, which one home or phone usually has. */
-export function addressGroup(ip) {
-  const text = String(ip ?? '').toLowerCase();
-  const mapped = text.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return mapped[1];
-  if (!net.isIPv6(text)) return text;
-  const [head, tail = ''] = text.split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const groups = text.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
-  return `${groups.slice(0, 4).map((part) => part.replace(/^0+(?=.)/, '')).join(':')}::/64`;
-}
 
 function prune(t = Date.now()) {
   for (const [state, flow] of flows) if (flow.expires <= t) flows.delete(state);

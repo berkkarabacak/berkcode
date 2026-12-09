@@ -180,11 +180,12 @@ test('the People page has the demo login, and Your account warns only the main o
   assert.match(accountPage({ me: null }), /Sign in with your own account/);
 });
 
-test('changing an email that is set asks for the current password; adding the first one does not', () => {
+test('changing an email that is set asks for the current password; adding the first one does not, but for the main owner', () => {
   const withEmail = profileHtml(alex);
   assert.match(withEmail, /id="account-email-password" name="current_password"/);
   assert.match(withEmail, /id="account-email-edit"[^>]*>Edit</);
-  const without = profileHtml({ ...alex, email: null });
+  assert.match(profileHtml({ ...alex, email: null }), /id="account-email-password" name="current_password"/);
+  const without = profileHtml({ ...alex, id: 2, email: null, main_owner: false });
   assert.doesNotMatch(without, /current_password/);
   assert.match(without, /id="account-email-edit"[^>]*>Add</);
   assert.match(without, /No email yet/);
@@ -407,6 +408,25 @@ test('Your account saves the name and email, sends the current password for a se
   await root.querySelector('#account-sign-out').onclick();
   assert.deepEqual(calls[2], ['POST', '/api/logout', undefined]);
   assert.equal(signedOut, 1);
+});
+
+test('the main owner adds a first email with their current password; another owner without one needs none', async () => {
+  const first = { ...alex, email: null, needs_email: true };
+  assert.match(profileHtml(first), /<label for="account-email-password">Current password <span class="hint">needed to add your email<\/span><\/label>/);
+  assert.match(profileHtml(alex), /needed to change your email/);
+  assert.doesNotMatch(profileHtml({ ...first, id: 2, main_owner: false }), /account-email-password/);
+  const calls = [];
+  const request = async (method, url, body) => {
+    calls.push([method, url, body]);
+    return { ...first, email: body.email, needs_email: false };
+  };
+  const root = fakeElement('account');
+  wireAccount(root, { me: first, request, signOut() {} });
+  const form = root.querySelector('#account-profile').querySelector('#account-email-form');
+  form.elements.email.value = 'alex@example.com';
+  form.elements.current_password.value = 'current secret';
+  await form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(calls, [['PATCH', '/api/me', { email: 'alex@example.com', current_password: 'current secret' }]]);
 });
 
 test('a refused account change shows the reason and keeps the form open', async () => {

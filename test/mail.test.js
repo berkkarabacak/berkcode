@@ -66,8 +66,58 @@ test('a wrong app password and a refused address give plain words, never the pas
     assert.doesNotMatch(error.message, /wrong-app-password/);
     return true;
   });
-  await assert.rejects(sendMail(config(server), { ...message, to: 'nobody@example.com' }), /Giving the address nobody@example\.com failed: the mail server answered 550/);
+  await assert.rejects(sendMail(config(server), { ...message, to: 'nobody@example.com' }), (error) => {
+    assert.equal(error.message, 'Giving the recipient failed: the mail server answered 550 5.1.1 The email account that you tried to reach does not exist.');
+    return true;
+  });
   assert.equal(server.messages.length, 0);
+});
+
+test('a server that repeats what it was sent: the error holds neither the AUTH string, the password nor the address', async () => {
+  const wrong = 'wrong-app-password';
+  const plain = Buffer.from(`\0mailer@example.com\0${wrong}`).toString('base64');
+  const notIn = (error, ...texts) => {
+    for (const text of texts) assert.ok(!error.message.toLowerCase().includes(text.toLowerCase()), `${error.message} holds ${text}`);
+    return true;
+  };
+  const echoing = await fake({ rejectRcpt: 'nobody@example.com', echo: true });
+  await assert.rejects(sendMail(config(echoing, { password: wrong }), message), (error) => {
+    assert.equal(error.message, 'The mail server did not accept the user name and password (535 5.7.8 Username and Password not accepted for AUTH PLAIN [hidden]).');
+    return notIn(error, plain, wrong);
+  });
+  await assert.rejects(sendMail(config(echoing), { ...message, to: 'nobody@example.com' }), (error) => {
+    assert.equal(error.message, 'Giving the recipient failed: the mail server answered 550 5.1.1 <the recipient>: Recipient address rejected: User unknown.');
+    return notIn(error, 'nobody@example.com');
+  });
+  // AUTH LOGIN sends the password on a line of its own, in base64.
+  const login = await fake({ auth: ['LOGIN'], echo: true });
+  await assert.rejects(sendMail(config(login, { password: wrong }), message), (error) => {
+    assert.equal(error.message, 'The mail server did not accept the user name and password (535 5.7.8 Username and Password not accepted for [hidden]).');
+    return notIn(error, Buffer.from(wrong).toString('base64'), wrong);
+  });
+  // Repeated cut short, the AUTH string still goes; so does the address in another case.
+  const cut = await rawServer({
+    onLine(line, socket) {
+      if (line.startsWith('EHLO')) socket.write('250-raw.example.test\r\n250 AUTH PLAIN\r\n');
+      else if (line.startsWith('AUTH')) socket.write(`535 5.7.8 Cannot use ${line.slice(0, 24)}\r\n`);
+      else socket.write('500 Unexpected\r\n');
+    },
+  });
+  await assert.rejects(sendMail(config(cut), message), (error) => {
+    assert.equal(error.message, 'The mail server did not accept the user name and password (535 5.7.8 Cannot use AUTH PLAIN [hidden]).');
+    return notIn(error, Buffer.from('\0mailer@example.com\0abcdefghijklmnop').toString('base64').slice(0, 13));
+  });
+  const shouting = await rawServer({
+    onLine(line, socket) {
+      const command = line.split(/[ :]/)[0].toUpperCase();
+      if (command === 'RCPT') socket.write(`550 5.1.1 ${line.slice(8).toUpperCase()} is unknown here\r\n`);
+      else socket.write({ EHLO: '250-raw.example.test\r\n250 AUTH PLAIN\r\n', AUTH: '235 2.7.0 Accepted\r\n', MAIL: '250 OK\r\n' }[command] ?? '500 Unexpected\r\n');
+    },
+  });
+  await assert.rejects(sendMail(config(shouting), message), (error) => {
+    assert.equal(error.message, 'Giving the recipient failed: the mail server answered 550 5.1.1 <the recipient> is unknown here.');
+    return notIn(error, 'alex@example.com');
+  });
 });
 
 test('AUTH LOGIN is used when the server does not offer PLAIN', async () => {

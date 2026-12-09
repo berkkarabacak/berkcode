@@ -69,6 +69,7 @@ export const OWNER_ONLY_WRITE_ROUTES = writeTable([
   'PUT /api/settings/mail',
   'DELETE /api/settings/mail',
   'POST /api/settings/mail/test',
+  'POST /api/settings/mail/test-link',
   'PUT /api/settings/github',
   'DELETE /api/settings/github',
   'PUT /api/settings/openrouter',

@@ -1,7 +1,9 @@
 // The emails of the web version's accounts (sign-in and accounts, part 4): invites, reset links and sign-in links. They
 // are sent only while email is set up and on (Settings → Sign-in and email); otherwise the owner copies the links, as
-// before. A link is put in the email and nowhere else: it is never logged, and a failure is logged without it.
+// before. A link is put in the email and nowhere else: it is never logged, and a failure is logged without it and
+// without the address it was for.
 import { mailOn, sendAppMail, siteHost } from './signinSettings.js';
+import { hideIn } from './mail.js';
 
 export { mailOn };
 
@@ -38,7 +40,9 @@ export async function trySendMail(to, message, what) {
     await sendAppMail({ to, ...message });
     return { sent: true };
   } catch (err) {
-    console.error(`Could not send the ${what} email: ${err.message}`);
-    return { sent: false, error: err.message };
+    // src/mail.js already leaves the address out of its errors; this keeps any other error from bringing it in.
+    const error = hideIn(err?.message ?? err, [[to, 'the recipient']]);
+    console.error(`Could not send the ${what} email: ${error}`);
+    return { sent: false, error };
   }
 }

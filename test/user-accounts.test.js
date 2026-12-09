@@ -253,11 +253,22 @@ test('a brand-new server makes the main owner and a working password file', asyn
 
 test('email sign-in handles right, wrong and unknown emails alike, then locks the address out', async () => {
   const owner = await signIn(web, ownerPassword);
+  // The main owner's first email needs their password: a signed-in browser alone can't add one.
+  for (const password of [undefined, 'wrong password']) {
+    const refused = await call(web, 'PATCH', '/api/me', {
+      cookie: owner.cookie, body: { name: 'Main Owner', email: 'owner@example.test', ...(password && { current_password: password }) },
+    });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.json.error, 'The current password is not right.');
+  }
+  assert.equal(withDb(web, (db) => db.prepare('SELECT email FROM users WHERE id = 1').get().email), null);
   const updated = await call(web, 'PATCH', '/api/me', {
-    cookie: owner.cookie, body: { name: '  Main   Owner  ', email: ' Owner@Example.TEST ' },
+    cookie: owner.cookie, body: { name: '  Main   Owner  ', email: ' Owner@Example.TEST ', current_password: ownerPassword },
   });
   assert.equal(updated.status, 200);
-  assert.deepEqual(updated.json, { id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false, main_owner: true, has_password: true });
+  assert.deepEqual(updated.json, {
+    id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false, main_owner: true, has_password: true, email_proven: false,
+  });
   assert.equal((await signIn(web, ownerPassword, { email: 'OWNER@example.test' })).response.json.needs_email, false);
 
   const wrong = await call(web, 'POST', '/api/login', { body: { email: 'owner@example.test', password: 'wrong password' } });
@@ -277,6 +288,42 @@ test('email sign-in handles right, wrong and unknown emails alike, then locks th
   });
   assert.equal(held.status, 429);
   assert.match(held.json.error, /Too many wrong passwords/);
+});
+
+test('a password typed again in a signed-in browser counts with the wrong passwords at sign-in', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const ip = '203.0.113.81';
+  const from = (method, url, body) => call(web, method, url, { cookie: owner.cookie, body, headers: { 'X-Forwarded-For': ip } });
+  // Nothing typed is no guess.
+  for (let i = 0; i < 10; i++) {
+    const missing = await from('PATCH', '/api/me', { email: 'someone.else@example.test' });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.json.error, 'The current password is not right.');
+  }
+  // Wrong ones count wherever they are typed: for a new email, a new password or the shared password.
+  const tries = [
+    ['PATCH', '/api/me', { email: 'someone.else@example.test', current_password: 'wrong password' }],
+    ['POST', '/api/me/password', { current: 'wrong password', password: 'another password 1' }],
+    ['POST', '/api/password', { current: 'wrong password', password: 'another password 1' }],
+  ];
+  for (let i = 0; i < 8; i++) {
+    const [method, url, body] = tries[i % tries.length];
+    const wrong = await from(method, url, body);
+    assert.equal(wrong.status, 400, `${url}: ${wrong.text}`);
+    assert.equal(wrong.json.error, 'The current password is not right.');
+  }
+  // Then even the right password waits there, at sign-in too. (The same password again: had it gone through, nothing
+  // would change for the tests after this one.)
+  const held = await from('POST', '/api/me/password', { current: ownerPassword, password: ownerPassword });
+  assert.equal(held.status, 429);
+  assert.equal(held.json.error, 'Too many wrong passwords. Try again in 15 minutes.');
+  const signInHeld = await call(web, 'POST', '/api/login', {
+    body: { email: 'owner@example.test', password: ownerPassword }, headers: { 'X-Forwarded-For': ip },
+  });
+  assert.equal(signInHeld.status, 429);
+  // Nothing changed, and other addresses are not held.
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: owner.cookie })).json.email, 'owner@example.test');
+  assert.equal((await signIn(web, ownerPassword, { email: 'owner@example.test' })).response.status, 200);
 });
 
 let memberCookie;

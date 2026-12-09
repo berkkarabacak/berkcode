@@ -3,6 +3,7 @@
 // (test/fixtures/fake-oauth.mjs, fake-smtp.mjs). No real network.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,6 +126,15 @@ function getRaw(url) {
   });
 }
 
+/** Waits until the app's log says `pattern` (some emails are sent after the answer). */
+async function waitForLog(pattern, timeoutMs = 10_000) {
+  const until = Date.now() + timeoutMs;
+  while (!pattern.test(web.output())) {
+    if (Date.now() > until) throw new Error(`The log never said ${pattern}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 const setCookies = (res) => [].concat(res.headers['set-cookie'] ?? []);
 const cookieLine = (res, name) => setCookies(res).find((line) => line.startsWith(`${name}=`)) ?? '';
 const cookieNamed = (res, name) => cookieLine(res, name).split(';')[0];
@@ -172,7 +182,7 @@ const google = (email, verified = true, name = 'Google Person') => ({ email, ema
 
 before(async () => {
   fake = await startFakeOAuth({ github: GITHUB, google: GOOGLE });
-  smtp = await startFakeSmtp({ user: 'mailer@example.com', pass: SMTP_PASSWORD });
+  smtp = await startFakeSmtp({ user: 'mailer@example.com', pass: SMTP_PASSWORD, echo: true, rejectRcpt: 'gone@example.com' });
   web = await startServer('web', { RUNNER_TEST_SIGNIN_PROVIDERS: fake.base });
   ownerPassword = fs.readFileSync(path.join(web.dir, 'data', 'initial-password.txt'), 'utf8').trim();
   owner = await signIn(web, { password: ownerPassword });
@@ -242,6 +252,7 @@ test('only an owner sees and changes them; a secret is saved once and shown only
     for (const [method, route, body] of [
       ['GET', '/api/settings/sign-in'], ['PUT', '/api/settings/sign-in/github', { on: true }], ['DELETE', '/api/settings/sign-in/google', {}],
       ['PUT', '/api/settings/mail', { host: 'evil.example.com' }], ['POST', '/api/settings/mail/test', { to: 'kim@example.com' }],
+      ['POST', '/api/settings/mail/test-link', {}],
     ]) {
       const response = await call(web, method, route, { cookie, body });
       assert.equal(response.status, 403, `${method} ${route}`);
@@ -363,6 +374,7 @@ test('who may join decides about new people, and the main owner is found only by
   assert.equal(fresh.location, '/');
   assert.deepEqual(await me(fresh.session), {
     id: count + 1, name: 'Fresh Person', email: 'fresh@example.com', role: 'member', needs_email: false, main_owner: false, has_password: false,
+    email_proven: true,
   });
   // Its "password" matches nothing.
   assert.equal((await call(web, 'POST', '/api/login', { body: { email: 'fresh@example.com', password: '!' } })).status, 401);
@@ -371,9 +383,15 @@ test('who may join decides about new people, and the main owner is found only by
   assert.equal((await me(stranger.session)).role, 'member');
   withDb((db) => db.prepare('DELETE FROM users WHERE email = ?').run('owner@example.test'));
 
+  // The main owner's first email needs their password: a signed-in browser alone can't add one.
+  const noPassword = await call(web, 'PATCH', '/api/me', { cookie: owner, body: { email: 'owner@example.test' } });
+  assert.equal(noPassword.status, 400);
+  assert.equal(noPassword.json.error, 'The current password is not right.');
+  assert.equal((await me(owner)).email, null);
   // Once the main owner adds the email, only a verified one finds it. That email was only typed here, so the first time
   // the owner's password is asked for once; after that Google signs in.
-  assert.equal((await call(web, 'PATCH', '/api/me', { cookie: owner, body: { email: 'owner@example.test' } })).status, 200);
+  const added = await call(web, 'PATCH', '/api/me', { cookie: owner, body: { email: 'owner@example.test', current_password: ownerPassword } });
+  assert.equal(added.status, 200, added.text);
   assert.equal((await providerSignIn('github', { emails: [{ email: 'owner@example.test', primary: true, verified: false }] })).location, refused('no_email'));
   assert.equal((await call(web, 'PUT', '/api/settings/sign-in/google', { cookie: owner, body: { on: true } })).json.google.on, true);
   assert.equal((await providerSignIn('google', google('owner@example.test', false))).location, refused('no_email', 'google'));
@@ -473,14 +491,18 @@ test('email: the owner sets it up and sends a test email; it is used only once i
   assert.ok(resetMail.text.includes(reset.json.link));
   assert.match(resetMail.text, /works for 24 hours, once/);
 
-  // A wrong app password: the owner sees why, and still gets the link to copy.
+  // A wrong app password: the owner sees why, and still gets the link to copy. The mail server repeats the AUTH string
+  // it was sent; that never reaches the owner or the log.
+  const wrongAuth = Buffer.from('\0mailer@example.com\0zzzzzzzzzzzzzzzz').toString('base64');
+  neverLogged.push(wrongAuth, 'zzzzzzzzzzzzzzzz');
   await call(web, 'PUT', '/api/settings/mail', { cookie: owner, body: { password: 'zzzzzzzzzzzzzzzz' } });
   const failed = await call(web, 'POST', '/api/settings/mail/test', { cookie: owner, body: { to: 'owner@example.test' } });
   assert.equal(failed.status, 502);
-  assert.match(failed.json.error, /did not accept the user name and password \(535/);
+  assert.equal(failed.json.error, 'The mail server did not accept the user name and password (535 5.7.8 Username and Password not accepted for AUTH PLAIN [hidden]).');
   const unsent = await invite('noah@example.com', 'member');
   assert.equal(unsent.emailed, false);
   assert.match(unsent.email_error, /did not accept the user name and password/);
+  assert.ok(!unsent.email_error.includes(wrongAuth));
   assert.match(unsent.link, /^https:\/\/agents\.example\.test\/invite\/[A-Za-z0-9_-]{43}$/);
   await call(web, 'PUT', '/api/settings/mail', { cookie: owner, body: { password: SMTP_PASSWORD } });
 });
@@ -528,7 +550,7 @@ test('"Forgot password?" and "Email me a sign-in link": 15 minutes, once, 45 sec
   const page = await call(web, 'GET', `/login/link/${signInLink[1]}`);
   assert.equal(page.status, 200);
   assert.match(page.text, /<title>Sign in · Subcrew<\/title>/);
-  assert.equal((await call(web, 'GET', `/api/login/link/${signInLink[1]}`)).json.email, 'fresh@example.com');
+  assert.deepEqual((await call(web, 'GET', `/api/login/link/${signInLink[1]}`)).json, { email: 'fresh@example.com' }, 'no password asked');
   assert.equal((await call(web, 'GET', `/api/login/link/${signInLink[1]}`)).status, 200, 'opening it does not use it up');
   const used = await call(web, 'POST', `/api/login/link/${signInLink[1]}`, { body: {} });
   assert.equal(used.status, 200);
@@ -628,6 +650,121 @@ test("an account someone made with another person's email is not handed to them:
   assert.equal((await providerSignIn('github', github('rae.link@example.com'))).location, '/');
 
   await call(web, 'DELETE', '/api/guest-login', { cookie: owner, body: {} });
+  assert.equal((await call(web, 'PUT', '/api/settings/mail', { cookie: owner, body: { on: false } })).json.mail.on, false);
+});
+
+test('links by email: one IPv6 network (/64) counts as one address, and a failed email names nobody in the log', async () => {
+  assert.equal((await call(web, 'PUT', '/api/settings/mail', { cookie: owner, body: { on: true } })).json.mail.on, true);
+  const ask = (email, ip) => call(web, 'POST', '/api/login/email-link', { body: { email, purpose: 'reset' }, headers: { 'X-Forwarded-For': ip } });
+  for (let i = 1; i <= 10; i += 1) assert.equal((await ask(`net${i}@example.com`, `2001:db8:a:b::${i.toString(16)}`)).status, 200, i);
+  const busy = await ask('net11@example.com', '2001:db8:a:b:ffff:ffff:ffff:fffe');
+  assert.equal(busy.status, 429);
+  assert.equal(busy.json.error, 'Too many emails from this address. Try again later.');
+  assert.equal((await ask('net12@example.com', '2001:0db8:000a:000b::77')).status, 429, 'written out in full');
+  assert.equal((await ask('net13@example.com', '2001:db8:a:c::1')).status, 200, 'another network');
+
+  // The mail server refuses an address and repeats it: the owner reads "the recipient", and so does the log.
+  const gone = await invite('gone@example.com', 'member');
+  assert.equal(gone.emailed, false);
+  assert.equal(gone.email_error, 'Giving the recipient failed: the mail server answered 550 5.1.1 <the recipient>: Recipient address rejected: User unknown.');
+  await waitForLog(/Could not send the invite email: Giving the recipient failed/);
+  const accepted = await call(web, 'POST', `/api/invites/${tokenOf(gone.link)}/accept`, { body: { name: 'Gone', password: 'gone password 1' } });
+  assert.equal(accepted.status, 200, accepted.text);
+  assert.equal((await call(web, 'POST', '/api/login/email-link', { body: { email: 'gone@example.com', purpose: 'signin' } })).status, 200);
+  await waitForLog(/Could not send the sign-in link email: Giving the recipient failed: the mail server answered 550 5\.1\.1 <the recipient>/);
+  assert.ok(!web.output().toLowerCase().includes('gone@example.com'), 'the log names nobody');
+});
+
+test('the main owner is emailed no link until their own email is proven: their test sign-in link proves it, in their own browser only', async () => {
+  const mainId = withDb((db) => db.prepare("SELECT id FROM users WHERE role = 'owner' ORDER BY id LIMIT 1").get().id);
+  const links = () => withDb((db) => db.prepare(`SELECT (SELECT COUNT(*) FROM reset_links WHERE user_id = ?)
+    + (SELECT COUNT(*) FROM sign_in_links WHERE user_id = ?) AS n`).get(mainId, mainId).n);
+  const moveTo = async (email) => {
+    const moved = await call(web, 'PATCH', '/api/me', { cookie: owner, body: { email, current_password: ownerPassword } });
+    assert.equal(moved.status, 200, moved.text);
+    assert.equal(moved.json.email_proven, false, 'an email that was only typed is not proven');
+  };
+  const nobody = (await call(web, 'POST', '/api/login/email-link', { body: { email: 'nobody.at.all@example.com', purpose: 'reset' } })).json;
+  const before = links();
+  const sent = smtp.messages.length;
+
+  // Nothing goes to an email the main owner only typed, whoever asks, and the answer is the one every email gets.
+  await moveTo('chief@example.test');
+  assert.deepEqual((await call(web, 'POST', '/api/login/email-link', { body: { email: 'chief@example.test', purpose: 'reset' } })).json, nobody);
+  await moveTo('chief.two@example.test');
+  const own = await call(web, 'POST', '/api/login/email-link', { cookie: owner, body: { email: 'chief.two@example.test', purpose: 'signin' } });
+  assert.deepEqual(own.json, nobody, 'not even from their own browser');
+  // Lee's link is made after both were handled: they made none.
+  assert.equal((await call(web, 'POST', '/api/login/email-link', { body: { email: 'lee@example.com', purpose: 'reset' } })).status, 200);
+  const leeMail = await smtp.waitFor(sent + 1);
+  assert.deepEqual(leeMail.to, ['lee@example.com']);
+  neverLogged.push(leeMail.text.match(/\/reset\/([A-Za-z0-9_-]{43})/)[1]);
+  assert.equal(links(), before);
+  assert.ok(smtp.messages.every(({ to }) => !to.some((address) => address.startsWith('chief'))));
+
+  // A reset link emailed earlier (or to an email changed since) stops working as well.
+  const old = 'o'.repeat(43);
+  withDb((db) => db.prepare('INSERT INTO reset_links(token_hash, user_id, created_by, created_at, expires_at, emailed) VALUES (?, ?, NULL, ?, ?, 1)')
+    .run(crypto.createHash('sha256').update(old).digest('hex'), mainId, new Date().toISOString(), new Date(Date.now() + 600_000).toISOString()));
+  assert.equal((await call(web, 'GET', `/api/reset/${old}`)).status, 404);
+  assert.equal((await call(web, 'POST', `/api/reset/${old}`, { body: { password: 'taken over 12345' } })).status, 404);
+  // The main owner's password stays as it was.
+  await signIn(web, { email: 'chief.two@example.test', password: ownerPassword });
+
+  // Settings → Sign-in and email → "Send me a sign-in link": owners only, 45 seconds apart.
+  await moveTo('boss@example.test');
+  assert.equal((await me(owner)).email_proven, false);
+  const kimNow = await signIn(web, { email: 'kim@example.com', password: 'kim new password 2' });
+  assert.equal((await call(web, 'POST', '/api/settings/mail/test-link', { cookie: kimNow, body: {} })).status, 403);
+  // Sending it needs the owner's password: a signed-in browser alone sends nothing. Wrong tries come from an address the
+  // other calls don't use (they count with the wrong passwords at sign-in).
+  const tries = { 'X-Forwarded-For': '192.0.2.57' };
+  for (const body of [{}, { current_password: 'not the password' }]) {
+    const unsent = await call(web, 'POST', '/api/settings/mail/test-link', { cookie: owner, body, headers: tries });
+    assert.equal(unsent.status, 400, unsent.text);
+    assert.equal(unsent.json.error, 'The current password is not right.');
+  }
+  assert.equal(smtp.messages.length, sent + 1, 'nothing was sent');
+  const testLink = await call(web, 'POST', '/api/settings/mail/test-link', { cookie: owner, body: { current_password: ownerPassword } });
+  assert.equal(testLink.status, 200, testLink.text);
+  assert.equal(testLink.json.message, 'Sent to boss@example.test. Open the link in this browser within 15 minutes.');
+  const linkMail = await smtp.waitFor(sent + 2);
+  assert.deepEqual(linkMail.to, ['boss@example.test']);
+  assert.equal(linkMail.subject, 'Your Subcrew sign-in link');
+  const token = linkMail.text.match(/\/login\/link\/([A-Za-z0-9_-]{43})/)[1];
+  neverLogged.push(token);
+  const again = await call(web, 'POST', '/api/settings/mail/test-link', { cookie: owner, body: { current_password: ownerPassword } });
+  assert.equal(again.status, 429);
+  assert.match(again.json.error, /^You can send another link in \d+ seconds\.$/);
+
+  // Whoever else reads that mailbox gets nowhere: not signed in, or signed in as someone else, even with the password.
+  // The link stays.
+  assert.deepEqual((await call(web, 'GET', `/api/login/link/${token}`)).json, { email: 'boss@example.test', needs_password: true });
+  for (const cookie of [undefined, kimNow]) {
+    const refused = await call(web, 'POST', `/api/login/link/${token}`, { cookie, body: { current_password: ownerPassword } });
+    assert.equal(refused.status, 403, refused.text);
+    assert.equal(refused.json.error, 'This link proves your email. Open it in the browser where you are already signed in to Subcrew.');
+    assert.equal(cookieNamed(refused, 'ar_session'), '');
+  }
+  // The main owner's own browser alone is not enough either: it takes their password.
+  for (const body of [{}, { current_password: 'not the password' }]) {
+    const refused = await call(web, 'POST', `/api/login/link/${token}`, { cookie: owner, body, headers: tries });
+    assert.equal(refused.status, 400, refused.text);
+    assert.equal(refused.json.error, 'That password is not right.');
+    assert.equal(cookieNamed(refused, 'ar_session'), '');
+  }
+  assert.equal((await me(owner)).email_proven, false);
+  // In the main owner's own browser, with their password, it proves the email.
+  const proved = await call(web, 'POST', `/api/login/link/${token}`, { cookie: owner, body: { current_password: ownerPassword } });
+  assert.equal(proved.status, 200, proved.text);
+  assert.equal((await me(cookieNamed(proved, 'ar_session'))).email_proven, true);
+  assert.equal((await me(owner)).email_proven, true);
+
+  // From then on "Forgot password?" reaches the main owner like anyone else.
+  assert.equal((await call(web, 'POST', '/api/login/email-link', { body: { email: 'boss@example.test', purpose: 'reset' } })).status, 200);
+  const resetMail = await smtp.waitFor(sent + 3);
+  assert.deepEqual(resetMail.to, ['boss@example.test']);
+  neverLogged.push(resetMail.text.match(/\/reset\/([A-Za-z0-9_-]{43})/)[1]);
   assert.equal((await call(web, 'PUT', '/api/settings/mail', { cookie: owner, body: { on: false } })).json.mail.on, false);
 });
 

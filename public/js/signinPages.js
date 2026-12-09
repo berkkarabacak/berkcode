@@ -72,8 +72,11 @@ export const requestEmailLink = ({ email, purpose }, fetcher = globalThis.fetch)
   requestJson('/api/login/email-link', { method: 'POST', body: { email, purpose }, fetcher });
 export const getSignInLink = (token, fetcher = globalThis.fetch) =>
   requestJson(`/api/login/link/${encodeURIComponent(token)}`, { fetcher });
-export const useSignInLink = (token, fetcher = globalThis.fetch) =>
-  requestJson(`/api/login/link/${encodeURIComponent(token)}`, { method: 'POST', body: {}, fetcher });
+// The link that proves the main owner's email needs their password too.
+export const useSignInLink = (token, password = '', fetcher = globalThis.fetch) =>
+  requestJson(`/api/login/link/${encodeURIComponent(token)}`, {
+    method: 'POST', body: password ? { current_password: password } : {}, fetcher,
+  });
 
 /** "Last used" is remembered on this browser only: a cookie that says nothing but the way in. */
 export const LAST_USED_COOKIE = 'subcrew_last_signin';
@@ -289,12 +292,16 @@ export function checkEmailHtml({ options = DEFAULT_LOGIN_OPTIONS, email, purpose
     <p class="signin-switch signin-small">Nothing came? Look in your spam folder.</p>`;
 }
 
-/** The page an emailed sign-in link opens: signing in needs this button, so a mail scanner can't use the link up. */
-export function signInLinkHtml({ email, error = null }) {
+/**
+ * The page an emailed sign-in link opens: signing in needs this button, so a mail scanner can't use the link up. The
+ * link that proves the main owner's email asks for their password too (`linkNeedsPassword`).
+ */
+export function signInLinkHtml({ email, error = null, linkNeedsPassword = false }) {
   return `<h1 class="signin-title">Sign in to Subcrew</h1>
-    <p class="signin-lead">Sign in as <b>${esc(email)}</b> on this browser.</p>
+    <p class="signin-lead">Sign in as <b>${esc(email)}</b> on this browser.${linkNeedsPassword ? ' This link proves your email, so type your password too.' : ''}</p>
     <form id="link-form">
       ${errorAlert(error)}
+      ${linkNeedsPassword ? passwordField({ label: 'Your password', bad: error?.status === 400 || error?.status === 429 }) : ''}
       <button class="signin-btn primary" type="submit">Sign in</button>
     </form>
     <p class="signin-switch">Not you? <a href="/login">Back to sign in</a></p>`;
