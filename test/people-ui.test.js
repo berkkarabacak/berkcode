@@ -59,7 +59,9 @@ test('an owner sees People and Your account, a Member only Your account, a guest
   assert.ok(!visiblePages(guest).includes('people'));
   assert.ok(!visiblePages(guest).includes('account'));
   assert.ok(visiblePages(guest).includes('general'), 'the demo login still sees the other pages, view only');
-  assert.ok(!visiblePages(desktop).some((page) => ['people', 'account', 'web-address'].includes(page)));
+  assert.ok(!visiblePages(desktop).some((page) => ['people', 'account', 'sign-in', 'web-address'].includes(page)));
+  assert.ok(visiblePages(owner).includes('sign-in'));
+  assert.ok(!visiblePages(member).includes('sign-in') && !visiblePages(guest).includes('sign-in'));
   assert.equal(firstSettingsPage(member), 'account');
   assert.equal(firstSettingsPage(owner), 'general');
   assert.equal(firstSettingsPage(desktop), 'general');

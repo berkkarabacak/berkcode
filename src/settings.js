@@ -61,16 +61,38 @@ export const DEFAULTS = {
   guest_password_hash: '',
   signup_mode: 'invite',
   web_address: '',
+  // Sign-in and accounts, part 4 (Settings → Sign-in and email, src/signinSettings.js): GitHub and Google sign-in and the
+  // mail server. Each stays off until its keys are saved and the owner turns it on. The secrets are in key files.
+  github_client_id: '',
+  github_client_secret: '',
+  github_signin: false,
+  google_client_id: '',
+  google_client_secret: '',
+  google_signin: false,
+  smtp_host: 'smtp.gmail.com',
+  smtp_port: '587',
+  smtp_user: '',
+  smtp_password: '',
+  smtp_from: '',
+  mail_on: false,
 };
 
-const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid']);
-const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash']);
+const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
+// Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
+// a guest with the other settings.
+export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
+  'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on'];
+const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash',
+  ...SIGN_IN_SETTINGS]);
 
 // Kept apart from SQLite so it stays out of the app's daily database backups too.
 const keyFiles = new Map([
   ['github_token', path.join(DATA_DIR, 'github-token.key')],
   ['openrouter_key', path.join(DATA_DIR, 'openrouter.key')],
   ['openai_key', path.join(DATA_DIR, 'openai.key')],
+  ['github_client_secret', path.join(DATA_DIR, 'github-client-secret.key')],
+  ['google_client_secret', path.join(DATA_DIR, 'google-client-secret.key')],
+  ['smtp_password', path.join(DATA_DIR, 'smtp-password.key')],
 ]);
 const keys = new Map([...keyFiles].map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '']));
 

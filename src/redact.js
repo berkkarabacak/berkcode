@@ -22,6 +22,11 @@ export function redact(text, githubToken = getSetting('github_token')) {
   let out = redactOpenRouter(text).replace(KEY_PATTERN, 'sk-ant-[REDACTED]');
   const key = getSetting('api_key');
   if (key && key.length > 8 && out.includes(key)) out = out.split(key).join('[REDACTED]');
+  // The sign-in and mail secrets of Settings → Sign-in and email (web version).
+  for (const name of ['github_client_secret', 'google_client_secret', 'smtp_password']) {
+    const secret = getSetting(name);
+    if (secret && secret.length >= 8 && out.includes(secret)) out = out.split(secret).join('[REDACTED]');
+  }
   if (githubToken) {
     const basic = Buffer.from('x-access-token:' + githubToken).toString('base64');
     out = out.split(githubToken).join('[REDACTED]').split(basic).join('[REDACTED]');

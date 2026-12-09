@@ -15,7 +15,7 @@ const desktop = { settings: {}, trayAvailable: true, canRestart: true, port: 428
 const web = { ...desktop, serverMode: true, publicUrl: 'https://runner.example' };
 const owner = { ...web, me: { id: 1, name: 'Alex Morgan', email: 'alex@example.com', role: 'owner', needs_email: false, main_owner: true } };
 const member = { ...web, me: { id: 2, name: 'Sam Lee', email: 'sam@example.com', role: 'member', needs_email: false, main_owner: false } };
-const WEB_PAGES = ['people', 'account', 'web-address'];
+const WEB_PAGES = ['people', 'account', 'sign-in', 'web-address'];
 
 function ids(html) {
   return [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
@@ -25,7 +25,7 @@ test('every settings menu item renders a titled page in the shared order', () =>
   const pages = SETTINGS_GROUPS.flatMap((group) => group.pages);
   assert.deepEqual(pages, [
     'general', 'limits', 'task-levels', 'chatgpt', 'kimi', 'antigravity', 'openai', 'claude', 'openrouter', 'github', 'claude-code',
-    'people', 'account', 'web-address', 'share', 'backup', 'move', 'help',
+    'people', 'account', 'sign-in', 'web-address', 'share', 'backup', 'move', 'help',
   ]);
   assert.deepEqual(pages.filter((page) => SETTINGS_PAGES[page].agent), AGENTS.map(({ page }) => page));
   for (const page of pages) {
@@ -54,6 +54,9 @@ test('existing controls and check targets are on the page that uses them', () =>
     'claude-code': ['claude-code', 'token-name', 'token-make', 'token-result', 'token-list'],
     account: ['password-form', 'password-msg', 'account-profile', 'account-sign-out'],
     people: ['people-list', 'invite-form', 'invite-email', 'invite-role', 'invite-make', 'invite-list', 'signup-msg', 'guest-make', 'guest-off', 'guest-result'],
+    'sign-in': ['github-signin-form', 'github-client-id', 'github-client-secret', 'github-signin-on', 'github-callback', 'google-signin-form',
+      'google-client-id', 'google-client-secret', 'google-signin-on', 'google-callback', 'mail-form', 'mail-host', 'mail-port', 'mail-user',
+      'mail-password', 'mail-from', 'mail-on', 'mail-test-form', 'mail-test-to', 'mail-test-send'],
     'web-address': ['web-address-form', 'web-address'],
     share: ['share-key', 'share-cap', 'share-make', 'share-result'],
     backup: ['backup', 'backup-files', 'backup-download', 'backup-msg', 'restore-folder', 'restore-browse', 'restore-file', 'restore-start', 'restore-report'],

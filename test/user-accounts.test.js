@@ -257,7 +257,7 @@ test('email sign-in handles right, wrong and unknown emails alike, then locks th
     cookie: owner.cookie, body: { name: '  Main   Owner  ', email: ' Owner@Example.TEST ' },
   });
   assert.equal(updated.status, 200);
-  assert.deepEqual(updated.json, { id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false, main_owner: true });
+  assert.deepEqual(updated.json, { id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false, main_owner: true, has_password: true });
   assert.equal((await signIn(web, ownerPassword, { email: 'OWNER@example.test' })).response.json.needs_email, false);
 
   const wrong = await call(web, 'POST', '/api/login', { body: { email: 'owner@example.test', password: 'wrong password' } });

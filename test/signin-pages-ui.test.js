@@ -168,7 +168,8 @@ test('on the invite page, “Accept with email and a password” opens the name 
   t.after(() => { delete globalThis.document; delete globalThis.location; globalThis.fetch = realFetch; });
   await import('../public/js/login.js?invite-form-test');
   for (let i = 0; i < 50 && !center.innerHTML.includes('invite-show-form'); i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(asked, ['/api/invites/tok123']);
+  // The invite page also asks which ways in are on, for “Accept with GitHub” and “Accept with Google” (part 4).
+  assert.deepEqual(asked, ['/api/invites/tok123', '/api/login/options']);
   assert.match(center.innerHTML, /id="invite-show-form"/);
   assert.doesNotMatch(center.innerHTML, /<form id="invite-form"/);
   listeners.click({ target: { closest: (selector) => (selector === '#invite-show-form' ? {} : null) } });

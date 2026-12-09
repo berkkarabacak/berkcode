@@ -29,7 +29,11 @@ export async function requestJson(url, { method = 'GET', body, fetcher = globalT
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(data.error || `Request failed (${response.status})`), { status: response.status });
+  if (!response.ok) {
+    throw Object.assign(new Error(data.error || `Request failed (${response.status})`), {
+      status: response.status, ...(Number.isInteger(data.wait) && { wait: data.wait }),
+    });
+  }
   return data;
 }
 
@@ -63,9 +67,54 @@ export const resetPassword = (token, password, fetcher = globalThis.fetch) =>
   requestJson(`/api/reset/${encodeURIComponent(token)}`, { method: 'POST', body: { password }, fetcher });
 export const createAccount = ({ name, email, password }, fetcher = globalThis.fetch) =>
   requestJson('/api/signup', { method: 'POST', body: { name, email, password }, fetcher });
+// Part 4: links by email ("Forgot password?" and "Email me a sign-in link") and the page an emailed sign-in link opens.
+export const requestEmailLink = ({ email, purpose }, fetcher = globalThis.fetch) =>
+  requestJson('/api/login/email-link', { method: 'POST', body: { email, purpose }, fetcher });
+export const getSignInLink = (token, fetcher = globalThis.fetch) =>
+  requestJson(`/api/login/link/${encodeURIComponent(token)}`, { fetcher });
+export const useSignInLink = (token, fetcher = globalThis.fetch) =>
+  requestJson(`/api/login/link/${encodeURIComponent(token)}`, { method: 'POST', body: {}, fetcher });
+
+/** "Last used" is remembered on this browser only: a cookie that says nothing but the way in. */
+export const LAST_USED_COOKIE = 'subcrew_last_signin';
+export function lastUsedFrom(cookie = '') {
+  return String(cookie).match(/(?:^|;\s*)subcrew_last_signin=(github|google|email)(?:;|$)/)?.[1] ?? '';
+}
+export const lastUsedCookie = (way, secure = false) =>
+  `${LAST_USED_COOKIE}=${way}; Path=/; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`;
+
+const PROVIDER_NAMES = { github: 'GitHub', google: 'Google' };
+/** The words for the code GitHub or Google sign-in sends back in ?signin_error= (src/signinProviders.js). */
+export function providerErrorText(code, provider) {
+  const name = PROVIDER_NAMES[provider] ?? 'GitHub or Google';
+  return ({
+    off: `Sign-in with ${name} is not turned on here.`,
+    busy: 'Too many sign-ins are starting right now. Try again in a few minutes.',
+    state: 'That sign-in took too long or was started in another browser. Try again.',
+    denied: `You cancelled the sign-in at ${name}. Try again, or use your email.`,
+    failed: `${name} did not answer as expected. Try again in a moment.`,
+    no_email: `Your ${name} account has no verified email. Verify one at ${name}, or use your email and password.`,
+    no_account: `No account here uses the email of your ${name} account. Ask the owner for an invite.`,
+    use_invite: `There is an invite for your email. Open the invite link from the owner, then choose Accept with ${name}.`,
+    closed: 'This Subcrew is not taking new people right now. Ask the owner.',
+    too_many: 'Too many new accounts from this address. Try again later.',
+    wait: 'Too many wrong tries from this address. Try again in 15 minutes.',
+    invite_used: 'This invite has expired or was already used. Ask the owner for a new one.',
+    invite_mismatch: `This invite is for another email. Use the ${name} account with that email, or accept with email and a password.`,
+    link_first: `This email already has an account here. Sign in with its password once, and ${name} works from then on.`,
+  })[code] ?? `Sign-in with ${name} did not work. Try again.`;
+}
 
 export function pageRoute(pathname) {
   if (pathname === '/signup') return { page: 'signup', token: '' };
+  const link = String(pathname).match(/^\/login\/link\/([^/]+)\/?$/);
+  if (link) {
+    try {
+      return { page: 'link', token: decodeURIComponent(link[1]) };
+    } catch {
+      return { page: 'link', token: '' };
+    }
+  }
   const match = String(pathname).match(/^\/(invite|reset)\/([^/]+)\/?$/);
   if (!match) return { page: 'login', token: '' };
   try {
@@ -88,21 +137,38 @@ const icons = {
   lock: lineIcon('<rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11"/>'),
   play: lineIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m10.5 8 4 2.5-4 2.5Z"/><path d="M8 20.5h8"/>'),
   user: lineIcon('<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>'),
+  mail: lineIcon('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/>'),
 };
 
 const or = '<div class="signin-or"><i></i><span>or</span><i></i></div>';
 const back = (label = 'Other ways to sign in', id = 'back-signin') =>
   `<button class="signin-back" id="${id}" type="button">${icons.back}${esc(label)}</button>`;
 
-export function oauthHref(provider, continuation = '') {
-  const query = continuation ? `?${new URLSearchParams({ continue: continuation })}` : '';
-  return `/api/login/${provider}${query}`;
+export function oauthHref(provider, continuation = '', invite = '') {
+  const params = new URLSearchParams();
+  if (continuation) params.set('continue', continuation);
+  if (invite) params.set('invite', invite);
+  const query = params.toString();
+  return `/api/login/${provider}${query ? `?${query}` : ''}`;
 }
 
-function providerButtons(options, continuation) {
-  return `${options.github ? `<a class="signin-btn" href="${esc(oauthHref('github', continuation))}">${icons.github}<span>Continue with GitHub</span></a>` : ''}
-    ${options.google ? `<a class="signin-btn" href="${esc(oauthHref('google', continuation))}">${icons.google}<span>Continue with Google</span></a>` : ''}`;
+const lastTag = '<span class="signin-last">Last used</span>';
+
+/**
+ * "Continue with", "Sign up with" or "Accept with" GitHub and Google: only those the owner turned on. On the invite page
+ * they are buttons: the browser code adds the invite from the address, so the token is never in the markup.
+ */
+function providerButtons(options, { continuation = '', verb = 'Continue', lastUsed = '', invite = false } = {}) {
+  return ['github', 'google'].filter((provider) => options[provider]).map((provider) => {
+    const inner = `${icons[provider]}<span>${verb} with ${PROVIDER_NAMES[provider]}</span>${lastUsed === provider ? lastTag : ''}`;
+    return invite
+      ? `<button class="signin-btn" type="button" data-oauth-provider="${provider}">${inner}</button>`
+      : `<a class="signin-btn" href="${esc(oauthHref(provider, continuation))}">${inner}</a>`;
+  }).join('\n    ');
 }
+
+const emailLinkButton = (options) => options.mail
+  ? '<button class="signin-btn plain" id="email-link" type="button">Email me a sign-in link instead</button>' : '';
 
 function errorAlert(error, options = DEFAULT_LOGIN_OPTIONS) {
   if (!error) return '';
@@ -158,14 +224,15 @@ function sharedLink(options) {
     ? '<button class="signin-shared-link" id="shared-open" type="button">Sign in with the shared password</button>' : '';
 }
 
-export function providerStartHtml({ options, email = '', continuation = '' }) {
+export function providerStartHtml({ options, email = '', continuation = '', lastUsed = '', error = null }) {
   return `<h1 class="signin-title">Sign in to Subcrew</h1>
     <p class="signin-lead">Your AI coding agents, in one place.</p>
-    ${providerButtons(options, continuation)}
+    ${errorAlert(error, options)}
+    ${providerButtons(options, { continuation, lastUsed })}
     ${or}
     <form id="email-form">
-      ${emailField(email)}
-      <button class="signin-btn primary" type="submit">Continue with email</button>
+      ${emailField(email, { focus: !error })}
+      <button class="signin-btn primary" type="submit">Continue with email${lastUsed === 'email' ? lastTag : ''}</button>
     </form>
     ${accountSwitch(options)}
     ${sharedLink(options)}
@@ -183,6 +250,7 @@ export function emailOnlyHtml({ options, email = '', error = null }) {
       ${forgotNote}
       ${wrongHint(error)}
       <button class="signin-btn primary" type="submit">Sign in</button>
+      ${emailLinkButton(options)}
     </form>
     ${accountSwitch(options)}
     ${sharedLink(options)}
@@ -201,7 +269,35 @@ export function passwordStepHtml({ options, email, error = null }) {
       ${forgotNote}
       ${wrongHint(error)}
       <button class="signin-btn primary" type="submit">Sign in</button>
+      ${emailLinkButton(options)}
     </form>`;
+}
+
+/** S8: after "Forgot password?" or "Email me a sign-in link". Another link can be asked for after 45 seconds. */
+export function resendLine(wait) {
+  if (wait > 0) return `You can send another link in ${Math.floor(wait / 60)}:${String(wait % 60).padStart(2, '0')}`;
+  return '<button class="signin-resend" id="resend-link" type="button">Send another link</button>';
+}
+
+export function checkEmailHtml({ options = DEFAULT_LOGIN_OPTIONS, email, purpose = 'signin', wait = 0, error = null }) {
+  return `<span class="signin-bigmark" aria-hidden="true">${icons.mail}</span>
+    <h1 class="signin-title">Check your email</h1>
+    ${errorAlert(error, options)}
+    <p class="signin-lead">We sent ${purpose === 'reset' ? 'a link to choose a new password' : 'a sign-in link'} to <b>${esc(email)}</b>. Open it on this device. It works for 15 minutes.</p>
+    <button class="signin-btn" id="back-signin" type="button">${icons.back}<span>Back to sign in</span></button>
+    <p class="signin-switch signin-faint" id="resend-line" aria-live="polite">${resendLine(wait)}</p>
+    <p class="signin-switch signin-small">Nothing came? Look in your spam folder.</p>`;
+}
+
+/** The page an emailed sign-in link opens: signing in needs this button, so a mail scanner can't use the link up. */
+export function signInLinkHtml({ email, error = null }) {
+  return `<h1 class="signin-title">Sign in to Subcrew</h1>
+    <p class="signin-lead">Sign in as <b>${esc(email)}</b> on this browser.</p>
+    <form id="link-form">
+      ${errorAlert(error)}
+      <button class="signin-btn primary" type="submit">Sign in</button>
+    </form>
+    <p class="signin-switch">Not you? <a href="/login">Back to sign in</a></p>`;
 }
 
 export function sharedPasswordHtml({ error = null }) {
@@ -233,8 +329,10 @@ export function demoHtml({ error = null }) {
 }
 
 export function signupHtml({ options = DEFAULT_LOGIN_OPTIONS, name = '', email = '', passwordValid = false, error = null }) {
+  const providers = options.github || options.google;
   return `<h1 class="signin-title">Create your account</h1>
-    <p class="signin-lead">${options.github || options.google ? 'Start with GitHub or Google, or use your email.' : 'Use your email and a password.'}</p>
+    <p class="signin-lead">${providers ? 'Start with GitHub or Google, or use your email.' : 'Use your email and a password.'}</p>
+    ${providers ? `${providerButtons(options, { verb: 'Sign up' })}${or}` : ''}
     <form id="signup-form">
       ${errorAlert(error)}
       <div class="signin-field"><div class="signin-label"><label for="name">Your name</label></div><div class="signin-input"><input id="name" name="name" type="text" autocomplete="name" maxlength="80" value="${esc(name)}" required autofocus /></div></div>
@@ -270,9 +368,11 @@ function inviteHead(invite, now) {
       : 'You can <b>start agents, chat with them and change projects</b>. Settings and money stay with the owner.'}</span></div>`;
 }
 
-export function inviteHtml({ invite, showForm = false, name = '', passwordValid = false, error = null, now = Date.now() }) {
+export function inviteHtml({ invite, options = DEFAULT_LOGIN_OPTIONS, showForm = false, name = '', passwordValid = false, error = null, now = Date.now() }) {
+  const providers = !showForm && (options.github || options.google);
   return `${inviteHead(invite, now)}
     ${errorAlert(error)}
+    ${providers ? `${providerButtons(options, { invite: true, verb: 'Accept' })}${or}` : ''}
     ${showForm ? `<form id="invite-form">
       <div class="signin-field"><div class="signin-label"><label for="name">Your name</label></div><div class="signin-input"><input id="name" name="name" type="text" autocomplete="name" maxlength="80" value="${esc(name)}" required autofocus /></div></div>
       ${passwordField({ autocomplete: 'new-password', focus: false })}
