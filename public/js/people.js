@@ -66,15 +66,30 @@ export function signupChoicesHtml(mode) {
       <span><span class="signup-mode-name">${label}</span><span class="setting-description">${help}</span></span></label>`).join('')}</fieldset>`;
 }
 
-/** Shown once, right after the owner made the link. */
-export function inviteResultHtml({ email, link }) {
-  return `<div class="link-once"><p>Send this link to <b>${esc(email)}</b> yourself. Subcrew can’t send email yet.</p>
+const SET_UP_MAIL = 'To have Subcrew send it by email, set up email under <a href="#/settings/sign-in">Sign-in and email</a>.';
+
+/**
+ * Shown once, right after the owner made the link. While email is on (part 4) the server has emailed it too: `emailed`
+ * says whether that worked, and the link stays here to copy in case the email does not arrive.
+ */
+export function inviteResultHtml({ email, link, emailed, email_error: emailError }) {
+  const said = emailed === true
+    ? `<p>We emailed the invite to <b>${esc(email)}</b>. You can also send this link yourself.</p>`
+    : emailed === false
+      ? `<p class="field-msg bad" role="alert">The email to <b>${esc(email)}</b> could not be sent: ${esc(emailError || 'the mail server did not take it')}. Send this link yourself.</p>`
+      : `<p>Send this link to <b>${esc(email)}</b> yourself. ${SET_UP_MAIL}</p>`;
+  return `<div class="link-once">${said}
     ${commandBox(link)}<p class="settings-note">Works for 7 days, once. It is shown only now.</p></div>`;
 }
 
-export function resetLinkHtml(person, { link }) {
+export function resetLinkHtml(person, { link, emailed, email, email_error: emailError }) {
+  const said = emailed === true
+    ? `<p>We emailed it to <b>${esc(email)}</b>. With it they choose a new password and sign in. You can also send it yourself.</p>`
+    : emailed === false
+      ? `<p class="field-msg bad" role="alert">The email to <b>${esc(email)}</b> could not be sent: ${esc(emailError || 'the mail server did not take it')}. Send it to them yourself.</p>`
+      : '<p>Send it to them yourself. With it they choose a new password and sign in.</p>';
   return `<h2 id="reset-link-title">Reset link for ${esc(person.name || person.email || 'this person')}</h2>
-    <p>Send it to them yourself. With it they choose a new password and sign in.</p>
+    ${said}
     ${commandBox(link)}<p class="settings-note">Works for 24 hours, once. It is shown only now.</p>
     <div class="row" style="justify-content:flex-end"><button type="button" class="primary" data-close>Done</button></div>`;
 }
@@ -314,6 +329,9 @@ function valueControl(field, value, empty, label) {
 const formButtons = (label) =>
   `<div class="setting-actions"><button class="primary" type="submit">${label}</button><button type="button" data-cancel>Cancel</button></div>`;
 
+// A new email needs the current password, and so does the main owner's first one (src/accountRoutes.js).
+const emailNeedsPassword = (me) => Boolean(me.email || me.main_owner);
+
 /** Name, email and role: drawn again with the saved account after each change. */
 export function profileHtml(me) {
   const role = pageRow('account', 'role', {
@@ -332,16 +350,19 @@ export function profileHtml(me) {
     detail: `<form id="account-email-form" class="account-form" hidden>
       <label for="account-email">${me.email ? 'New email' : 'Your email'}</label>
       <input id="account-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="254" required value="${esc(me.email ?? '')}">
-      ${me.email ? `<label for="account-email-password">Current password <span class="hint">needed to change your email</span></label>
+      ${emailNeedsPassword(me) ? `<label for="account-email-password">Current password <span class="hint">needed to ${me.email ? 'change' : 'add'} your email</span></label>
       <input id="account-email-password" name="current_password" type="password" autocomplete="current-password" required>` : ''}
       ${formButtons('Save email')}</form><div class="field-msg" id="account-email-msg" role="status"></div>`,
   });
   return role + name + email;
 }
 
+// An account made with GitHub or Google (part 4) has no password until its person gets one with a reset link.
+const NO_PASSWORD_YET = 'You sign in with GitHub or Google, so you have no password here yet. To get one, use “Forgot password?” on the sign-in page, or ask an owner for a reset link.';
+
 export function accountPage({ me }) {
   if (!me) return settingsSection('Your account', '<p class="settings-note">Sign in with your own account to see it here.</p>');
-  const password = pageRow('account', 'password', {
+  const password = me.has_password === false ? pageRow('account', 'password', { description: NO_PASSWORD_YET }) : pageRow('account', 'password', {
     ...(me.main_owner ? { description: MAIN_OWNER_PASSWORD } : {}),
     control: '<button type="button" id="password-change" aria-expanded="false" aria-controls="password-form">Change</button>',
     detail: `<form id="password-form" hidden>
@@ -412,7 +433,7 @@ function wireProfile(box, me, { request, onSaved }) {
   wireField(box, 'email', {
     save: (form) => request('PATCH', '/api/me', {
       email: form.elements.email.value.trim(),
-      ...(me.email ? { current_password: form.elements.current_password.value } : {}),
+      ...(emailNeedsPassword(me) ? { current_password: form.elements.current_password.value } : {}),
     }),
     onSaved: saved,
   });
@@ -463,7 +484,7 @@ export function wirePassword(root, { request = api, url = '/api/me/password', do
 export function wireAccount(root, { me, request = api, onSaved, signOut = () => { location.href = '/login'; } } = {}) {
   if (!me) return;
   wireProfile($('#account-profile', root), me, { request, onSaved });
-  wirePassword(root, { request });
+  if (me.has_password !== false) wirePassword(root, { request });
   const button = $('#account-sign-out', root);
   button.onclick = async () => {
     button.disabled = true;

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { db, transaction } from './db.js';
 import { requireBrowser } from './auth.js';
 import { requestAttribution } from './attribution.js';
-import { getSetting, DEFAULTS } from './settings.js';
+import { getSetting, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { AGENTS, EFFORTS, currentMonthKey, getProject, listProjects, openAiMonthCost, setProjectOrder } from './projects.js';
 import { getTaskLevels, validateTaskLevels } from './taskLevels.js';
 import { LEVEL_LABELS, parseTaskLevels, validTaskBackup } from '../public/js/taskLevels.js';
@@ -46,6 +46,8 @@ const INTERNAL_SETTINGS = new Set([
   'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address',
   // A wrong port by voice could lock the owner out of the app; it stays a by-hand setting.
   'port',
+  // GitHub, Google and email (web version): owners change them only under Settings → Sign-in and email.
+  ...SIGN_IN_SETTINGS,
 ]);
 const FORBIDDEN_SETTING = /(?:^|_)(?:api_?key|key|token|password|secret)(?:$|_)/i;
 const PAGE_ALIASES = { home: '#/', usage: '#/usage', schedules: '#/schedules', new: '#/new', new_project: '#/new', settings: '#/settings' };

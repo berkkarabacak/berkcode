@@ -11,6 +11,8 @@ import { mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
+import { mountSignInSettings } from './signinSettings.js';
+import { mountSignInProviders } from './signinProviders.js';
 import { mountOAuth } from './oauth.js';
 import { revokeAllOAuthGrants } from './oauthStore.js';
 import { acceptsHost, acceptsOrigin, normalizeWebAddress, webOrigin } from './webAddress.js';
@@ -20,7 +22,7 @@ import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIB
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
-import { getSetting, setSetting, publicSettings, DEFAULTS } from './settings.js';
+import { getSetting, setSetting, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -140,6 +142,9 @@ if (SERVER_MODE) {
   mountAuth(app);
   mountAccountRoutes(app);
   mountSignInPages(app);
+  // Sign-in and accounts, part 4: GitHub and Google sign-in, and the owner's page for them and for email.
+  mountSignInProviders(app);
+  mountSignInSettings(app);
 } else app.get(['/', '/index.html'], (req, res, next) => {
   // The desktop app already trusts its local browser without a password. Give that browser a session
   // to own its agent sign-ins, without changing how the rest of the desktop API is accessed.
@@ -495,6 +500,8 @@ async function updateSettingsFromBody(input) {
       setSetting(key, wanted);
       continue;
     }
+    // Sign-in and email settings are changed only through their own checked routes (src/signinSettings.js).
+    if (SIGN_IN_SETTINGS.includes(key)) continue;
     if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address'].includes(key)) setSetting(key, value);
   }
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');

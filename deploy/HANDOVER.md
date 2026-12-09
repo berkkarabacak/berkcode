@@ -148,6 +148,74 @@ web servers stream without changes.
   given the main Owner's password still signs in as that Owner, so share it only with someone who should have full
   control.
 
+### Sign-in with GitHub or Google, and email (optional)
+All three are **off** until an Owner saves their keys under **Settings → Access → Sign-in and email** and turns them
+on. Until then the sign-in page shows email and password only, and invites and reset links are copied by hand.
+
+- **Rules that always hold.**
+  - A GitHub or Google sign-in finds an account by an email the provider has **verified**. It reaches the main Owner
+    only when that email is the main Owner's own email.
+  - An account whose email was only typed here (made by open sign-up, or an email changed later, the main Owner's
+    included) is not signed in to straight away: the sign-in page asks for that account's password **once**. A link
+    sent to that email (*Forgot password?*, *Email me a sign-in link*) or a browser already signed in to the account
+    does the same. After that, GitHub or Google signs in directly. Accounts made from an invite to their own email, or
+    made with GitHub or Google, need nothing.
+  - Until the main Owner's email is proven, Subcrew emails the main Owner **no** reset link and no sign-in link, and
+    the sign-in page answers as it does for any email. To prove it, type your password and press **Send me a sign-in
+    link** under Settings → Sign-in and email (shown until then). Open the link in **the same browser**, signed in, and
+    type your password again. Opened anywhere else, it does nothing. GitHub or Google with that email, verified there,
+    proves it too (with the password once, above). A main Owner who can't sign in runs `node src/cli.js new-password`
+    on the server.
+  - The main Owner's first email needs their password, like any change of email, so a signed-in browser alone can't
+    add one. A password typed again to confirm a change counts with the wrong passwords at sign-in.
+  - To change the mail server, port or user name, type the app password again: the saved one is never sent to another
+    server.
+  - New people still follow **Who may join**: with *Invite only* (the default) they need an invite, and the email they
+    sign in with must be the invited email.
+  - The secrets are kept in files in the data folder (`app/github-client-secret.key`, `app/google-client-secret.key`,
+    `app/smtp-password.key`), never in backups. After a restore on another server, paste them again.
+  - The callback addresses come from the app's address (Settings → Web address, else `PUBLIC_URL`). The settings page
+    shows them with Copy buttons. When the address changes, change them at GitHub and Google too.
+  - The server needs outgoing connections on port 443 (GitHub and Google) and 587 (mail).
+- **GitHub sign-in.**
+  1. Signed in to GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App**
+     (`https://github.com/settings/applications/new`).
+  2. **Application name:** `Subcrew`. **Homepage URL:** the app's address, for example
+     `https://agents.example.com`. **Authorization callback URL:** copy it from the settings page, for example
+     `https://agents.example.com/api/login/github/callback`. Leave *Enable Device Flow* off. **Register application.**
+  3. Copy the **Client ID**. Press **Generate a new client secret** and copy it at once: GitHub shows it only once.
+  4. In the app, paste both under GitHub sign-in, **Save**, then turn **GitHub sign-in** on.
+- **Google sign-in.** Google accepts only an address with a domain name, not an IP address.
+  1. Open the Google Cloud console (`https://console.cloud.google.com`) and make a project, for example `Subcrew`.
+  2. Open **Google Auth Platform** (APIs & Services → OAuth consent screen) and press **Get started**. App name
+     `Subcrew`; your email as the support and contact email; **Audience: External**. Agree and **Create**.
+  3. **Testing** mode is fine. Under **Audience → Test users**, add the Google account of each person who may sign
+     in with Google (up to 100). Others are refused by Google.
+  4. Open **Clients → Create client** (or APIs & Services → Credentials → Create credentials → OAuth client ID).
+     **Application type: Web application**, name `Subcrew`. Under **Authorized redirect URIs** add the callback URL
+     from the settings page, for example `https://agents.example.com/api/login/google/callback`. **Create.**
+  5. Copy the **Client ID** and the **Client secret** at once: Google may not show the secret again.
+  6. In the app, paste both under Google sign-in, **Save**, then turn **Google sign-in** on.
+- **Email through Gmail** (an app password, with smtp.gmail.com, port 587 and STARTTLS).
+  1. The Gmail account needs **2-Step Verification**: Google Account → **Security** → 2-Step Verification → turn it
+     on.
+  2. Open **App passwords** (`https://myaccount.google.com/apppasswords`), name it `Subcrew` and press **Create**.
+     Copy the 16-letter password; the spaces don't matter. If the page says the setting is not available, 2-Step
+     Verification is not on yet, or the account is a work account whose admin turned app passwords off.
+  3. In the app, under Email: the mail server `smtp.gmail.com` and port `587` are filled in already. **User name:**
+     the full Gmail address. **App password:** the 16 letters. Leave **From address** empty: Gmail sends from its own
+     address. **Save.**
+  4. Under **Send a test email**, enter an address and press the button. When it arrives (look in spam too), turn
+     **Email** on.
+  5. While email is on, invites and reset links are emailed (they are still shown to copy), and the sign-in page offers
+     **Forgot password?** and **Email me a sign-in link**. Those links work for 15 minutes, once, for anyone with an
+     account and an email, so keep that mailbox safe. A link can be sent again after 45 seconds. An email that fails is
+     logged without its address and without its link.
+  6. Main Owner: type your password, press **Send me a sign-in link**, and open the link in this same browser, where it
+     asks for your password again. That proves your email; until then you get no reset or sign-in link by email.
+  7. To stop it, turn Email off or press **Remove**, which also deletes the saved app password. Revoke the app password
+     in the Google Account when it is no longer used.
+
 ## 7. Updates and going back
 **Nothing updates by itself**, unless automatic updates from GitHub are set up (below). Release a new version when
 Berk asks:
