@@ -1,16 +1,29 @@
 import { db, now, transaction } from './db.js';
 import { getSetting, setSetting } from './settings.js';
 import { webOrigin } from './webAddress.js';
+import { mailReady, providerOn } from './signinSettings.js';
 import { randomCredential, tokenHash } from './oauthStore.js';
+import { inviteMail, mailOn, resetMail, signInLinkMail, trySendMail } from './accountMail.js';
+import { emailProven, markEmailProven } from './signinLinking.js';
+import { addressGroup } from './addressGroup.js';
 import {
   GUEST_REFUSAL, changeOwnPassword, checkNewPassword, cleanPersonName,
-  insertUser, loginFailed, loginWait, mainOwner, normalizeEmail, passwordWait, personInfo,
-  requireBrowser, requireOrigin, requireOwner, sendLogin, userByEmail, userById, validEmail, validPersonName,
-  verifyPassword, hashPassword,
+  insertUser, loginFailed, loginWait, mainOwner, normalizeEmail, ownPasswordRefusal, passwordWait, personInfo,
+  requireBrowser, requireOrigin, requireOwner, sendLogin, sessionOf, userByEmail, userById, validEmail, validPersonName,
+  hashPassword,
 } from './auth.js';
 
 const INVITE_ERROR = 'This invite has expired or was already used.';
 const RESET_ERROR = 'This link has expired or was already used.';
+const SIGN_IN_LINK_ERROR = 'This sign-in link has expired or was already used.';
+const NO_MAIL_ERROR = "This Subcrew can't send email. Ask the owner of this Subcrew for a reset link.";
+// "Forgot password?" and "Email me a sign-in link" (part 4): a link works for 15 minutes, once. One email address gets at
+// most one link every 45 seconds, one network address 10 an hour (an IPv6 /64 network counts as one address), and the
+// whole server 100 an hour.
+const EMAIL_LINK_MINUTES = 15;
+const EMAIL_LINK_GAP_SECONDS = 45;
+const MAIN_OWNER_LINK_ERROR = 'This link proves your email. Open it in the browser where you are already signed in to Subcrew.';
+const LINK_PASSWORD_ERROR = 'That password is not right.';
 const SIGNUP_ERROR = 'New accounts need an invite from the owner.';
 const LAST_OWNER_ERROR = 'Subcrew needs at least one owner.';
 const MAIN_OWNER_ERROR = "The main owner of this Subcrew can't be removed or made a Member.";
@@ -74,8 +87,7 @@ function validToken(req, res, table, message) {
   }
   const token = String(req.params.token ?? '');
   const row = TOKEN.test(token) ? db.prepare(`SELECT * FROM ${table} WHERE token_hash = ?`).get(tokenHash(token)) : null;
-  if (!row && table === 'invites') loginFailed(address);
-  if (!row && table === 'reset_links') loginFailed(address);
+  if (!row) loginFailed(address);
   if (!row || row.used_at || row.expires_at <= now()) {
     res.status(404).json({ error: message });
     return null;
@@ -89,14 +101,87 @@ function makeLink(kind) {
   return { token, hash: tokenHash(token), path: `/${kind}/${token}` };
 }
 
+// New accounts per address: 5 an hour, by email and password, GitHub or Google (src/signinProviders.js).
 const signupFailures = new Map();
-function signupAllowed(address, at = Date.now()) {
+export function signupAllowed(address, at = Date.now()) {
   const recent = (signupFailures.get(address) ?? []).filter((time) => at - time < 3_600_000);
-  signupFailures.set(address, recent);
+  if (recent.length) signupFailures.set(address, recent);
+  else signupFailures.delete(address);
   return recent.length < 5;
 }
-function signupMade(address, at = Date.now()) {
+export function signupMade(address, at = Date.now()) {
   signupFailures.set(address, [...(signupFailures.get(address) ?? []), at]);
+}
+
+// ---------- Links by email (part 4) ----------
+
+const lastLinkTo = new Map(); // email -> time of the last link asked for
+const lastTestLink = new Map(); // owner's id -> time of their last test sign-in link (Settings → Sign-in and email)
+const linksFrom = new Map(); // network address (src/addressGroup.js) -> times
+let linksOverall = [];
+
+/** Seconds before `key` can have another link (0: now). `sent` maps keys to the time of their last link. */
+function linkWait(sent, key, at) {
+  for (const [other, time] of sent) if (at - time >= EMAIL_LINK_GAP_SECONDS * 1000) sent.delete(other);
+  const last = sent.get(key);
+  return last ? Math.max(1, Math.ceil((last + EMAIL_LINK_GAP_SECONDS * 1000 - at) / 1000)) : 0;
+}
+
+function emailLinkAllowed(address, at) {
+  const hour = (times) => times.filter((time) => at - time < 3_600_000);
+  linksOverall = hour(linksOverall);
+  for (const [from, times] of linksFrom) {
+    const recent = hour(times);
+    if (recent.length) linksFrom.set(from, recent);
+    else linksFrom.delete(from);
+  }
+  return (linksFrom.get(address)?.length ?? 0) < 10 && linksOverall.length < 100;
+}
+
+/** For tests: forget the email link limits. */
+export function resetEmailLinkLimits() {
+  lastLinkTo.clear();
+  lastTestLink.clear();
+  linksFrom.clear();
+  linksOverall = [];
+}
+
+const isMainOwner = (user) => Number(user?.id) === Number(mainOwner()?.id);
+
+/**
+ * The main owner, while their email is not proven (src/signinLinking.js): Subcrew emails them no reset or sign-in link,
+ * since a mistyped or old address would let its reader take over the whole Subcrew. Only their own test sign-in link
+ * goes out, sent with their password, and it works only in a browser where they are signed in, with their password.
+ */
+const mainOwnerUnproven = (user) => isMainOwner(user) && !emailProven(user);
+
+/** The signed-in person's own password, typed again (src/auth.js): a wrong or missing one is refused. */
+function checkOwnPassword(req, user, password, wrong) {
+  const refusal = ownPasswordRefusal(req, user, password, wrong);
+  if (refusal) throw httpError(refusal.status, refusal.error);
+}
+
+/** Makes the link and sends it. The answer to the browser never waits for the email, so it says nothing about accounts. */
+function emailLink(user, purpose) {
+  const createdAt = now();
+  const expiresAt = new Date(Date.now() + EMAIL_LINK_MINUTES * 60_000).toISOString();
+  const link = makeLink(purpose === 'reset' ? 'reset' : 'login/link');
+  transaction(() => {
+    if (purpose === 'reset') {
+      // A link the person asked for replaces their earlier ones, but not a link an owner made for them.
+      db.prepare('DELETE FROM reset_links WHERE user_id = ? AND emailed = 1').run(user.id);
+      db.prepare('INSERT INTO reset_links(token_hash, user_id, created_by, created_at, expires_at, emailed) VALUES (?, ?, NULL, ?, ?, 1)')
+        .run(link.hash, user.id, createdAt, expiresAt);
+    } else {
+      db.prepare('DELETE FROM sign_in_links WHERE user_id = ? OR expires_at < ?').run(user.id, createdAt);
+      db.prepare('INSERT INTO sign_in_links(token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+        .run(link.hash, user.id, createdAt, expiresAt);
+    }
+  }, 'IMMEDIATE');
+  const message = purpose === 'reset'
+    ? resetMail({ link: webOrigin() + link.path, works: `${EMAIL_LINK_MINUTES} minutes` })
+    : signInLinkMail({ link: webOrigin() + link.path });
+  return trySendMail(user.email, message, purpose === 'reset' ? 'reset link' : 'sign-in link');
 }
 
 function refuseWhenClosed() {
@@ -112,9 +197,86 @@ export function mountAccountRoutes(app) {
     main_owner_needs_email: Boolean(mainOwner() && !mainOwner().email),
     demo: Boolean(getSetting('guest_password_hash')),
     signup: getSetting('signup_mode'),
-    github: false,
-    google: false,
-    mail: false,
+    // Part 4: each is true only while it is set up and an owner turned it on (Settings → Sign-in and email).
+    github: providerOn('github'),
+    google: providerOn('google'),
+    mail: mailOn(),
+  }));
+
+  // "Forgot password?" (purpose reset) and "Email me a sign-in link" (purpose signin). The answer is the same whether or
+  // not the email has an account here.
+  app.post('/api/login/email-link', requireOrigin, route((req, res) => {
+    if (!mailOn()) throw httpError(409, NO_MAIL_ERROR);
+    const purpose = req.body?.purpose;
+    if (!['reset', 'signin'].includes(purpose)) throw httpError(400, 'Choose a reset link or a sign-in link.');
+    const email = checkEmail(req.body?.email);
+    const at = Date.now();
+    const wait = linkWait(lastLinkTo, email, at);
+    if (wait) return res.status(429).json({ error: `You can send another link in ${wait} seconds.`, wait });
+    const group = addressGroup(req.ip);
+    if (!emailLinkAllowed(group, at)) throw httpError(429, 'Too many emails from this address. Try again later.');
+    lastLinkTo.set(email, at);
+    linksFrom.set(group, [...(linksFrom.get(group) ?? []), at]);
+    linksOverall.push(at);
+    res.set('Cache-Control', 'no-store').json({ ok: true, wait: EMAIL_LINK_GAP_SECONDS, minutes: EMAIL_LINK_MINUTES });
+    // The link is made and sent only after the answer, so the answer takes as long whether or not the email has an account.
+    // The main owner gets none while their email is not proven, with the same answer, so nobody can tell; on the server,
+    // node src/cli.js new-password stays their way back in.
+    setImmediate(() => {
+      try {
+        const user = userByEmail(email);
+        if (user?.email && !mainOwnerUnproven(user)) emailLink(user, purpose);
+      } catch (err) {
+        console.error(`Could not make the ${purpose === 'reset' ? 'reset' : 'sign-in'} link: ${err.message}`);
+      }
+    });
+  }));
+
+  // Settings → Sign-in and email: an owner emails themselves a sign-in link, to see one arrive. It is how the main owner
+  // proves their email: opened in the browser where they are signed in, with their password (see the link routes). It
+  // asks for the password too, so a signed-in browser alone sends none.
+  app.post('/api/settings/mail/test-link', requireBrowser, requireOwner, requirePerson, route((req, res) => {
+    const user = req.user;
+    if (!user.email) throw httpError(400, 'Add your email under Your account first.');
+    if (!mailReady()) throw httpError(400, 'Save the mail server, user name and app password first.');
+    const at = Date.now();
+    const wait = linkWait(lastTestLink, user.id, at);
+    if (wait) return res.status(429).json({ error: `You can send another link in ${wait} seconds.`, wait });
+    checkOwnPassword(req, user, req.body?.current_password);
+    lastTestLink.set(user.id, at);
+    res.set('Cache-Control', 'no-store');
+    return emailLink(user, 'signin').then(({ sent, error }) => (sent
+      ? res.json({ ok: true, message: `Sent to ${user.email}. Open the link in this browser within ${EMAIL_LINK_MINUTES} minutes.` })
+      : res.status(502).json({ error })));
+  }));
+
+  app.get('/api/login/link/:token', route((req, res) => {
+    const link = validToken(req, res, 'sign_in_links', SIGN_IN_LINK_ERROR);
+    if (!link) return;
+    const user = userById(link.user_id);
+    if (!user) throw httpError(404, SIGN_IN_LINK_ERROR);
+    // The link that proves the main owner's email asks for their password too (see below).
+    res.set('Cache-Control', 'no-store').json({ email: user.email, ...(mainOwnerUnproven(user) && { needs_password: true }) });
+  }));
+
+  // The link opens a page with a button, so a mail scanner that only opens links can't use it up.
+  app.post('/api/login/link/:token', requireOrigin, route((req, res) => {
+    const link = validToken(req, res, 'sign_in_links', SIGN_IN_LINK_ERROR);
+    if (!link) return;
+    const user = userById(link.user_id);
+    if (!user) throw httpError(404, SIGN_IN_LINK_ERROR);
+    // A link to the main owner's email that is not proven yet works only where the main owner is signed in, with their
+    // password, and proves it there. Whoever else reads that mailbox, or has only their browser, gets nowhere, and the
+    // link stays for the right browser.
+    if (mainOwnerUnproven(user)) {
+      if (Number(sessionOf(req)?.user_id) !== Number(user.id)) throw httpError(403, MAIN_OWNER_LINK_ERROR);
+      checkOwnPassword(req, user, req.body?.current_password, LINK_PASSWORD_ERROR);
+    }
+    const used = db.prepare('UPDATE sign_in_links SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?').run(now(), link.id, now());
+    if (used.changes !== 1) throw httpError(404, SIGN_IN_LINK_ERROR);
+    // The link went to this email only, so whoever uses it reads that mailbox.
+    markEmailProven(user.id);
+    sendLogin(req, res, userById(user.id));
   }));
 
   app.get('/api/me', requireBrowser, (req, res) => {
@@ -130,17 +292,19 @@ export function mountAccountRoutes(app) {
     if (!Object.hasOwn(body, 'name') && !Object.hasOwn(body, 'email')) throw httpError(400, 'Choose a name or email to change.');
     const name = Object.hasOwn(body, 'name') ? checkName(body.name) : current.name;
     const email = Object.hasOwn(body, 'email') ? checkEmail(body.email) : current.email;
-    if (current.email && email !== current.email && !verifyPassword(body.current_password, current.password_hash)) {
-      throw httpError(400, 'The current password is not right.');
-    }
+    // A new email needs the current password. So does the main owner's first one: with a signed-in browser alone,
+    // someone could add their own email, prove it and take the whole Subcrew with "Forgot password?".
+    if (email !== current.email && (current.email || isMainOwner(current))) checkOwnPassword(req, current, body.current_password);
     if (email !== current.email) checkEmailFree(email);
-    db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(name, email, current.id);
+    // A new email is not proven until a link sent to it is used (src/signinLinking.js).
+    const proven = email === current.email ? current.email_proven_at : null;
+    db.prepare('UPDATE users SET name = ?, email = ?, email_proven_at = ? WHERE id = ?').run(name, email, proven, current.id);
     res.json(meResponse(userById(current.id)));
   }));
 
   const changePassword = route((req, res) => {
     const { current, password } = req.body ?? {};
-    if (!verifyPassword(current, req.user.password_hash)) throw httpError(400, 'The current password is not right.');
+    checkOwnPassword(req, req.user, current);
     changeOwnPassword(req.user.id, password, { keepSessionHash: req.session.token_hash });
     res.json({ ok: true });
   });
@@ -180,9 +344,13 @@ export function mountAccountRoutes(app) {
     const link = makeLink('invite');
     const result = db.prepare(`INSERT INTO invites(token_hash, email, role, created_by, created_at, expires_at)
       VALUES (?, ?, ?, ?, ?, ?)`).run(link.hash, email, role, req.session.user_id, createdAt, expiresAt);
-    res.set('Cache-Control', 'no-store').json({
-      id: Number(result.lastInsertRowid), email, role, expires_at: expiresAt, link: webOrigin() + link.path,
-    });
+    const answer = { id: Number(result.lastInsertRowid), email, role, expires_at: expiresAt, link: webOrigin() + link.path };
+    res.set('Cache-Control', 'no-store');
+    if (!mailOn()) return res.json(answer);
+    // While email is on, the invite is emailed too. The link is still shown once, to copy if the email does not arrive.
+    const inviter = userById(req.session.user_id)?.name;
+    return trySendMail(email, inviteMail({ inviter, role, link: answer.link }), 'invite')
+      .then(({ sent, error }) => res.json({ ...answer, emailed: sent, ...(error && { email_error: error }) }));
   }));
 
   app.delete('/api/invites/:id', requireBrowser, requireOwner, (req, res) => {
@@ -234,7 +402,11 @@ export function mountAccountRoutes(app) {
       db.prepare(`INSERT INTO reset_links(token_hash, user_id, created_by, created_at, expires_at)
         VALUES (?, ?, ?, ?, ?)`).run(link.hash, user.id, req.session.user_id, createdAt, expiresAt);
     }, 'IMMEDIATE');
-    res.set('Cache-Control', 'no-store').json({ link: webOrigin() + link.path, expires_at: expiresAt });
+    const answer = { link: webOrigin() + link.path, expires_at: expiresAt };
+    res.set('Cache-Control', 'no-store');
+    if (!mailOn() || !user.email) return res.json(answer);
+    return trySendMail(user.email, resetMail({ link: answer.link, works: '24 hours' }), 'reset link')
+      .then(({ sent, error }) => res.json({ ...answer, email: user.email, emailed: sent, ...(error && { email_error: error }) }));
   }));
 
   app.put('/api/signup', requireBrowser, requireOwner, route((req, res) => {
@@ -261,9 +433,10 @@ export function mountAccountRoutes(app) {
     const at = now();
     const user = transaction(() => {
       if (userByEmail(invite.email)) throw httpError(409, `${invite.email} already has an account.`);
+      // An owner invited this email, so it counts as proven (src/signinLinking.js).
       const created = insertUser({
         email: invite.email, name, role: invite.role, passwordHash: hashPassword(password), invitedBy: invite.created_by,
-        at, lastSignInAt: at,
+        at, lastSignInAt: at, emailProvenAt: at,
       });
       const used = db.prepare('UPDATE invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?')
         .run(at, created.id, invite.id, at);
@@ -273,17 +446,23 @@ export function mountAccountRoutes(app) {
     sendLogin(req, res, user);
   }));
 
+  // An emailed reset link for the main owner works only once their email is proven: Subcrew no longer sends one before
+  // that, and one sent earlier (or to an email they have since changed) stops working.
+  const heldReset = (reset, user) => Boolean(reset.emailed) && mainOwnerUnproven(user);
+
   app.get('/api/reset/:token', route((req, res) => {
     const reset = validToken(req, res, 'reset_links', RESET_ERROR);
     if (!reset) return;
-    res.set('Cache-Control', 'no-store').json({ email: userById(reset.user_id)?.email ?? null });
+    const user = userById(reset.user_id);
+    if (user && heldReset(reset, user)) throw httpError(404, RESET_ERROR);
+    res.set('Cache-Control', 'no-store').json({ email: user?.email ?? null });
   }));
 
   app.post('/api/reset/:token', requireOrigin, route((req, res) => {
     const reset = validToken(req, res, 'reset_links', RESET_ERROR);
     if (!reset) return;
     const user = userById(reset.user_id);
-    if (!user) throw httpError(404, RESET_ERROR);
+    if (!user || heldReset(reset, user)) throw httpError(404, RESET_ERROR);
     const password = checkNewPassword(req.body?.password);
     changeOwnPassword(user.id, password, {
       before: () => {
@@ -292,6 +471,8 @@ export function mountAccountRoutes(app) {
         if (used.changes !== 1) throw httpError(404, RESET_ERROR);
       },
     });
+    // A link the person asked for went to their email only (an owner's link was shown to the owner as well).
+    if (reset.emailed) markEmailProven(user.id);
     sendLogin(req, res, userById(user.id));
   }));
 

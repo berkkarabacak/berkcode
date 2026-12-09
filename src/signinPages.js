@@ -12,4 +12,6 @@ export function mountSignInPages(app) {
   app.get('/signup', page);
   app.get('/invite/:token', page);
   app.get('/reset/:token', page);
+  // Part 4: the page an emailed sign-in link opens. It signs in only with its button (POST /api/login/link/:token).
+  app.get('/login/link/:token', page);
 }

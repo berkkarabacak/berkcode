@@ -13,6 +13,7 @@ import { PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
 import { acceptsOrigin, webOrigin } from './webAddress.js';
 import { oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
 import { redact } from './redact.js';
+import { LINK_COOKIE, clearedLinkCookie, finishLink } from './signinLinking.js';
 
 export const SESSION_COOKIE = 'ar_session';
 const SESSION_DAYS = 30;
@@ -27,6 +28,8 @@ export const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, 'initial-password.txt')
 // ---------- Passwords and the main owner ----------
 
 const SCRYPT = { N: 16384, r: 8, p: 1 };
+/** The password of an account made with GitHub or Google: it matches no password (verifyPassword needs six parts). */
+export const NO_PASSWORD = '!';
 const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$cnVubmVyLWR1bW15LXNhbHQ=$mQLT8pX7llbamS9+3bsl0arnjoymy62I/GmzdfF2ehc=';
 
 export function hashPassword(password) {
@@ -37,12 +40,14 @@ export function hashPassword(password) {
 
 export function verifyPassword(password, stored) {
   const parts = String(stored ?? '').split('$');
-  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
-  const [, N, r, p, salt, hash] = parts;
+  // An account without a password (NO_PASSWORD) is checked against a stand-in hash, so that the answer takes as long as
+  // for any other account and does not tell who signs in with GitHub or Google. It never matches.
+  const usable = parts.length === 6 && parts[0] === 'scrypt';
+  const [, N, r, p, salt, hash] = usable ? parts : DUMMY_PASSWORD_HASH.split('$');
   const expected = Buffer.from(hash, 'base64');
   try {
     const actual = crypto.scryptSync(String(password ?? ''), Buffer.from(salt, 'base64'), expected.length, { N: Number(N), r: Number(r), p: Number(p) });
-    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    return usable && actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
   } catch {
     return false;
   }
@@ -179,9 +184,12 @@ export function newPassword() {
   return INITIAL_PASSWORD_FILE;
 }
 
-export function insertUser({ email = null, name, role, passwordHash, invitedBy = null, at = now(), lastSignInAt = null }) {
-  const result = db.prepare(`INSERT INTO users(email, name, role, password_hash, created_at, last_sign_in_at, invited_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(email, name, role, passwordHash, at, lastSignInAt, invitedBy);
+/** emailProvenAt: when the email was proven (an invite to it, or GitHub or Google); see src/signinLinking.js. */
+export function insertUser({
+  email = null, name, role, passwordHash, invitedBy = null, at = now(), lastSignInAt = null, emailProvenAt = null,
+}) {
+  const result = db.prepare(`INSERT INTO users(email, name, role, password_hash, created_at, last_sign_in_at, invited_by, email_proven_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(email, name, role, passwordHash, at, lastSignInAt, invitedBy, email ? emailProvenAt : null);
   return userById(Number(result.lastInsertRowid));
 }
 
@@ -235,7 +243,7 @@ export function ensurePassword() {
 
 const expiry = () => new Date(Date.now() + SESSION_DAYS * 86_400_000).toISOString();
 
-function readCookie(req, name) {
+export function readCookie(req, name) {
   for (const part of String(req.headers?.cookie ?? '').split(';')) {
     const i = part.indexOf('=');
     if (i > 0 && part.slice(0, i).trim() === name) {
@@ -254,6 +262,11 @@ export const personInfo = (user) => ({
   needs_email: user.role === 'owner' && !user.email,
   // Settings → Your account: the main owner's new password also removes the access tokens and app connections.
   main_owner: user.role === 'owner' && Number(mainOwner()?.id) === Number(user.id),
+  // An account made with GitHub or Google has no password until its person chooses one with a reset link.
+  has_password: user.password_hash !== NO_PASSWORD,
+  // Part 4: an invite, GitHub or Google, or a link sent to it proved the email (src/signinLinking.js). Until then the
+  // main owner is emailed no reset or sign-in link, and Settings → Sign-in and email asks them to prove it.
+  email_proven: Boolean(user.email && user.email_proven_at),
 });
 
 /** Starts a browser session. Without a person it keeps the desktop/OAuth behavior and the old role-string form. */
@@ -400,6 +413,8 @@ export function resetLoginLimits() {
 const OPEN_PATHS = new Set([
   '/login', '/signup', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico',
   '/js/login.js', '/js/signinPages.js', '/js/agentIcons.js', '/js/theme.js',
+  // Part 4: GitHub and Google sign-in (src/signinProviders.js) and asking for a reset or sign-in link by email.
+  '/api/login/github', '/api/login/google', '/api/login/github/callback', '/api/login/google/callback', '/api/login/email-link',
 ].map((openPath) => openPath.toLowerCase())); // isOpenPath compares lower-case paths.
 /** The invite and reset links: their pages and their own API routes, each open only for the method it has. */
 const OPEN_TOKEN_ROUTES = [
@@ -409,6 +424,10 @@ const OPEN_TOKEN_ROUTES = [
   ['POST', /^\/api\/invites\/[^/]+\/accept$/],
   ['GET', /^\/api\/reset\/[^/]+$/],
   ['POST', /^\/api\/reset\/[^/]+$/],
+  // "Email me a sign-in link": the page the link opens, and its API.
+  ['GET', /^\/login\/link\/[^/]+$/],
+  ['GET', /^\/api\/login\/link\/[^/]+$/],
+  ['POST', /^\/api\/login\/link\/[^/]+$/],
 ];
 export function isOpenPath(method, requestPath) {
   const p = String(requestPath).replace(/\/+$/, '').toLowerCase() || '/';
@@ -507,21 +526,40 @@ export function mountResourceAuth(app) {
 }
 
 // The login page may resume the app's own authorization endpoint after checking the password.
-function authorizeReturn(value) {
+export function authorizeReturn(value) {
   if (typeof value !== 'string' || value.length > 8192) return null;
   const base = 'https://app.invalid';
   const url = URL.parse(value, base);
   return url?.origin === base && url.pathname === '/oauth/authorize' ? url.pathname + url.search : null;
 }
 
-export function passwordWait(res, wait) {
+const waitText = (wait) => {
   const minutes = Math.ceil(wait / 60);
-  return res.status(429).json({ error: `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` });
+  return `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+};
+
+export function passwordWait(res, wait) {
+  return res.status(429).json({ error: waitText(wait) });
 }
 
-export function sendLogin(req, res, user, continuation = null, guest = false) {
+/**
+ * The signed-in person's own password, typed again to confirm a change: a new email or password, the main owner's first
+ * email, proving it (src/accountRoutes.js). A wrong one counts with the wrong passwords at sign-in, so a stolen session
+ * can't keep guessing it here instead. Answers null when it is right, else the status and the words to answer with.
+ */
+export function ownPasswordRefusal(req, user, password, wrong = 'The current password is not right.') {
+  const address = String(req.ip ?? '');
+  const wait = loginWait(address);
+  if (wait) return { status: 429, error: waitText(wait) };
+  if (user && verifyPassword(password, user.password_hash)) return null;
+  // Nothing typed is no guess: a page that did not ask for the password costs no try.
+  if (typeof password === 'string' && password) loginFailed(address);
+  return { status: 400, error: wrong };
+}
+
+export function sendLogin(req, res, user, continuation = null, guest = false, cookies = []) {
   const token = guest ? createSession(req, { role: 'guest' }) : createUserSession(req, user);
-  return res.set('Set-Cookie', sessionCookie(token, req)).json({
+  return res.set('Set-Cookie', [sessionCookie(token, req), ...cookies]).json({
     ok: true,
     ...(continuation && { continue: continuation }),
     needs_email: guest ? false : personInfo(user).needs_email,
@@ -561,7 +599,10 @@ export function mountAuth(app) {
     // Only an owner's sign-in clears this address's wrong tries. The demo password, a Member's own password and the
     // invite and reset links never do, so none of them can be used to keep guessing an owner's password.
     if (user?.role === 'owner') loginSucceeded(address);
-    return sendLogin(req, res, user, user?.role === 'owner' ? authorizeReturn(body.continue) : null, guest);
+    // GitHub or Google sent this browser here to enter the account's password once (src/signinLinking.js): from now
+    // on they sign in to it directly.
+    const linked = Boolean(user && finishLink(readCookie(req, LINK_COOKIE), user.id));
+    return sendLogin(req, res, user, user?.role === 'owner' ? authorizeReturn(body.continue) : null, guest, linked ? [clearedLinkCookie(req)] : []);
   });
 
   app.use((req, res, next) => {
@@ -584,7 +625,8 @@ export function mountAuth(app) {
   app.post('/api/password', requireOwner, (req, res) => {
     const { current, password } = req.body ?? {};
     const user = userById(req.session.user_id);
-    if (!user || !verifyPassword(current, user.password_hash)) return res.status(400).json({ error: 'The current password is not right.' });
+    const refusal = ownPasswordRefusal(req, user, current);
+    if (refusal) return res.status(refusal.status).json({ error: refusal.error });
     try {
       changeOwnPassword(user.id, password, { keepSessionHash: req.session.token_hash });
     } catch (err) {
@@ -613,11 +655,15 @@ export function mountAccessTokenSettings(app) {
 export const OWNER_REFUSAL = 'Only the owner of this Subcrew can change this.';
 export const GUEST_REFUSAL = 'This is a view-only demo login. Nothing can be changed with it.';
 /** The only requests that change something a guest may send: signing in or out, and talking to the voice assistant. */
-const GUEST_WRITES = new Set(['/api/login', '/api/logout', '/api/voice/session', '/api/voice/usage', '/api/voice/tool']);
+const GUEST_WRITES = new Set(['/api/login', '/api/logout', '/api/login/email-link', '/api/voice/session', '/api/voice/usage', '/api/voice/tool']);
+/** An emailed sign-in link works in a browser that has the demo login open, as the password sign-in does. */
+const GUEST_SIGN_IN_LINK = /^\/api\/login\/link\/[^/]+$/;
 /** Pages and data a guest may not open even to look: downloads, backups, tokens, sign-ins, diagnostics and app connections. */
 const GUEST_HIDDEN = [
   /^\/api\/backup/, /^\/api\/projects\/[^/]+\/download/, /^\/api\/access-tokens/, /^\/api\/diagnostics/, /^\/api\/connected-apps/,
   /^\/api\/agents\/[^/]+\/accounts/, /^\/api\/guest-login/, /^\/api\/mcp/, /^\/oauth/, /^\/mcp/,
+  // Settings → Sign-in and email: client IDs, secrets' last characters and the mail account (owners only anyway).
+  /^\/api\/settings\/(?:sign-in|mail)(?:\/|$)/,
 ];
 /** Files whose names suggest secrets are not shown to a guest. */
 const SECRET_FILE = /(^|[\\/])(\.env[^\\/]*|\.npmrc|\.netrc|id_[a-z0-9]+|[^\\/]*(secret|credential|password|token|private)[^\\/]*|[^\\/]*\.(pem|key|p12|pfx))$/i;
@@ -631,7 +677,7 @@ const redactDeep = (value) => typeof value === 'string' ? redact(value)
 export function guestAllows(method, requestPath, query = {}) {
   const p = String(requestPath).replace(/\/+$/, '').toLowerCase() || '/';
   if (GUEST_HIDDEN.some((pattern) => pattern.test(p))) return false;
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(String(method).toUpperCase())) return GUEST_WRITES.has(p);
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(String(method).toUpperCase())) return GUEST_WRITES.has(p) || GUEST_SIGN_IN_LINK.test(p);
   if (/^\/api\/projects\/[^/]+\/files$/.test(p) && SECRET_FILE.test(String(query.path ?? ''))) return false;
   return true;
 }

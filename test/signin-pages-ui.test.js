@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   DEFAULT_LOGIN_OPTIONS, normalizeLoginOptions, pageRoute, getLoginOptions, signIn, getInvite, acceptInvite, getReset,
   resetPassword, createAccount, providerStartHtml, emailOnlyHtml, passwordStepHtml, sharedPasswordHtml, demoHtml,
-  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref,
+  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref, signInLinkHtml, useSignInLink,
 } from '../public/js/signinPages.js';
 
 const page = readFileSync(new URL('../public/login.html', import.meta.url), 'utf8');
@@ -168,7 +168,8 @@ test('on the invite page, “Accept with email and a password” opens the name 
   t.after(() => { delete globalThis.document; delete globalThis.location; globalThis.fetch = realFetch; });
   await import('../public/js/login.js?invite-form-test');
   for (let i = 0; i < 50 && !center.innerHTML.includes('invite-show-form'); i++) await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(asked, ['/api/invites/tok123']);
+  // The invite page also asks which ways in are on, for “Accept with GitHub” and “Accept with Google” (part 4).
+  assert.deepEqual(asked, ['/api/invites/tok123', '/api/login/options']);
   assert.match(center.innerHTML, /id="invite-show-form"/);
   assert.doesNotMatch(center.innerHTML, /<form id="invite-form"/);
   listeners.click({ target: { closest: (selector) => (selector === '#invite-show-form' ? {} : null) } });
@@ -231,6 +232,32 @@ test('the reset page shows its email and new-password rules and uses the token o
     { url: '/api/reset/fixture-token', body: { password: 'new fixture password' } },
   ]);
   assert.match(invalidLinkHtml('reset', 'This link has expired or was already used.'), /This link has expired or was already used\./);
+});
+
+test('an emailed sign-in link signs in with its button; the link that proves the main owner’s email asks for the password', async () => {
+  const plain = signInLinkHtml({ email: 'kim@example.com' });
+  assert.match(plain, /Sign in as <b>kim@example\.com<\/b> on this browser\.<\/p>/);
+  assert.doesNotMatch(plain, /type="password"/);
+  const proving = signInLinkHtml({ email: 'owner@example.com', linkNeedsPassword: true, error: error(400, 'That password is not right.') });
+  assert.match(proving, /This link proves your email, so type your password too\./);
+  assert.match(proving, /<label for="password">Your password<\/label>/);
+  assert.match(proving, /name="password" type="password" autocomplete="current-password"/);
+  assert.match(proving, /aria-invalid="true"/);
+  assert.match(proving, /That password is not right\./);
+
+  const token = 't'.repeat(43);
+  const calls = [];
+  const fetcher = async (url, init) => {
+    calls.push({ url, method: init.method, body: JSON.parse(init.body) });
+    return jsonResponse({ ok: true });
+  };
+  await useSignInLink(token, '', fetcher);
+  await useSignInLink(token, 'owner secret', fetcher);
+  assert.deepEqual(calls.map((call) => call.body), [{}, { current_password: 'owner secret' }]);
+  assert.ok(calls.every((call) => call.url === `/api/login/link/${token}` && call.method === 'POST'));
+  const controller = readFileSync(new URL('../public/js/login.js', import.meta.url), 'utf8');
+  assert.match(controller, /if \(form\.id === 'link-form'\) submit\(form, \(\) => useSignInLink\(route\.token, value\('password'\)\)/);
+  assert.match(controller, /state\.linkNeedsPassword = link\.needs_password === true;/);
 });
 
 test('page parsing never puts a token in markup', () => {

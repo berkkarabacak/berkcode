@@ -213,6 +213,16 @@ CREATE TABLE IF NOT EXISTS reset_links (
   used_at TEXT
 );
 
+-- "Email me a sign-in link" (web version, src/accountRoutes.js): one use, 15 minutes. Only a hash of each token is stored.
+CREATE TABLE IF NOT EXISTS sign_in_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+
 -- Signed-in browsers of the web version (src/auth.js). Only a hash of each session token is stored.
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -329,6 +339,14 @@ function addColumnIfMissing(table, column, definition) {
 // 'owner', 'member' or 'guest'. user_id is null for guests, desktop sessions and sessions made before accounts.
 addColumnIfMissing('sessions', 'role', "TEXT NOT NULL DEFAULT 'owner'");
 addColumnIfMissing('sessions', 'user_id', 'INTEGER');
+// Sign-in part 4 (src/signinLinking.js): when this account's email was proven here. GitHub and Google sign in to an
+// existing account only after that. An account made from an invite to its own email counts as proven.
+if (addColumnIfMissing('users', 'email_proven_at', 'TEXT')) {
+  db.exec(`UPDATE users SET email_proven_at = created_at WHERE email IS NOT NULL AND EXISTS (
+    SELECT 1 FROM invites WHERE invites.used_by = users.id AND invites.email = users.email COLLATE NOCASE)`);
+}
+// 1 for a reset link the person asked for by email: it went to that email only, so using it proves the email.
+addColumnIfMissing('reset_links', 'emailed', 'INTEGER NOT NULL DEFAULT 0');
 addColumnIfMissing('projects', 'created_by_user_id', 'INTEGER');
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');

@@ -134,6 +134,17 @@ export const SETTINGS_PAGES = {
       row('appearance', 'Appearance', 'Choose the colour scheme for this browser.', { keywords: 'theme dark light system', forRole: 'member' }),
     ],
   },
+  // Sign-in and accounts, part 4: GitHub and Google sign-in and the mail server (owners only).
+  'sign-in': {
+    title: 'Sign-in and email', icon: 'mail', mode: 'web', owner: true,
+    subtitle: 'Let people sign in with GitHub or Google, and let Subcrew send email.',
+    rows: [
+      row('github-signin', 'GitHub sign-in', 'Show “Continue with GitHub” on the sign-in page.', { keywords: 'github oauth login client id secret callback url' }),
+      row('google-signin', 'Google sign-in', 'Show “Continue with Google” on the sign-in page.', { keywords: 'google oauth login client id secret callback url gmail' }),
+      row('mail', 'Send email', 'Invites, reset links and sign-in links by email.', { keywords: 'email mail smtp gmail app password from address forgot password' }),
+      row('test-mail', 'Send a test email', 'Check that email arrives before you turn it on.', { keywords: 'email mail smtp test' }),
+    ],
+  },
   'web-address': {
     title: 'Web address', icon: 'globe', mode: 'web', subtitle: 'The main address people and apps use to reach this Subcrew.',
     rows: [
@@ -193,7 +204,7 @@ export const SETTINGS_GROUPS = [
   { title: 'Subscription agents', pages: agentPages(true) },
   { title: 'Pay-per-use agents', pages: agentPages(false) },
   { title: 'Integrations', pages: ['github', 'claude-code'] },
-  { title: 'Access', pages: ['people', 'account', 'web-address', 'share'] },
+  { title: 'Access', pages: ['people', 'account', 'sign-in', 'web-address', 'share'] },
   { title: 'Data and help', pages: ['backup', 'move', 'help'] },
 ];
 

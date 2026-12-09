@@ -69,17 +69,23 @@ export const SECRET_SETTINGS = {
   key_file_hash: 'The fingerprint of the Claude API key file',
   access_password_hash: "The main owner's original shared-password hash (kept for moving over and going back)",
   guest_password_hash: 'The view-only guest password of the web version (kept only as a hash)',
+  github_client_secret: 'The client secret of the GitHub sign-in (Settings → Sign-in and email)',
+  google_client_secret: 'The client secret of the Google sign-in (Settings → Sign-in and email)',
+  smtp_password: 'The app password of the mail server (Settings → Sign-in and email)',
 };
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [
   'api_key_source', 'port', 'web_address', 'start_with_windows', 'tray_icon', 'autostart_prompted', 'budget_paused_month', 'heartbeat',
   'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit', 'signup_mode',
+  // Sign-in and email belong to this server's address and hold people's email addresses: they stay on the server.
+  'github_client_id', 'github_signin', 'google_client_id', 'google_signin', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from', 'mail_on',
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {
   users: 'People’s accounts, email addresses and password hashes',
   invites: 'Invite email addresses and invite-token hashes',
   reset_links: 'Password-reset token hashes',
+  sign_in_links: 'Email sign-in link token hashes',
   sessions: 'The signed-in browsers of the web version',
   access_tokens: 'The access tokens for Claude Code',
   kimi_login: 'The Kimi Code CLI login',
@@ -90,7 +96,7 @@ const OTHER_SECRETS = {
 const NOT_INCLUDED = [
   'Run history and conversations, and the daily activity history (it stays in app.db on this computer and in its daily copies).',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
-  "The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys, people's accounts, and sign-in, invite and reset credentials.",
+  "The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys, people's accounts, sign-in, invite and reset credentials, and the GitHub, Google and email keys of the web version.",
   'Restore points (Undo) of earlier runs, and older versions of memory entries.',
   'node_modules folders inside the project files: the agent installs them again.',
   'Links inside the project folders, and project files that could not be read while the backup was made (another program had them open): "files_left_out" in the list of projects names them.',
@@ -160,7 +166,7 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
-      if (containsData && (samePath(full, DATA_DIR) || (/^(?:openrouter|openai)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
+      if (containsData && (samePath(full, DATA_DIR) || (/^(?:openrouter|openai|github-client-secret|google-client-secret|smtp-password)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
       let kind = item;
       if (item.isSymbolicLink()) {
         // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for

@@ -887,9 +887,21 @@ details.steps > summary:hover { color: var(--text); }
 .signin-lead { color: var(--muted); font-size: 15px; line-height: 1.5; margin: 0 0 26px; }
 .signin-btn { position: relative; width: 100%; height: 46px; flex: none; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 14px; font: 600 15px var(--font); color: var(--text); background: var(--panel); border: 1px solid var(--border-strong); }
 .signin-btn + .signin-btn { margin-top: 10px; }
+a.signin-btn { text-decoration: none; }
 .signin-btn svg { width: 18px; height: 18px; flex: none; }
 .signin-btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .signin-btn.primary:hover { background: var(--accent-dark); border-color: var(--accent-dark); }
+/* Sign-in part 4: "Email me a sign-in link instead", "Last used" and "Check your email" (S8), as on the board. */
+.signin-btn.plain { background: transparent; border-color: transparent; color: var(--accent-dark); height: 40px; }
+.signin-btn.plain:hover { text-decoration: underline; }
+.signin-last { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 11px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-dark); letter-spacing: .2px; }
+.signin-btn.primary .signin-last { background: var(--accent-ink); color: var(--accent-dark); }
+.signin-bigmark { width: 60px; height: 60px; border-radius: 16px; background: var(--accent-soft); color: var(--accent-dark); display: flex; align-items: center; justify-content: center; margin-bottom: 22px; }
+.signin-bigmark svg { width: 28px; height: 28px; }
+.signin-faint { color: var(--faint); }
+.signin-small { font-size: 13px; margin-top: 10px; }
+.signin-resend { border: 0; background: transparent; padding: 0; color: var(--accent-dark); font: 600 14px var(--font); }
+.signin-resend:hover { text-decoration: underline; }
 .signin-or { display: flex; align-items: center; gap: 14px; margin: 22px 0; color: var(--faint); font-size: 12px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
 .signin-or i { flex: 1; height: 1px; background: var(--border); }
 .signin-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; }
@@ -1001,6 +1013,7 @@ details.steps > summary:hover { color: var(--text); }
 @media (max-width: 600px) {
   .signin-input input { font-size: 16px; }
   .signin-btn, .signin-back, .signin-link, .signin-edit, .signin-shared-link { min-height: 44px; }
+  .signin-resend { min-height: 44px; }
   .signin-back { margin-bottom: 12px; }
   .signin-link { margin: -10px 0; padding: 10px 0; }
   .signin-eye { width: 44px; min-height: 44px; margin-right: -11px; }
@@ -1168,6 +1181,8 @@ body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
 .setting-control .setting-actions { justify-content: flex-end; }
 .setting-actions > input { flex: 1 1 148px; width: auto; min-width: 0; }
 .setting-actions > input[type=file] { min-width: min(180px, 100%); }
+.setting-actions > input.mail-port { flex: 0 0 6.5em; }
+.signin-callback .command-box { margin: 0; text-align: left; }
 .setting-actions > button { white-space: normal; text-align: left; }
 .setting-detail .setting-actions { margin-top: 8px; }
 .setting-detail .command-box { margin: 5px 0; }
