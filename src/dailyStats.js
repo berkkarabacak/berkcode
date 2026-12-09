@@ -853,7 +853,7 @@ function idleBetweenSessions(range, projectId, agent, nowMs) {
 // ---------- Integration with feat/agent-stand-in: when agents took no new work ----------
 
 // The words of src/availability.js reasonWords (not imported: it imports projects.js, which imports this file).
-const OUT_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit' };
+const OUT_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit', refused: 'not allowed to run coding agents' };
 // The agent-level outage events (src/availability.js writes usage_out and cap_reached, setCreditHold credit_out).
 const OUT_KINDS = { usage_out: 'usage', credit_out: 'credit', cap_reached: 'cap' };
 // An outage that is still on at the start of a period began at most this long before it (a monthly cap lasts a month

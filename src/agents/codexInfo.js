@@ -14,7 +14,7 @@ import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
 import { statusCache } from './statusCache.js';
 import { getSetting } from '../settings.js';
-import { OPENAI_NO_KEY, OPENAI_AUTH_ERROR, OPENAI_CREDIT_ERROR } from '../openaiApi.js';
+import { OPENAI_NO_KEY, OPENAI_AUTH_ERROR, OPENAI_CREDIT_ERROR, OPENAI_CODEX_REFUSED } from '../openaiApi.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -225,6 +225,11 @@ export function codexSetupScript(action, cmd = null) {
 /** Turns a problem Codex reported into a plain-language message. */
 export function explainOpenAiCodexError(message, model = null) {
   const msg = String(message ?? 'unknown error');
+  // First: OpenAI refuses coding agents on this organization (while it gets the monthly API credits of a ChatGPT
+  // subscription). Neither out of credit nor a key problem: the agent rests like one out of credit, in its own words.
+  if (/codex_byok_restricted|cannot be used for codex usage/i.test(msg)) {
+    return { code: 'refused', errorKind: 'refused', fatal: true, text: OPENAI_CODEX_REFUSED };
+  }
   if (/insufficient_quota|exceeded your current quota|quota exceeded|check your plan and billing details/i.test(msg)) {
     return { code: 'credit', errorKind: 'credit', fatal: true, text: OPENAI_CREDIT_ERROR };
   }

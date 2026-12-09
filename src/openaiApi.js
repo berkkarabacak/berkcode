@@ -6,6 +6,11 @@ const api = () => (process.env.RUNNER_OPENAI_BASE_URL || 'https://api.openai.com
 export const OPENAI_NO_KEY = 'No OpenAI API key is saved. Add one under Settings → OpenAI API.';
 export const OPENAI_AUTH_ERROR = 'OpenAI rejected the API key. Check the key under Settings → OpenAI API.';
 export const OPENAI_CREDIT_ERROR = 'OpenAI API has no credit left. Add credit to your OpenAI platform account, then turn the agent back on.';
+/**
+ * OpenAI refuses coding agents (Codex CLI) on the key of an organization that gets the free monthly API credits of a
+ * ChatGPT subscription (codex_byok_restricted_by_api_credit_promo). Not out of credit, and the key itself works.
+ */
+export const OPENAI_CODEX_REFUSED = 'OpenAI does not let this API key run coding agents while your OpenAI organization gets the free monthly API credits that come with a ChatGPT subscription. The owner of the organization can leave that benefit on platform.openai.com (Settings → Billing).';
 
 export function openAiProblem(status, error = null) {
   const detail = [error?.code, error?.type, error?.message].filter(Boolean).join(' ');

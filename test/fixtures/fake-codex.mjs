@@ -8,9 +8,10 @@
 // FAKE_CODEX_APPSERVER=broken (the app server stops at once).
 // Markers in the prompt: [fake:answer], [fake:echo] <text> (reply "Echo <n>: <text>", n counting per thread),
 // [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:hang], [fake:loop], [fake:fail], [fake:usage-limit],
-// [fake:no-progress], [fake:no-credit], [fake:usage=input,cached,output] (this turn's tokens). "login --with-api-key"
-// reads the key on stdin. Activity log: [fake:activity] with [fake:think-ms=<ms>] and [fake:step-ms=<ms>] (see the
-// "activity markers" block). turn.completed reports the thread's running token totals, like the real CLI.
+// [fake:no-progress], [fake:no-credit], [fake:codex-refused], [fake:usage=input,cached,output] (this turn's
+// tokens). "login --with-api-key" reads the key on stdin. Activity log: [fake:activity] with [fake:think-ms=<ms>] and
+// [fake:step-ms=<ms>] (see the "activity markers" block). turn.completed reports the thread's running token totals,
+// like the real CLI.
 // Output ends by itself (no process.exit), so nothing written to a pipe is lost.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -247,6 +248,11 @@ async function exec() {
 
   if (prompt.includes('[fake:no-credit]') && AUTH === 'apikey') {
     return failTurn('Quota exceeded. Check your plan and billing details.', { code: 'insufficient_quota', type: 'insufficient_quota' });
+  }
+  // OpenAI refuses coding agents for an organization that gets the free API credits of a ChatGPT subscription (the
+  // API's error as Codex CLI passed it on in a live session).
+  if (prompt.includes('[fake:codex-refused]') && AUTH === 'apikey') {
+    return failTurn(JSON.stringify({ type: 'error', error: { message: 'This organization cannot be used for Codex usage because it is enrolled in the monthly API Credits benefit with ChatGPT subscriptions. To enable Codex usage, an Organization Owner must cancel the benefit on https://platform.openai.com/settings/organization/billing/overview.', type: 'invalid_request_error', param: null, code: 'codex_byok_restricted_by_api_credit_promo' }, status: 400 }));
   }
 
   const wait = prompt.match(/\[fake:wait(?:=(\d+))?\]/);

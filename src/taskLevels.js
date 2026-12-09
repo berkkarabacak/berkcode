@@ -15,7 +15,7 @@ import { agentAvailability, plannedAgent } from './availability.js';
 export { LEVELS, MEANINGS };
 
 /** Problems that pass by themselves: another agent may do the work meanwhile (src/availability.js). */
-const OUT_FOR_NOW = new Set(['usage', 'cap', 'credit']);
+const OUT_FOR_NOW = new Set(['usage', 'cap', 'credit', 'refused']);
 const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
 
 /** Why `agent` cannot take a new project's work now (agentProblem, or a credit hold), or null. */

@@ -27,7 +27,7 @@ import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
 import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
-import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, HELD_WAITING_PREFIX } from './availability.js';
+import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX } from './availability.js';
 import { swapProjectAgent, swapProjectHome } from './projects.js';
 import { recordAgentEvent } from './agentEvents.js';
 
@@ -578,10 +578,11 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       agentChanged = { from: last, to: project.agent, note };
     }
   }
-  const outOfCredit = agentAvailability(project.agent);
-  if (outOfCredit.reason === 'credit') {
-    return recordSkipped(project, trigger, `skipped: ${AGENTS[project.agent].label} is out of credit until ${untilText(outOfCredit.until, project.timezone)}`, by);
+  const held = agentAvailability(project.agent);
+  if (held.reason === 'credit') {
+    return recordSkipped(project, trigger, `skipped: ${AGENTS[project.agent].label} is out of credit until ${untilText(held.until, project.timezone)}`, by);
   }
+  if (held.reason === 'refused') return recordSkipped(project, trigger, `skipped: ${outageText(project.agent, held, project.timezone)}`, by);
   if (monthlyCapReached(project.agent)) {
     const reason = project.agent === 'openrouter'
       ? 'OpenRouter reached its monthly budget cap'
@@ -784,7 +785,7 @@ async function executeRun(project, runId, ctx, initialLog) {
   let before = null;
   let progressBefore = '';
   let quotaMessage = null;
-  // feat/agent-stand-in: why the agent could not go on ('usage', 'credit' or 'cap'), and the steps of the
+  // feat/agent-stand-in: why the agent could not go on ('usage', 'credit', 'refused' or 'cap'), and the steps of the
   // interrupted request (null: not known).
   let outage = null;
   let interruptedSteps = null;
@@ -1028,12 +1029,16 @@ async function executeRun(project, runId, ctx, initialLog) {
       error = quotaMessage;
       outage = 'usage';
       interruptedSteps = r.interruptedSteps ?? null;
-    } else if (r.fatal && r.errorKind === 'credit') {
-      // feat/agent-stand-in: out of credit is not a failure of the project: the agent takes no new work for a while.
-      const hold = setCreditHold(project.agent, { runId, projectId, detail: r.error });
+    } else if (r.fatal && (r.errorKind === 'credit' || r.errorKind === 'refused')) {
+      // feat/agent-stand-in: out of credit, or refused by OpenAI for coding agents ('refused'), is not a failure of the
+      // project: the agent takes no new work for a while.
+      const hold = setCreditHold(project.agent, { runId, projectId, detail: r.error, reason: r.errorKind });
       status = 'limit_reached';
-      error = `${r.error} ${agent.label} takes no new work until ${untilText(hold.until, project.timezone)}, or until you add credit and turn it back on.`;
-      outage = 'credit';
+      const until = untilText(hold.until, project.timezone);
+      error = r.errorKind === 'credit'
+        ? `${r.error} ${agent.label} takes no new work until ${until}, or until you add credit and turn it back on.`
+        : `${r.error} ${agent.label} takes no new work until ${until}, or until you turn it back on once the benefit is off.`;
+      outage = r.errorKind;
       interruptedSteps = r.interruptedSteps ?? null;
     } else if (r.fatal) {
       unusable = true;
@@ -1245,7 +1250,7 @@ async function executeRun(project, runId, ctx, initialLog) {
   }
 }
 
-const OUTAGE_WORDS = { usage: 'ran out of usage', credit: 'ran out of credit', cap: 'reached its monthly cap' };
+const OUTAGE_WORDS = { usage: 'ran out of usage', credit: 'ran out of credit', refused: 'was not allowed to go on', cap: 'reached its monthly cap' };
 
 /**
  * feat/agent-stand-in: the project's agent could not go on (`outage`). When another agent can take the work, or it

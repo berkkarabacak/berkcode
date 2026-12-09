@@ -15,7 +15,7 @@ import { peekAntigravityStatus, antigravityStatusAge } from './agents/antigravit
 import { checkOpenRouterKey } from './openrouterApi.js';
 import { checkOpenAiKey } from './openaiApi.js';
 import { redact } from './redact.js';
-import { STAND_IN_AGENTS, HELD_WAITING_PREFIX, parseStandInOrder, localWhen, untilText, outageText } from '../public/js/availability.js';
+import { STAND_IN_AGENTS, HELD_WAITING_PREFIX, parseStandInOrder, localWhen, untilText, outageText, outWords } from '../public/js/availability.js';
 import { LEVELS } from '../public/js/taskLevels.js';
 
 // The time words and the start of a waiting message's held_reason are shared with the pages (public/js/availability.js).
@@ -68,10 +68,11 @@ function activeHold(agent, now) {
 }
 
 /**
- * The agent ran out of credit: it takes no new work for 6 hours, doubling for every new hold within 24 hours of the
- * previous one, up to 24 hours. A hold that is still on is kept as it is. Returns the hold.
+ * The agent ran out of credit (`reason` 'credit'), or OpenAI refuses it coding agents for now ('refused'): it takes no
+ * new work for 6 hours, doubling for every new hold within 24 hours of the previous one, up to 24 hours. A hold that
+ * is still on is kept as it is. Returns the hold.
  */
-export function setCreditHold(agent, { runId = null, projectId = null, detail = null } = {}, now = Date.now()) {
+export function setCreditHold(agent, { runId = null, projectId = null, detail = null, reason = 'credit' } = {}, now = Date.now()) {
   const current = activeHold(agent, now);
   if (current) return current;
   const last = lastCreditOut.get(agent);
@@ -82,7 +83,7 @@ export function setCreditHold(agent, { runId = null, projectId = null, detail = 
   }
   const until = now + minutes * MINUTE;
   const setAt = new Date(now).toISOString();
-  upsertHold.run(agent, 'credit', until, setAt, minutes, runId, detail == null ? null : String(detail).slice(0, 500));
+  upsertHold.run(agent, reason, until, setAt, minutes, runId, detail == null ? null : String(detail).slice(0, 500));
   recordAgentEvent('credit_out', agent, { until, runId, projectId, detail, at: setAt });
   emit('agents-changed', { agent });
   return getHold.get(agent);
@@ -242,14 +243,15 @@ export function pickStandIn(project, now = Date.now()) {
   return null;
 }
 
-const REASON_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit' };
-/** "out of usage", "monthly cap reached" or "out of credit". */
+const REASON_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit', refused: 'not allowed to run coding agents' };
+/** "out of usage", "monthly cap reached", "out of credit" or "not allowed to run coding agents". */
 export const reasonWords = (reason) => REASON_WORDS[reason] ?? 'not available';
 
 /** The held_reason of a message that waits for `agent`. Always starts with HELD_WAITING_PREFIX. */
 export function waitingText(agent, state, tz, now = Date.now()) {
   const when = untilText(state.until, tz, now);
   if (state.reason === 'credit') return `${HELD_WAITING_PREFIX}credit: ${label(agent)} is out of credit (the app tries again ${when}).`;
+  if (state.reason === 'refused') return `${HELD_WAITING_PREFIX}${label(agent)}: not allowed to run coding agents (the app tries again ${when}).`;
   if (state.reason === 'cap') return `${HELD_WAITING_PREFIX}${label(agent)}: monthly cap reached until ${when}.`;
   if (!state.until_known) return `${HELD_WAITING_PREFIX}${label(agent)}: out of usage (reset time unknown, the app tries again ${when}).`;
   return `${HELD_WAITING_PREFIX}${label(agent)}: out of usage until ${when}.`;
@@ -323,8 +325,9 @@ export function swapNote(project, plan, now = Date.now()) {
     return `${label(plan.agent)} is available again, so it takes this project's work back from ${label(project.agent)}.`;
   }
   const state = agentAvailability(project.agent, now);
-  const why = state.reason === 'cap' ? 'reached its monthly cap' : state.reason === 'credit' ? 'is out of credit' : 'is out of usage';
-  if (state.until == null || (!state.until_known && state.reason === 'usage')) {
+  const why = outWords(state.reason);
+  // A refusal does not end with its hold: that is only when the app tries again.
+  if (state.until == null || (!state.until_known && (state.reason === 'usage' || state.reason === 'refused'))) {
     return `${label(project.agent)} ${why}. ${label(plan.agent)} does this project's new work until it is back.`;
   }
   return `${label(project.agent)} ${why} until ${untilText(state.until, project.timezone, now)}. ${label(plan.agent)} does this project's new work until then.`;
@@ -367,8 +370,9 @@ export function standInText(project, now = Date.now()) {
   if (state.available) {
     return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} was out. ${label(project.home_agent)} is available again and takes the work back by itself soon.`;
   }
-  const why = state.reason === 'cap' ? 'reached its monthly cap' : state.reason === 'credit' ? 'is out of credit' : 'is out of usage';
-  const until = state.until == null ? '' : ` (until ${untilText(state.until, project.timezone, now)})`;
+  const why = outWords(state.reason);
+  const when = state.until == null ? null : untilText(state.until, project.timezone, now);
+  const until = when == null ? '' : state.reason === 'refused' ? ` (the app tries again ${when})` : ` (until ${when})`;
   return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} ${why}${until}. It switches back by itself.`;
 }
 
@@ -453,10 +457,13 @@ async function recheckOpenRouter(now) {
   return clearCreditHold('openrouter');
 }
 
-/** A valid OpenAI models response proves that the key works again after a credit hold. */
+/**
+ * A valid OpenAI models response proves that the key works again after a credit hold. Not after a refusal of coding
+ * agents: the key works all along, so only the hold's end or "Turn back on now" ends that one.
+ */
 async function recheckOpenAi(now) {
   const hold = activeHold('openai', now);
-  if (!hold) return false;
+  if (hold?.reason !== 'credit') return false;
   const last = lastOpenAiCheck.setAt === hold.set_at ? lastOpenAiCheck.at : 0;
   if (now < Math.max(last, Date.parse(hold.set_at) || 0) + OPENROUTER_RECHECK_MS) return false;
   lastOpenAiCheck = { setAt: hold.set_at, at: now };
