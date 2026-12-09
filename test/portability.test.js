@@ -7,6 +7,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-portable-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 // This suite checks the default relative projects folder, even when run inside a configured app.
@@ -21,11 +23,7 @@ const autostart = await import('../src/autostart.js');
 
 after(() => {
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 test('paths are compared the way Windows does', { skip: process.platform !== 'win32' }, () => {

@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-stuck-'));
 process.env.RUNNER_DATA_DIR = tmp;
 delete process.env.RUNNER_STUCK_MS;
@@ -14,11 +16,7 @@ const { db } = await import('../src/db.js');
 
 after(() => {
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 /** Feeds log entries to a watcher; returns where a loop was found (1-based) and what, or null. */

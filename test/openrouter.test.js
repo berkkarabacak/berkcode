@@ -13,6 +13,7 @@ import yauzl from 'yauzl';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
+import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const fixture = (name) => path.join(root, 'test', 'fixtures', name);
@@ -242,7 +243,7 @@ after(async () => {
     fake.closeAllConnections();
     await new Promise((resolve) => fake.close(resolve));
   }
-  await fs.rm(temp, { recursive: true, force: true });
+  removeFolder(temp);
 });
 
 async function call(method, route, body, status = 200) {

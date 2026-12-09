@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
+import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = (agent) => path.join(root, 'test', 'fixtures', `fake-${agent}.mjs`);
@@ -56,7 +57,7 @@ function harness(t) {
       child.kill('SIGKILL');
       await exited;
     }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(dir);
   });
 
   const query = (sql, ...args) => {

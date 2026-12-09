@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import yazl from 'yazl';
 import yauzl from 'yauzl';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
 const ORIGIN = `https://${PUBLIC}`;
@@ -315,7 +317,7 @@ after(async () => {
   } catch {
     /* not opened */
   }
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 test('a backup holds the settings and every project with its memory, and never a secret', async () => {
@@ -719,7 +721,7 @@ test('on a computer, a restore into the app\'s own projects folder (the one the 
   } finally {
     desk.child.kill();
     await new Promise((r) => desk.child.once('exit', r));
-    fs.rmSync(inside, { recursive: true, force: true, maxRetries: 5 });
+    removeFolder(inside);
   }
 });
 

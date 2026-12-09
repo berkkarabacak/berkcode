@@ -8,6 +8,8 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-search-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
@@ -135,11 +137,7 @@ before(async () => {
 after(() => {
   child?.kill();
   db.close();
-  try {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-  } catch {
-    /* ignore */
-  }
+  removeFolder(tmp);
 });
 
 test('project names and chat titles match without case, accents or word order mattering', async () => {

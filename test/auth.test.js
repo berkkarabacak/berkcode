@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-auth-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 
@@ -14,7 +16,7 @@ const { publicSettings } = await import('../src/settings.js');
 
 after(() => {
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  removeFolder(tmp);
 });
 
 const request = (cookie = '', ip = '203.0.113.5') => ({ headers: { cookie, 'user-agent': 'test' }, ip, secure: true });

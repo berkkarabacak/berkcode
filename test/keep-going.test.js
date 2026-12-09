@@ -10,6 +10,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const fixture = (name) => path.join(ROOT, 'test', 'fixtures', name);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-keep-going-'));
@@ -75,7 +77,7 @@ after(async () => {
   for (let i = 0; i < 200 && db.prepare("SELECT 1 FROM runs WHERE status = 'running'").get(); i++) await sleep(50);
   await new Promise((resolve) => memoryServer.close(resolve));
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 // Every test starts with keep going off everywhere and the default settings: a sweep looks at every project.

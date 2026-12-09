@@ -14,6 +14,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 import yauzl from 'yauzl';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const root = fileURLToPath(new URL('..', import.meta.url));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-github-'));
 const data = path.join(tmp, 'data');
@@ -225,7 +227,7 @@ after(async () => {
     await exited;
   }
   if (apiServer?.listening) await new Promise((resolve) => apiServer.close(resolve));
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  removeFolder(tmp);
 });
 
 test('GitHub token is checked, masked, and removable', async () => {

@@ -7,6 +7,8 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PUBLIC = 'agents.example.test';
 const ORIGIN = `https://${PUBLIC}`;
@@ -165,7 +167,7 @@ after(async () => {
     await exited;
   }
   db.close();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  removeFolder(tmp);
 });
 
 const routePaths = () => [

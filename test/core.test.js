@@ -4,15 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-core-'));
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 after(async () => {
   try {
     (await import('../src/db.js')).db.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
   } catch {
-    /* the database may still be open on Windows */
+    /* already closed */
   }
+  removeFolder(tmp);
 });
 
 const { createRestorePoint, restoreFolder, restorePointAvailable, fingerprintFolder, diffFingerprints } = await import('../src/restorePoints.js');
