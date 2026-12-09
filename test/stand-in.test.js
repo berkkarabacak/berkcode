@@ -564,6 +564,27 @@ test('Kimi out of usage with a reset time in its message: Kimi rests until then,
   assert.equal(queueDelivery(ticket.queue_id), null);
 });
 
+// Follow-up to PR #53: when a cut-off request goes back to the front to wait, the messages that waited already get the
+// same new words at once, not only at the watcher's next look (up to a minute later).
+test('a request cut off by an outage waits at the front, and the messages that waited already say the same words at once', async () => {
+  setSetting('stand_in_order', []);
+  const resetAt = new Date(Math.ceil((Date.now() + 3 * HOUR) / 1000) * 1000).toISOString();
+  const p = project('kimi');
+  assert.equal(sendMessage(p.id, `Write the tests. [fake:kimi-out-at=${resetAt}]`).status, 'running');
+  // Meanwhile a message waits with words written earlier, for a plan that has changed since.
+  db.prepare('INSERT INTO chat_queue (project_id, text, created_at, held_reason) VALUES (?, ?, ?, ?)')
+    .run(p.id, 'Then update the docs.', new Date().toISOString(), 'Waiting for OpenAI API: monthly cap reached until tomorrow 09:00.');
+  try {
+    await settle(p);
+    const words = queuedMessages(p.id).map((m) => m.held_reason);
+    assert.equal(words.length, 2);
+    assert.match(words[0], /^Waiting for Kimi: out of usage until (today|tomorrow) \d\d:\d\d\.$/);
+    assert.deepEqual(words, [words[0], words[0]], 'both waiting messages say what they wait for now');
+  } finally {
+    db.prepare('DELETE FROM chat_queue WHERE project_id = ?').run(p.id);
+  }
+});
+
 test('with an empty status cache, a usage limit makes one session row and one waiting message, without a loop', async () => {
   invalidateKimiStatus(undefined);
   invalidateAntigravityStatus(undefined);
@@ -1196,9 +1217,8 @@ test('the words of a waiting message follow what it waits for now: the watcher a
  * Returns { base, dir, call(method, route, body, status = 200), tool(name, args) }, tool calling over MCP.
  */
 async function startApp(t, name, env = {}) {
-  const port = 41000 + Math.floor(Math.random() * 8000);
   const dir = path.join(tmp, name);
-  const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
+  const start = (port) => spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
     cwd: ROOT,
     env: {
       ...process.env, ...fakeAgents, RUNNER_DATA_DIR: path.join(dir, 'data'), RUNNER_PROJECTS_DIR: path.join(dir, 'projects'),
@@ -1206,21 +1226,26 @@ async function startApp(t, name, env = {}) {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let output = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'close');
-      child.kill();
-      await exited;
-    }
-  });
   let base;
-  for (let i = 0; i < 300 && !base; i++) {
-    base = output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
-    if (!base) await sleep(50);
+  // Another test file's app can already run on the random port: this app then says so and stops ("already running"),
+  // and it starts again on another port.
+  for (let attempt = 0; !base; attempt++) {
+    const child = start(41000 + Math.floor(Math.random() * 8000));
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'close');
+        child.kill();
+        await exited;
+      }
+    });
+    for (let i = 0; i < 300 && !base && child.exitCode === null; i++) {
+      base = output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+      if (!base) await sleep(50);
+    }
+    assert.ok(base || (attempt < 2 && output.includes('already running')), output);
   }
-  assert.ok(base, output);
   const call = async (method, route, body, status = 200) => {
     const res = await fetch(base + route, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
     const json = await res.json();

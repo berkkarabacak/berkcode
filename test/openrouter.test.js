@@ -207,8 +207,7 @@ before(async () => {
   const app = fakeOpenRouter();
   fake = app.listen(0, '127.0.0.1');
   await once(fake, 'listening');
-  const port = 41000 + Math.floor(Math.random() * 8000);
-  child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
+  const start = (port) => spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
     cwd: root,
     env: { ...process.env, RUNNER_DATA_DIR: data, RUNNER_PROJECTS_DIR: path.join(temp, 'projects'), RUNNER_SERVER: '',
       RUNNER_LAUNCHER: '', RUNNER_OPENROUTER_BASE_URL: `http://127.0.0.1:${fake.address().port}/api/v1`,
@@ -216,8 +215,16 @@ before(async () => {
       RUNNER_AUTO_STAND_IN: 'off', ...fakeAgentCommands },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
-  base = await until(() => output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1], 'the app to start');
+  // Another test file's app can already run on the random port: this app then says so and stops ("already running"),
+  // and it starts again on another port.
+  for (let attempt = 0; !base; attempt++) {
+    child = start(41000 + Math.floor(Math.random() * 8000));
+    output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (c) => { output += c; });
+    const running = await until(() => output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1] ?? (child.exitCode !== null), 'the app to start');
+    if (running !== true) base = running;
+    else if (attempt === 2 || !output.includes('already running')) throw new Error(`The app did not start:\n${output}`);
+  }
   mcp = new Client({ name: 'openrouter-test', version: '1' });
   await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), {
     requestInit: { headers: await desktopScriptAuth(base) },

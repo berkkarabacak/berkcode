@@ -523,16 +523,18 @@ export async function availabilityTick({ now = Date.now(), hooks = watcherHooks 
   }
   const released = [];
   for (const { projectId } of WAITING_PROJECTS.all(`${HELD_WAITING_PREFIX}%`)) {
+    let failed = 'could not be sent';
     try {
       if (hooks.releaseWaiting?.(projectId)) released.push(projectId);
       else {
         // Still waiting: the words say what for now, everywhere they show (queue, sidebar, project note).
+        failed = 'could not get their words updated';
         const project = getProject(projectId);
         const waiting = project && plannedAgent(project, now).waiting;
         if (waiting) rewordWaiting(projectId, waiting.text);
       }
     } catch (err) {
-      console.error(redact(`The waiting messages of project ${projectId} could not be sent: ${err.message}`));
+      console.error(redact(`The waiting messages of project ${projectId} ${failed}: ${err.message}`));
     }
   }
   // Idle projects go back to their own agent once it may take the work back (not only at their next session).

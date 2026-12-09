@@ -611,21 +611,33 @@ test('the server records app_start, app_gap and app_stop, and closes a step a cr
       FAKE_KIMI_STATE: dir,
       FAKE_AGY_STATE: dir,
     };
-    output = '';
-    const child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const exited = new Promise((resolve) => child.once('exit', resolve));
-    children.push({ child, exited });
-    child.stdout.on('data', (d) => (output += d));
-    child.stderr.on('data', (d) => (output += d));
-    const info = await until(() => {
-      assert.equal(child.exitCode, null, output);
-      try {
-        const runtime = JSON.parse(fs.readFileSync(path.join(appData, 'runtime.json'), 'utf8'));
-        if (runtime.pid === child.pid) return runtime;
-      } catch {
-        /* starting */
+    let child;
+    let exited;
+    let info;
+    // Another test file's app can already run on the port: this app then says so and stops ("already running"), and it
+    // starts again on another port.
+    for (let attempt = 0; !info; attempt++) {
+      output = '';
+      child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      exited = new Promise((resolve) => child.once('exit', resolve));
+      children.push({ child, exited });
+      child.stdout.on('data', (d) => (output += d));
+      child.stderr.on('data', (d) => (output += d));
+      const running = await until(() => {
+        if (child.exitCode !== null) return 'stopped';
+        try {
+          const runtime = JSON.parse(fs.readFileSync(path.join(appData, 'runtime.json'), 'utf8'));
+          if (runtime.pid === child.pid) return runtime;
+        } catch {
+          /* starting */
+        }
+      }, 'The server did not start');
+      if (running !== 'stopped') info = running;
+      else {
+        assert.ok(attempt < 2 && output.includes('already running'), output);
+        port = 31000 + Math.floor(Math.random() * 4000);
       }
-    }, 'The server did not start');
+    }
     port = info.port;
     const base = `http://127.0.0.1:${port}`;
     const post = async (route, body) => {

@@ -90,21 +90,33 @@ function harness(t) {
       env[`RUNNER_${agent.toUpperCase()}_COMMAND`] = JSON.stringify([process.execPath, cli(agent)]);
       env[`FAKE_${agent.toUpperCase()}_STATE`] = dir;
     }
-    output = '';
-    const child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const exited = new Promise((resolve) => child.once('exit', resolve));
-    children.push({ child, exited });
-    child.stdout.on('data', (d) => (output += d));
-    child.stderr.on('data', (d) => (output += d));
-    const info = await until(() => {
-      assert.equal(child.exitCode, null, output);
-      try {
-        const info = JSON.parse(fs.readFileSync(path.join(data, 'runtime.json'), 'utf8'));
-        if (info.pid === child.pid) return info;
-      } catch {
-        /* server is starting */
+    let child;
+    let exited;
+    let info;
+    // Another test file's app can already run on the port: this app then says so and stops ("already running"), and it
+    // starts again on another port.
+    for (let attempt = 0; !info; attempt++) {
+      output = '';
+      child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      exited = new Promise((resolve) => child.once('exit', resolve));
+      children.push({ child, exited });
+      child.stdout.on('data', (d) => (output += d));
+      child.stderr.on('data', (d) => (output += d));
+      const running = await until(() => {
+        if (child.exitCode !== null) return 'stopped';
+        try {
+          const info = JSON.parse(fs.readFileSync(path.join(data, 'runtime.json'), 'utf8'));
+          if (info.pid === child.pid) return info;
+        } catch {
+          /* server is starting */
+        }
+      }, 'The server did not start');
+      if (running !== 'stopped') info = running;
+      else {
+        assert.ok(attempt < 2 && output.includes('already running'), output);
+        port = 27000 + Math.floor(Math.random() * 4000);
       }
-    }, 'The server did not start');
+    }
     port = info.port;
     const base = `http://127.0.0.1:${port}`;
     auth ??= await desktopScriptAuth(base);

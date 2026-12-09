@@ -25,3 +25,47 @@ export function writeJson(file, value) {
   fs.writeFileSync(temp, JSON.stringify(value, null, 2));
   retry(() => fs.renameSync(temp, file));
 }
+
+/**
+ * Reads, changes and writes the file as one step: no other fake comes between (two fakes that read at the same moment
+ * would each write over the other's change, as two Kimi sessions started together got one id). change(value) changes
+ * the file's JSON (or empty()) in place; its answer is returned. A change that throws writes nothing.
+ * The lock is a file that only one process can create (O_EXCL), on Windows as on Linux.
+ */
+export function changeJson(file, empty, change) {
+  const lock = `${file}.lock`;
+  for (const end = Date.now() + 10_000; ;) {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+      break;
+    } catch (err) {
+      if (Date.now() > end) throw err;
+      if (err.code === 'EEXIST' && !lockHeld(lock)) retry(() => fs.rmSync(lock, { force: true }));
+      else pause(5);
+    }
+  }
+  try {
+    const value = readJson(file, empty);
+    const answer = change(value);
+    writeJson(file, value);
+    return answer;
+  } finally {
+    retry(() => fs.rmSync(lock, { force: true }));
+  }
+}
+
+/** False only when the fake that made the lock no longer runs (it was killed while it held the lock). */
+function lockHeld(lock) {
+  let pid;
+  try {
+    pid = Number(fs.readFileSync(lock, 'utf8'));
+  } catch {
+    return true;
+  }
+  try {
+    if (pid) process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code !== 'ESRCH';
+  }
+}

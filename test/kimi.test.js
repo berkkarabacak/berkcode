@@ -1,8 +1,11 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-kimi-'));
@@ -414,4 +417,52 @@ test("Kimi's errors: a 401/403 or a plan that refuses the model stays a model er
   const limit = "You've reached your weekly usage limit for the model kimi-code/k3.1-pro. Upgrade your membership or try again later (403).";
   assert.ok(kimiUsageLimit(new Error(limit)));
   assert.deepEqual([explainKimiError(new Error(limit), model).code, explainKimiError(new Error(limit), model).fatal], ['error', false]);
+});
+
+// fix/test-flakes: the fake Kimi processes of one test share one state file. Two that started a session at the same
+// moment both read the same count, so they got the same id and one entry was lost: one project's files and notes then
+// went into the other's folder and memory. Every change of that file is now one locked step.
+test('two fake Kimi processes that start sessions at the same moment get an id each, and every session is kept', async () => {
+  const state = fs.mkdtempSync(path.join(tmp, 'shared-state-'));
+  const fake = fileURLToPath(new URL('./fixtures/fake-kimi.mjs', import.meta.url));
+  const perProcess = 25;
+  const kimis = ['a', 'b'].map((name) => {
+    const child = spawn(process.execPath, [fake, 'acp'], { env: { ...process.env, FAKE_KIMI_STATE: state }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const kimi = { child, answers: new Map(), errors: '', cwd: path.join(state, name), exited: once(child, 'exit') };
+    child.stderr.on('data', (d) => { kimi.errors += d; });
+    readline.createInterface({ input: child.stdout }).on('line', (line) => {
+      const msg = JSON.parse(line);
+      if (msg.id != null) kimi.answers.set(msg.id, msg);
+    });
+    return kimi;
+  });
+  const answered = async (count) => {
+    for (const end = Date.now() + 20_000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+      if (kimis.every((k) => k.answers.size >= count)) return;
+    }
+    assert.fail(`the fake Kimi processes did not answer\n${kimis.map((k) => k.errors).join('\n')}`);
+  };
+  try {
+    // Both are started and waiting, then both get all their requests at the same moment.
+    for (const k of kimis) k.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} })}\n`);
+    await answered(1);
+    const creates = (k) => Array.from({ length: perProcess }, (_, i) => `${JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'session/new', params: { cwd: k.cwd, mcpServers: [] } })}\n`).join('');
+    const batches = kimis.map(creates);
+    kimis.forEach((k, i) => k.child.stdin.write(batches[i]));
+    await answered(perProcess + 1);
+    const created = kimis.map((k) => [...k.answers.values()].filter((m) => m.id > 0).map((m) => {
+      assert.equal(m.error, undefined, JSON.stringify(m.error));
+      return m.result.sessionId;
+    }));
+    assert.equal(new Set(created.flat()).size, 2 * perProcess, 'no two sessions share an id');
+    const kept = JSON.parse(fs.readFileSync(path.join(state, 'sessions.json'), 'utf8')).sessions;
+    assert.equal(Object.keys(kept).length, 2 * perProcess, 'no session was written over');
+    kimis.forEach((k, i) => created[i].forEach((id) => assert.equal(kept[id].cwd, k.cwd, 'each session keeps the folder it was started in')));
+    assert.deepEqual(fs.readdirSync(state).filter((f) => f.endsWith('.lock')), [], 'no lock is left behind');
+  } finally {
+    for (const k of kimis) {
+      k.child.stdin.end();
+      if (!(await Promise.race([k.exited.then(() => true), new Promise((r) => setTimeout(r, 2000, false))]))) k.child.kill();
+    }
+  }
 });

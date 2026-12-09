@@ -171,13 +171,15 @@ before(async () => {
   apiServer = http.createServer((req, res) => githubAPI(req, res).catch(() => res.writeHead(500).end()));
   apiServer.listen(0, '127.0.0.1');
   await once(apiServer, 'listening');
-  const portServer = http.createServer();
-  portServer.listen(0, '127.0.0.1');
-  await once(portServer, 'listening');
-  const runnerPort = portServer.address().port;
-  await new Promise((resolve) => portServer.close(resolve));
-  origin = 'http://127.0.0.1:' + runnerPort;
-  runner = spawn(process.execPath, [path.join(root, 'src', 'server.js'), '--port=' + runnerPort], {
+  const freePort = async () => {
+    const portServer = http.createServer();
+    portServer.listen(0, '127.0.0.1');
+    await once(portServer, 'listening');
+    const { port } = portServer.address();
+    await new Promise((resolve) => portServer.close(resolve));
+    return port;
+  };
+  const start = (runnerPort) => spawn(process.execPath, [path.join(root, 'src', 'server.js'), '--port=' + runnerPort], {
     env: {
       ...process.env,
       RUNNER_SERVER: '',
@@ -198,9 +200,17 @@ before(async () => {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  runner.stdout.on('data', (b) => { output += b; });
-  runner.stderr.on('data', (b) => { output += b; });
-  await waitFor(() => request('GET', '/api/ping').then((r) => r.ok, () => false));
+  // Another test file's app can take the free port first: this app then says so and stops ("already running"), and it
+  // starts again on another port. Only its own words count: a ping there could be answered by the other app.
+  for (let attempt = 0; !origin; attempt++) {
+    runner = start(await freePort());
+    output = '';
+    runner.stdout.on('data', (b) => { output += b; });
+    runner.stderr.on('data', (b) => { output += b; });
+    const running = await waitFor(() => output.match(/is running at (http:\/\/127\.0\.0\.1:\d+)/)?.[1] ?? (runner.exitCode !== null));
+    if (running !== true) origin = running;
+    else if (attempt === 2 || !output.includes('already running')) throw new Error(`The app did not start:\n${output}`);
+  }
   client = new Client({ name: 'GitHub tests', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/api/mcp'), {
     requestInit: { headers: await desktopScriptAuth(origin) },

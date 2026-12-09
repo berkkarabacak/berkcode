@@ -54,21 +54,29 @@ async function startServer(name, webMode) {
     const fixture = agent === 'antigravity' ? 'agy' : agent;
     env[`RUNNER_${agent.toUpperCase()}_COMMAND`] = JSON.stringify([process.execPath, path.join(root, 'test', 'fixtures', `fake-${fixture}.mjs`)]);
   }
-  const port = 41000 + Math.floor(Math.random() * 8000);
-  const child = spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
+  const start = (port) => spawn(process.execPath, [path.join(root, 'src', 'server.js'), `--port=${port}`], {
     env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
-  const server = { dir, data, child, exited: once(child, 'close'), output: '' };
-  servers.push(server);
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { server.output += data; });
-  await until(() => {
-    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`Login test server did not start.\n${server.output}`);
-    const file = path.join(data, 'runtime.json');
-    if (!fs.existsSync(file)) return false;
-    server.port = JSON.parse(fs.readFileSync(file, 'utf8')).port;
-    return server.port;
-  }, 20_000);
-  return server;
+  // Another test file's app can already run on the random port: this app then says so and stops ("already running", on
+  // a server "already in use"), and it starts again on another port.
+  for (let attempt = 0; ; attempt++) {
+    const child = start(41000 + Math.floor(Math.random() * 8000));
+    const server = { dir, data, child, exited: once(child, 'close'), output: '' };
+    servers.push(server);
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { server.output += data; });
+    const started = await until(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return 'stopped';
+      try {
+        // Missing until the app runs, and maybe half written at that moment: then it is read again.
+        server.port = JSON.parse(fs.readFileSync(path.join(data, 'runtime.json'), 'utf8')).port;
+      } catch {
+        return false;
+      }
+      return server.port;
+    }, 20_000);
+    if (started !== 'stopped') return server;
+    if (attempt === 2 || !/already (running|in use)/.test(server.output)) throw new Error(`Login test server did not start.\n${server.output}`);
+  }
 }
 
 async function call(server, method, url, { body, cookie, headers = {}, raw } = {}) {
