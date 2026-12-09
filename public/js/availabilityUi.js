@@ -32,7 +32,7 @@ export function availabilityBanners({ agentsAvailability, settings, budgetPaused
     const sentence = availabilitySentence(fact.agent, fact, { autoStandIn: autoStandIn(settings) });
     const href = `#/settings/${pageOf(fact.agent)}`;
     const actions = fact.reason === 'cap'
-      ? `<a class="btn small" href="${href}/monthly-cap">Change cap</a>${fact.agent === 'claude' && budgetPaused ? '<button class="small" id="resume-budget">Resume schedules</button>' : ''}`
+      ? `<a class="btn small" href="${href}/monthly-cap">Change cap</a>${fact.agent === 'claude' && budgetPaused ? '<button class="small" id="resume-budget" data-owner-only>Resume schedules</button>' : ''}`
       : `<a class="btn small" href="${href}/availability">Settings</a>`;
     html.push(`<div class="banner" data-availability-banner="${esc(fact.agent)}"><span>${esc(sentence)}</span>${actions}</div>`);
     agents.add(fact.agent);

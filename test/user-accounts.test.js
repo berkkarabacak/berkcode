@@ -254,7 +254,7 @@ test('email sign-in handles right, wrong and unknown emails alike, then locks th
     cookie: owner.cookie, body: { name: '  Main   Owner  ', email: ' Owner@Example.TEST ' },
   });
   assert.equal(updated.status, 200);
-  assert.deepEqual(updated.json, { id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false });
+  assert.deepEqual(updated.json, { id: 1, name: 'Main Owner', email: 'owner@example.test', role: 'owner', needs_email: false, main_owner: true });
   assert.equal((await signIn(web, ownerPassword, { email: 'OWNER@example.test' })).response.json.needs_email, false);
 
   const wrong = await call(web, 'POST', '/api/login', { body: { email: 'owner@example.test', password: 'wrong password' } });
@@ -451,6 +451,11 @@ test('a reset link ends other sessions, signs this browser in and works only onc
   const other = await signIn(web, memberPassword, { email: memberEmail });
   const made = await call(web, 'POST', `/api/people/${memberId}/reset-link`, { cookie: owner.cookie, body: {} });
   assert.equal(made.status, 200);
+  // Never for the main owner: another owner could take over that account and the shared password with it.
+  const mainOwnerLink = await call(web, 'POST', '/api/people/1/reset-link', { cookie: owner.cookie, body: {} });
+  assert.equal(mainOwnerLink.status, 409);
+  assert.match(mainOwnerLink.json.error, /changes their password under Your account/);
+  assert.equal(mainOwnerLink.json.link, undefined);
   const token = new URL(made.json.link).pathname.split('/').at(-1);
   assert.deepEqual((await call(web, 'GET', `/api/reset/${token}`)).json, { email: memberEmail });
   memberPassword = 'member reset password 2026';
@@ -488,6 +493,13 @@ test('role changes and removal apply on the next request and never touch the mai
     cookie: owner.cookie, body: { role: 'owner' },
   })).status, 200);
   assert.equal((await call(web, 'GET', '/api/people', { cookie: memberCookie })).status, 200);
+  // Settings → People and Your account mark the main owner: only the lowest-id owner, never the second owner.
+  const people = (await call(web, 'GET', '/api/people', { cookie: owner.cookie })).json.people;
+  assert.deepEqual(people.filter(({ main_owner: main }) => main).map(({ id }) => id), [1]);
+  assert.equal(people.find(({ id }) => id === memberId).main_owner, false);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: owner.cookie })).json.main_owner, true);
+  assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).json.main_owner, false);
+  assert.equal((await call(web, 'GET', '/api/state', { cookie: owner.cookie })).json.me.main_owner, true);
   // A second owner can't take the main owner's place either: the main owner's password is the server's own.
   await touchMainOwner(memberCookie);
   assert.equal(withDb(web, (db) => db.prepare('SELECT role FROM users WHERE id = 1').get().role), 'owner');
@@ -528,6 +540,29 @@ test('sign-up modes open only on purpose and limit five new accounts per address
     headers: { 'X-Forwarded-For': ip },
   });
   assert.equal(limited.status, 429);
+});
+
+test('Nobody new turns off invite links too, also links made before, until the owner changes it back', async () => {
+  const owner = await signIn(web, ownerPassword);
+  const setMode = async (mode) => assert.equal((await call(web, 'PUT', '/api/signup', { cookie: owner.cookie, body: { mode } })).status, 200);
+  await setMode('invite');
+  const made = await call(web, 'POST', '/api/invites', { cookie: owner.cookie, body: { email: 'closed-later@example.test', role: 'member' } });
+  assert.equal(made.status, 200);
+  const token = new URL(made.json.link).pathname.split('/').at(-1);
+  await setMode('closed');
+  const refused = await call(web, 'POST', '/api/invites', { cookie: owner.cookie, body: { email: 'not-now@example.test', role: 'member' } });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.json.error, 'Who may join is set to Nobody new. Change it to make an invite link.');
+  const closedError = 'This Subcrew is not taking new people right now. Ask the owner.';
+  const shown = await call(web, 'GET', `/api/invites/${token}`);
+  assert.deepEqual([shown.status, shown.json.error], [403, closedError]);
+  const accepted = await call(web, 'POST', `/api/invites/${token}/accept`, { body: { name: 'Too Early', password: 'closed mode password' } });
+  assert.deepEqual([accepted.status, accepted.json.error], [403, closedError]);
+  assert.equal(withDb(web, (db) => db.prepare("SELECT COUNT(*) AS n FROM users WHERE email = 'closed-later@example.test'").get().n), 0);
+  await setMode('invite');
+  assert.equal((await call(web, 'GET', `/api/invites/${token}`)).status, 200, 'the link works again while it has not expired');
+  assert.equal((await call(web, 'DELETE', `/api/invites/${made.json.id}`, { cookie: owner.cookie, body: {} })).status, 200);
+  await setMode('open');
 });
 
 test('the people and make-owner admin commands work without printing password hashes', async () => {

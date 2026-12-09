@@ -14,6 +14,16 @@ export function settingRow({ id, name, description = '', labelFor, control = '',
 
 export const pageRow = (page, id, fields) => settingRow({ ...SETTINGS_PAGES[page].rows.find((row) => row.id === id), ...fields });
 
+/** The colour scheme choice. It is kept in this browser only (globalThis.appTheme, see theme.js). */
+export function appearanceControl() {
+  const choice = globalThis.appTheme?.get() ?? 'system';
+  const options = ['System', 'Light', 'Dark'].map((label) => {
+    const value = label.toLowerCase();
+    return `<option value="${value}"${choice === value ? ' selected' : ''}>${label}</option>`;
+  }).join('');
+  return `<select id="appearance" aria-describedby="setting-appearance-description">${options}</select>`;
+}
+
 export function settingsSection(title, body, intro = '') {
   return `<section class="settings-section"><h2>${esc(title)}</h2>${intro ? `<p class="settings-note">${intro}</p>` : ''}${body}</section>`;
 }

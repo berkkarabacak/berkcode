@@ -110,18 +110,40 @@ export const SETTINGS_PAGES = {
       row('make-token', 'Make an access token', 'Give the token a name so you can identify its sessions in Usage.'),
     ],
   },
-  password: {
-    title: 'Access', icon: 'lock', mode: 'web', subtitle: 'Manage how people and apps connect.',
+  // Sign-in and accounts, part 3. People is for owners; Your account for everyone with an account (a Member sees only
+  // that page). The sign-in password and the demo login were on the Access page (MOVED_SETTINGS keeps those links).
+  people: {
+    title: 'People', icon: 'users', mode: 'web', owner: true, subtitle: 'Invite people and choose what each of them may do.',
     rows: [
-      row('password', 'Sign-in password', 'Changing it signs everybody else out and revokes app connections and access tokens.'),
-      row('web-address', 'Web address', 'The main address people and apps use. Leave empty to use the server’s configured address.', { ...web, keywords: 'domain URL origin' }),
-      row('guest-login', 'Guest demo login', 'A second password for investors and visitors: they see everything but cannot change, download or see secrets.', { ...web, keywords: 'investor demo view only read-only visitor' }),
+      row('people', 'People', 'Everyone with an account here.', { keywords: 'users members owners accounts roles remove reset password link signed in' }),
+      row('invite', 'Invite someone', 'Make a link for one email address and send it yourself.', { keywords: 'invite add person member owner link email' }),
+      row('invites', 'Open invites', 'Invite links nobody has used yet.', { keywords: 'invite pending links remove' }),
+      row('signup', 'Who may join', 'Who can make a new account here.', { keywords: 'sign up signup join open invite only closed nobody new' }),
+      row('guest-login', 'Guest demo login', 'A second password for investors and visitors: they see everything but cannot change, download or see secrets.', { keywords: 'investor demo view only read-only visitor guest password' }),
+    ],
+  },
+  account: {
+    title: 'Your account', icon: 'user', mode: 'web', person: true, member: true, subtitle: 'Your name, email and password.',
+    rows: [
+      row('role', 'Role', '', { keywords: 'owner member' }),
+      row('name', 'Name', 'Shown on the projects and runs you start.', { keywords: 'account profile' }),
+      row('email', 'Email', 'You sign in with it.', { keywords: 'account address sign-in' }),
+      row('password', 'Sign-in password', 'Changing it signs you out on every other browser.', { keywords: 'change password' }),
+      row('sign-out', 'Sign out', 'Sign out on this browser.', { keywords: 'log out logout' }),
+      // Members cannot open General, so their colour scheme choice is here.
+      row('appearance', 'Appearance', 'Choose the colour scheme for this browser.', { keywords: 'theme dark light system', forRole: 'member' }),
+    ],
+  },
+  'web-address': {
+    title: 'Web address', icon: 'globe', mode: 'web', subtitle: 'The main address people and apps use to reach this Subcrew.',
+    rows: [
+      row('web-address', 'Web address', 'Leave empty to use the server’s configured address.', { keywords: 'domain URL origin access' }),
     ],
   },
   share: {
     title: 'Share the app', icon: 'share', subtitle: 'Give family or friends access to the app.',
     rows: [
-      row('app-address', 'App address', 'Send the address and password to people you want to share with.', { ...web, keywords: 'share link URL copy' }),
+      row('app-address', 'App address', 'The address people open to use Subcrew.', { ...web, keywords: 'share link URL copy invite' }),
       row('include-key', 'Include my Claude API key', 'Claude runs on their computer are billed to your Anthropic account.', desktop),
       row('share-cap', 'Monthly Claude limit', 'They can change this on their computer. Leave it empty for the usual $100.', { ...desktop, keywords: 'cap USD budget' }),
       row('share-zip', 'Create the ZIP file', 'Make a copy of the app for another computer.', desktop),
@@ -171,15 +193,34 @@ export const SETTINGS_GROUPS = [
   { title: 'Subscription agents', pages: agentPages(true) },
   { title: 'Pay-per-use agents', pages: agentPages(false) },
   { title: 'Integrations', pages: ['github', 'claude-code'] },
-  { title: 'Access', pages: ['password', 'share'] },
+  { title: 'Access', pages: ['people', 'account', 'web-address', 'share'] },
   { title: 'Data and help', pages: ['backup', 'move', 'help'] },
 ];
+
+/** Settings addresses from before Settings → People: the old page (and row) → where it is now. */
+export const MOVED_SETTINGS = {
+  password: ['account', 'password'],
+  'password/web-address': ['web-address', 'web-address'],
+  'password/password': ['account', 'password'],
+  'password/guest-login': ['people', 'guest-login'],
+};
+
+// The web version's roles (state.me.role): People needs an owner, Your account a person (not a guest), and a Member
+// sees only the pages marked member. The server refuses the rest anyway.
+const roleAllows = (page, role) => (!page.owner || role === 'owner') && (!page.person || Boolean(role)) &&
+  (role !== 'member' || Boolean(page.member));
 
 export function settingsAvailable(entry, flags = {}) {
   return (entry.mode !== 'desktop' || !flags.serverMode) &&
     (entry.mode !== 'web' || Boolean(flags.serverMode)) &&
-    (!entry.tray || Boolean(flags.trayAvailable)) && (!entry.restart || Boolean(flags.canRestart));
+    (!entry.tray || Boolean(flags.trayAvailable)) && (!entry.restart || Boolean(flags.canRestart)) &&
+    (!entry.forRole || (Boolean(flags.serverMode) && flags.me?.role === entry.forRole)) &&
+    (!entry.rows || roleAllows(entry, flags.serverMode ? flags.me?.role : null));
 }
+
+/** The page Settings shows when the address asks for one that is not there for this person: General, or Your account for a Member. */
+export const firstSettingsPage = (flags) =>
+  SETTINGS_GROUPS.flatMap(({ pages }) => pages).find((page) => settingsAvailable(SETTINGS_PAGES[page], flags)) ?? 'general';
 
 export function searchSettings(query, flags) {
   const wordsIn = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];

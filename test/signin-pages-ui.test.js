@@ -152,6 +152,30 @@ test('S6 is the create-account form without provider buttons, with the live 8-ch
   assert.deepEqual(call, { url: '/api/signup', body: { name: 'Alex Morgan', email: 'alex@example.com', password: 'fixture password' } });
 });
 
+test('on the invite page, “Accept with email and a password” opens the name and password form', async (t) => {
+  const listeners = {};
+  const center = { innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: () => null };
+  const element = () => ({ textContent: '', classList: { toggle() {} }, setAttribute() {} });
+  const expires = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  const asked = [];
+  globalThis.document = { title: '', querySelector: (selector) => (selector === '#signin-center' ? center : element()), querySelectorAll: () => [] };
+  globalThis.location = { pathname: '/invite/tok123', search: '', host: 'subcrew.example' };
+  globalThis.fetch = async (url) => {
+    asked.push(url);
+    return jsonResponse({ email: 'kim@example.com', role: 'member', inviter: 'Alex', expires_at: expires });
+  };
+  const realFetch = globalThis.fetch;
+  t.after(() => { delete globalThis.document; delete globalThis.location; globalThis.fetch = realFetch; });
+  await import('../public/js/login.js?invite-form-test');
+  for (let i = 0; i < 50 && !center.innerHTML.includes('invite-show-form'); i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, ['/api/invites/tok123']);
+  assert.match(center.innerHTML, /id="invite-show-form"/);
+  assert.doesNotMatch(center.innerHTML, /<form id="invite-form"/);
+  listeners.click({ target: { closest: (selector) => (selector === '#invite-show-form' ? {} : null) } });
+  assert.match(center.innerHTML, /<form id="invite-form"/);
+  assert.match(center.innerHTML, /<label for="name">Your name<\/label>/);
+});
+
 test('S7 escapes invite details, explains the role and accepts with only name and password', async () => {
   const expires = new Date(Date.now() + 7 * 86_400_000).toISOString();
   const invite = { email: 'alex+test@example.com', role: 'member', inviter: 'Berk <Owner>', expires_at: expires };

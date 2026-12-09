@@ -143,7 +143,7 @@ test('banners name the agent that is out, who takes its work, and replace the re
   assert.deepEqual([...agents], ['codex', 'claude']);
   assert.match(html[0], /^<div class="banner" data-availability-banner="codex"><span>ChatGPT is out of usage until .+\. Kimi takes its new work until then\.<\/span><a class="btn small" href="#\/settings\/chatgpt\/availability">Settings<\/a><\/div>$/);
   assert.match(html[1], /Claude reached its monthly cap until .+\. New messages for its projects wait until then\./);
-  assert.match(html[1], /href="#\/settings\/claude\/monthly-cap">Change cap<\/a><button class="small" id="resume-budget">Resume schedules<\/button>/);
+  assert.match(html[1], /href="#\/settings\/claude\/monthly-cap">Change cap<\/a><button class="small" id="resume-budget" data-owner-only>Resume schedules<\/button>/);
   assert.doesNotMatch(html.join(''), /stand-in/i);
   // An agent without projects gets a banner when a task level uses it.
   const levels = JSON.stringify({ hard: { agent: 'codex', backup: 'openrouter' }, medium: { agent: 'codex' }, easy: { agent: 'kimi' } });

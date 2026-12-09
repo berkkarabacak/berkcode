@@ -1,6 +1,6 @@
 import { $, $$, api, attempt, confirmModal, esc, fmtCost, fmtTime, timeAgo, toast } from './util.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
-import { commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
+import { appearanceControl, commandBox, instantRow, numberControl, pageRow, settingRow, settingsSection, switchControl, wireCopyButtons, wireInstantSettings } from './settingsUi.js';
 // feat/idle-projects
 import { keepGoingSettingsHtml } from './idle.js';
 import { subscriptionSettingsHtml, wireSubscriptionSettings } from './subscriptionSettings.js';
@@ -12,21 +12,15 @@ import { backupSettingsHtml, wireBackup } from './backupSettings.js';
 import { settingsIcon } from './icons.js';
 // feat/agent-stand-in: the agent's Availability row and "Turn back on now".
 import { availabilityBoxHtml, wireAvailability, wireStandInOrder } from './availabilityUi.js';
+// Sign-in and accounts, part 3.
+import { accountPage, peoplePage, wireAccount, wirePeople } from './people.js';
 
 const button = (id, label, style = '') =>
   `<button type="button" id="${id}"${style ? ` class="${style}"` : ''}>${esc(label)}</button>`;
 
 function generalPage({ settings, serverMode, trayAvailable }) {
   const field = (id, key, options) => instantRow('general', id, key, settings[key], options);
-  const choice = globalThis.appTheme?.get() ?? 'system';
-  const options = ['System', 'Light', 'Dark'].map((label) => {
-    const value = label.toLowerCase();
-    return `<option value="${value}"${choice === value ? ' selected' : ''}>${label}</option>`;
-  }).join('');
-  const appearance = pageRow('general', 'appearance', {
-    labelFor: 'appearance',
-    control: `<select id="appearance" aria-describedby="setting-appearance-description">${options}</select>`,
-  });
+  const appearance = pageRow('general', 'appearance', { labelFor: 'appearance', control: appearanceControl() });
   const behaviour = settingsSection('Behaviour', [
     field('switch-accounts', 'switch_accounts_on_limit', {
       describedBy: 'account-switch-warning',
@@ -233,117 +227,20 @@ function wireAccessTokens(root) {
   };
 }
 
-function passwordPage({ settings, publicUrl, serverMode }) {
-  const password = pageRow('password', 'password', {
-    control: '<button type="button" id="password-change" aria-expanded="false" aria-controls="password-form">Change</button>',
-    detail: `<form id="password-form" hidden>
-      <label for="password-current">Current password</label>
-      <input id="password-current" type="password" name="current" autocomplete="current-password" required>
-      <label for="password-new">New password <span class="hint">at least 8 characters</span></label>
-      <input id="password-new" type="password" name="password" autocomplete="new-password" minlength="8" required>
-      <label for="password-again">New password again</label>
-      <input id="password-again" type="password" name="again" autocomplete="new-password" required>
-      <div class="setting-actions"><button class="primary" type="submit">Change password</button>${button('password-cancel', 'Cancel')}</div>
-    </form><div class="field-msg" id="password-msg" role="status"></div>`,
-  });
-  const address = serverMode ? pageRow('password', 'web-address', {
+function webAddressPage({ settings, publicUrl }) {
+  return settingsSection('Web app', pageRow('web-address', 'web-address', {
     labelFor: 'web-address',
     control: `<form id="web-address-form" class="setting-actions">
       <input id="web-address" name="web_address" type="url" autocomplete="url" spellcheck="false" aria-describedby="setting-web-address-description" value="${esc(settings.web_address || '')}" placeholder="${esc(publicUrl)}">
       <button type="submit" class="primary">Save address</button>
     </form>`,
     detail: webAddressSuggestion(settings.web_address || publicUrl),
-  }) : '';
-  const guest = serverMode ? pageRow('password', 'guest-login', {
-    control: '<div class="setting-actions"><button type="button" id="guest-make">Make a guest password</button><button type="button" id="guest-off" hidden>Turn off</button></div>',
-    detail: '<div id="guest-result" role="status"></div>',
-  }) : '';
-  return settingsSection('Web app', password + address + guest);
-}
-
-function wireGuestLogin(root) {
-  const make = $('#guest-make', root);
-  const off = $('#guest-off', root);
-  const result = $('#guest-result', root);
-  if (!make) return;
-  const show = ({ on, signed_in: signedIn = 0 }) => {
-    off.hidden = !on;
-    make.textContent = on ? 'Make a new guest password' : 'Make a guest password';
-    if (!result.dataset.password) result.innerHTML = on
-      ? `<p class="settings-note">The guest login is on${signedIn ? ` (${signedIn} guest${signedIn === 1 ? '' : 's'} signed in)` : ''}. A new password signs guests out.</p>`
-      : '<p class="settings-note">Off. Nobody can sign in as a guest.</p>';
-  };
-  api('GET', '/api/guest-login').then(show).catch(() => {});
-  make.onclick = async () => {
-    make.disabled = true;
-    try {
-      const { password } = await api('POST', '/api/guest-login');
-      result.dataset.password = '1';
-      result.innerHTML = `<p>Give this password to your guests with the app address. It is shown only once.</p>${commandBox(password)}`;
-      show({ on: true });
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      make.disabled = false;
-    }
-  };
-  off.onclick = async () => {
-    off.disabled = true;
-    try {
-      delete result.dataset.password;
-      show(await api('DELETE', '/api/guest-login'));
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      off.disabled = false;
-    }
-  };
-}
-
-function wirePassword(root) {
-  const change = $('#password-change', root);
-  const form = $('#password-form', root);
-  const out = $('#password-msg', root);
-  const show = (open) => {
-    form.hidden = !open;
-    change.setAttribute('aria-expanded', String(open));
-    if (open) $('#password-current', root).focus();
-    else {
-      form.reset();
-      change.focus();
-    }
-  };
-  change.onclick = () => {
-    out.textContent = '';
-    show(form.hidden);
-  };
-  $('#password-cancel', root).onclick = () => show(false);
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    if (form.password.value !== form.again.value) {
-      out.className = 'field-msg bad';
-      out.textContent = 'The two new passwords are different.';
-      return;
-    }
-    const save = $('button[type=submit]', form);
-    save.disabled = true;
-    try {
-      await api('POST', '/api/password', { current: form.current.value, password: form.password.value });
-      out.className = 'field-msg ok';
-      out.textContent = 'Password changed. Everybody else signs in again with the new one.';
-      if (root.isConnected) show(false);
-    } catch (error) {
-      out.className = 'field-msg bad';
-      out.textContent = error.message;
-    } finally {
-      save.disabled = false;
-    }
-  };
+  }));
 }
 
 function sharePage({ serverMode, publicUrl, settings }) {
   if (serverMode) return settingsSection('Web access', pageRow('share', 'app-address', {
-    detail: `${commandBox(publicUrl || '')}<p class="settings-note">They stay signed in for 30 days while they use the app. Everybody sees and works on the same projects.</p>`,
+    detail: `${commandBox(settings.web_address || publicUrl || '')}<p class="settings-note">Each person gets their own sign-in: invite them under <a href="#/settings/people">People</a>. Everybody sees and works on the same projects.</p>`,
   }));
   return settingsSection('Share a copy', [
     pageRow('share', 'include-key', {
@@ -481,7 +378,9 @@ const pages = {
   openrouter: (context) => paidAgentPage('openrouter', context),
   github: githubPage,
   'claude-code': claudeCodePage,
-  password: passwordPage,
+  people: peoplePage,
+  account: accountPage,
+  'web-address': webAddressPage,
   share: sharePage,
   backup: backupSettingsHtml,
   move: movePage,
@@ -506,8 +405,8 @@ export function wireSettingsPage(root, page, context) {
   const { settings, serverMode, refresh, onSave } = context;
   wireCopyButtons(root);
   wireInstantSettings(root, { request: context.saveSetting ?? api, onSaved: onSave });
-  if (page === 'general') {
-    $('#appearance', root).addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
+  if (page === 'general' || page === 'account') {
+    $('#appearance', root)?.addEventListener('change', (event) => globalThis.appTheme.set(event.currentTarget.value));
   }
   if (page === 'task-levels') {
     wireTaskLevelSettings(root, context);
@@ -534,11 +433,10 @@ export function wireSettingsPage(root, page, context) {
     wireAccessTokens(root);
     if (serverMode) wireWebAddress(root, context, refreshApps);
   }
-  if (page === 'password') {
-    wirePassword(root);
-    if (serverMode) wireWebAddress(root, context);
-    if (serverMode) wireGuestLogin(root);
-  }
+  // Sign-in and accounts, part 3: People (owners), Your account (everyone with an account) and the web address.
+  if (page === 'people') wirePeople(root, { onSelfChanged: context.onRoleChanged });
+  if (page === 'account') wireAccount(root, { me: context.me, onSaved: () => refresh?.() });
+  if (page === 'web-address') wireWebAddress(root, context);
   if (page === 'share' && !serverMode) wireShare(root);
   if (page === 'backup') wireBackup(root, context);
   if (page === 'move') wireMove(root);

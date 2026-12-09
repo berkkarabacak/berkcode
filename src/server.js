@@ -1627,7 +1627,7 @@ if (SERVER_MODE) {
   fs.mkdirSync(os.homedir(), { recursive: true });
   fs.mkdirSync(codexHome(), { recursive: true });
   const passwordFile = ensureOwner();
-  if (passwordFile) console.log(`The main owner's sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it under Settings → Password after signing in.`);
+  if (passwordFile) console.log(`The main owner's sign-in password was made and saved in ${passwordFile} (only readable on the server). Change it under Settings → Your account after signing in.`);
   console.log(`Web version: ${PUBLIC_URL} (people sign in to their accounts).`);
 }
 const running = await existingInstance();

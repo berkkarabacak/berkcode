@@ -128,8 +128,8 @@ web servers stream without changes.
     password became this password; no new file was made and existing browser sessions stayed signed in.
   - Give it to Berk **privately**: a direct message to him, never a group, ticket or log. It works with only the
     password, even after Berk adds an email, so anyone who knows it signs in as the main Owner.
-  - He changes it in the app (Settings → Password), which deletes the file, ends his other sessions, and removes
-    access tokens and connected apps. `node src/cli.js new-password` does the same for every signed-in browser and
+  - He changes it in the app (Settings → Your account → Sign-in password), which deletes the file, ends his other
+    sessions, and removes access tokens and connected apps. `node src/cli.js new-password` does the same for every signed-in browser and
     writes a new password to this file.
 - **Claude:** Berk signs in and enters his Claude API key under Settings → Claude → Replace → Save.
 - **Kimi:** Berk opens Settings → Kimi → **Sign in**, opens the link and confirms the code with his Kimi account.
@@ -140,10 +140,13 @@ web servers stream without changes.
 - **Projects from the app on Berk's computer:** Berk moves them himself, with a backup: on his computer Settings → Backup and restore → Download backup, then here Settings → Backup and restore → Restore from a backup. Nothing to do on the
   server, except that a web server in front must let the upload through (the nginx and Apache lines for
   `/api/backup/import` in section 9; Caddy needs nothing).
-- **Sharing:** each person should have their own account. Owners can use the invite and People APIs added in this
-  version (the People screens come in Part 3). Until then, anyone given the main Owner's password signs in as that
-  Owner, so share it only with someone who should have full control. The separate demo password is safe for read-only
-  Guest access.
+- **Sharing:** each person should have their own account. An Owner invites them under Settings → People: an email and
+  a role (Member by default) make a link that works for 7 days, once; the Owner sends it. People also has each
+  person's role, a reset link when someone forgot their password (24 hours, once; never for the main Owner, who uses
+  `node src/cli.js new-password` here if locked out), Remove, **Who may join** (Invite
+  only, Anyone with the address, or Nobody new, which also stops invite links) and the read-only demo login. Anyone
+  given the main Owner's password still signs in as that Owner, so share it only with someone who should have full
+  control.
 
 ## 7. Updates and going back
 **Nothing updates by itself**, unless automatic updates from GitHub are set up (below). Release a new version when
