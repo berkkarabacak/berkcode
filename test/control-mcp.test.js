@@ -1854,7 +1854,7 @@ test('ChatGPT reports what it has left, status suggests it first, and create_pro
     const paidLeft = after.task_levels.medium.suggested_order.filter((entry) => ['openai', 'claude', 'openrouter'].includes(entry.agent));
     assert.ok(!after.task_levels.medium.suggested_order.some((entry) => ['codex', 'kimi', 'antigravity'].includes(entry.agent)), 'no subscription is suggested');
     assert.ok(paidLeft.some((entry) => entry.agent === 'claude'), JSON.stringify(after.task_levels.medium));
-    assert.match(refused.text, /No subscription agent qualifies for medium work now .*Paid agents with money left: .*claude \(\$\d+\.\d\d left\).*allow_paid: true/);
+    assert.match(refused.text, /No subscription agent qualifies for medium work now .*Paid agents that can work: .*claude \(\$\d+\.\d\d left\).*allow_paid: true/);
     assert.equal((await tool('list_projects')).filter((row) => row.name === 'Zz Paid').length, 0, 'a refusal makes nothing');
     const paidMade = await tool('create_project', { ...args, allow_paid: true });
     assert.equal(paidMade.agent, paidLeft[0].agent);

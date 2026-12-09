@@ -28,7 +28,7 @@ import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
 // feat/agent-credits: create_project with agent "suggested".
-import { topSuggestion } from './credits.js';
+import { paidOptionsText, topSuggestion } from './credits.js';
 import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
 // feat/agent-stand-in: messages that wait until an agent is back, and the agent that does a project's work meanwhile.
@@ -766,9 +766,9 @@ function buildServer(helpers, viewOnly) {
         if (!suggestion.agent) {
           // Nothing is made: the caller decides between a paid agent, the owner's choice and waiting.
           const reasons = suggestion.not_suggested.map((item) => item.why).join(' ');
-          const paid = suggestion.paid_options.map((option) => `${option.agent} ($${Number(option.left_usd ?? 0).toFixed(2)} left)`).join(', ');
+          const paid = paidOptionsText(suggestion.paid_options);
           throw new Error(paid && !allow_paid
-            ? `No subscription agent qualifies for ${level} work now (${reasons || 'none is ready'}). Paid agents with money left: ${paid}. To use one, call create_project again with allow_paid: true, or give the agent; or give only level for the owner's choice.`
+            ? `No subscription agent qualifies for ${level} work now (${reasons || 'none is ready'}). Paid agents that can work: ${paid}. To use one, call create_project again with allow_paid: true, or give the agent; or give only level for the owner's choice.`
             : `No agent qualifies for ${level} work now (${reasons || 'none is ready'}). Give only level for the owner's choice, or wait until an agent is back.`);
         }
         choice = { agent: suggestion.agent, model: suggestion.model ?? '', effort: suggestion.effort ?? '', status: suggestion.status };

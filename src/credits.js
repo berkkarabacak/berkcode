@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
 import { db } from './db.js';
 import { getSetting } from './settings.js';
 import { monthCost, openRouterMonthCost, openAiMonthCost } from './projects.js';
@@ -43,6 +44,8 @@ const HISTORY_MS = 120 * DAY;
 const MAX_ZST_FILE = 4 * 1024 * 1024;
 // The newest readings are at the end of a session file: its last part is enough.
 const SESSION_TAIL = 512 * 1024;
+// Reading a session file never holds up the end of a turn for longer than this.
+const SESSION_READ_TIMEOUT_MS = 5000;
 // Codex's limit for the whole account. A file also has the limits of one model ("codex_<model>"), of base model
 // inference and "premium": they say nothing about what the account has left.
 const ACCOUNT_LIMIT = 'codex';
@@ -187,16 +190,33 @@ export function codexSessionFile(home, threadId) {
  * The newest account rate-limit reading in the session file of `threadId`, or null. Never throws, never blocks: a plain
  * file gives its last 512 KB; a compressed one is decompressed as a stream (only up to 4 MB, keeping the last 512 KB).
  */
-export async function readCodexSessionRateLimits(home, threadId) {
-  try {
+export async function readCodexSessionRateLimits(home, threadId, { timeoutMs = SESSION_READ_TIMEOUT_MS } = {}) {
+  // Whatever goes wrong (a missing or locked file, a slow disk), the turn goes on and the previous reading stays.
+  const controller = new AbortController();
+  const read = async () => {
     const file = codexSessionFile(home, threadId);
     if (!file) return null;
     const stat = await fs.promises.stat(file);
-    const text = file.endsWith('.zst') ? await zstTail(file, stat.size) : await fileTail(file, stat.size);
+    const text = file.endsWith('.zst') ? await zstTail(file, stat.size, controller.signal) : await fileTail(file, stat.size);
     return text == null ? null : codexReadingOfText(text, stat.mtimeMs);
+  };
+  try {
+    return await withTimeout(read(), timeoutMs);
   } catch {
     return null;
+  } finally {
+    controller.abort();
   }
+}
+
+/** `promise`, or null once `ms` have passed (the timer never keeps the app running). */
+export function withTimeout(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 async function fileTail(file, fileSize) {
@@ -211,14 +231,16 @@ async function fileTail(file, fileSize) {
   return buffer.toString('utf8');
 }
 
-async function zstTail(file, fileSize) {
+/** The last 512 KB of a compressed session file. A read error rejects (pipeline passes it on and closes both streams). */
+export async function zstTail(file, fileSize, signal) {
   if (fileSize > MAX_ZST_FILE || typeof zlib.createZstdDecompress !== 'function') return null;
   let tail = Buffer.alloc(0);
-  const stream = fs.createReadStream(file).pipe(zlib.createZstdDecompress());
-  for await (const chunk of stream) {
-    tail = Buffer.concat([tail, chunk]);
-    if (tail.length > 2 * SESSION_TAIL) tail = tail.subarray(tail.length - SESSION_TAIL);
-  }
+  await pipeline(fs.createReadStream(file), zlib.createZstdDecompress(), async (source) => {
+    for await (const chunk of source) {
+      tail = Buffer.concat([tail, chunk]);
+      if (tail.length > 2 * SESSION_TAIL) tail = tail.subarray(tail.length - SESSION_TAIL);
+    }
+  }, { signal });
   return tail.toString('utf8');
 }
 
@@ -621,6 +643,11 @@ export function levelSuggestions({ levels = getTaskLevels(), credits, problems, 
  * create_project with agent "suggested": the top suggestion for `level` now, { agent, model, effort, why, status,
  * credit }, or { agent: null, not_suggested } when no agent qualifies.
  */
+/** The paid agents a caller may choose instead: "claude (no monthly cap), openrouter ($8.50 left)". */
+export function paidOptionsText(options = []) {
+  return options.map((option) => `${option.agent} (${option.left_usd == null ? 'no monthly cap' : `$${Number(option.left_usd).toFixed(2)} left`})`).join(', ');
+}
+
 export async function topSuggestion(level, { allowPaid = false, now = Date.now() } = {}) {
   const info = Object.fromEntries(await Promise.all(STAND_IN_AGENTS.map(async (agent) => [agent, await loadAgent(agent).catch(() => null)])));
   const credits = await loadCredits(now);

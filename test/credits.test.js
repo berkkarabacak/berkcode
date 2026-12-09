@@ -100,6 +100,24 @@ test('the newest reading in a session file wins, plain or compressed, and a cut 
   const big = '01a231b2-5a4c-7000-8000-000000000003';
   fs.writeFileSync(path.join(day, `rollout-2026-12-09T13-00-00-${big}.jsonl.zst`), Buffer.concat([zlib.zstdCompressSync(Buffer.from(typed('codex', 9, 5000))), Buffer.alloc(5 * 1024 * 1024)]));
   assert.equal(await credits.readCodexSessionRateLimits(home, big), null);
+
+  // A file that cannot be read, or that is gone: the read fails at once instead of hanging the end of the turn.
+  const locked = '01a231b2-5a4c-7000-8000-000000000004';
+  const lockedPath = path.join(day, `rollout-2026-12-09T14-00-00-${locked}.jsonl.zst`);
+  fs.mkdirSync(lockedPath); // a folder where the file should be: opening it for reading fails
+  await assert.rejects(credits.zstTail(lockedPath, 10));
+  await assert.rejects(credits.zstTail(path.join(day, 'gone.jsonl.zst'), 10));
+  const started = Date.now();
+  assert.equal(await credits.readCodexSessionRateLimits(home, locked), null);
+  assert.ok(Date.now() - started < 2000, 'no waiting for the time limit');
+  // Whatever else goes wrong, the reading gives up after its time limit.
+  assert.equal(await credits.withTimeout(new Promise(() => {}), 20), null);
+  assert.equal(await credits.withTimeout(Promise.resolve('read'), 1000), 'read');
+});
+
+test('the paid agents create_project offers instead: dollars left, or no monthly cap', () => {
+  assert.equal(credits.paidOptionsText([{ agent: 'claude', left_usd: null }, { agent: 'openrouter', left_usd: 8.5 }]), 'claude (no monthly cap), openrouter ($8.50 left)');
+  assert.equal(credits.paidOptionsText([]), '');
 });
 
 test('ChatGPT credit: the fullest window counts; a window that refilled since is an estimate; an older reading is ignored', () => {
