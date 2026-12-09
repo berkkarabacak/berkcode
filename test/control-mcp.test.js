@@ -1760,3 +1760,25 @@ test('a message handed over while Kimi is busy with a turn of its own: it cannot
   assert.equal(idle.status, 'idle');
   assert.deepEqual((await tool('queue', { project: made.id, action: 'list' })).queue, [], 'nothing left in the queue');
 });
+
+// Kimi Code CLI quits by itself (a crash) while it works on a message it kept, where the app cannot see that work
+// (follow-up to PR #50): Kimi had the message, so it is not sent again, but it is not done either.
+test('Kimi Code CLI quits while it works on a message handed over: its ticket says failed, not done', async () => {
+  const made = await tool('create_project', { name: 'Zz Kimi Quits', agent: 'kimi', brief: 'A small page and a report.' });
+  const first = await tool('send_message', { project: made.id, message: 'Build the page. [fake:wait=1000] [fake:own-turn=2500] [fake:echo] built', wait_seconds: 0 });
+  assert.equal(first.status, 'working', JSON.stringify(first));
+  const report = await tool('send_message', { project: made.id, message: 'Write the report. [fake:kimi-exits=1500]', wait_seconds: 0 });
+  assert.equal(report.status, 'queued', JSON.stringify(report));
+  const built = await tool('wait_for_reply', { ticket: first.ticket, wait_seconds: 60 });
+  assert.equal(built.status, 'done', JSON.stringify(built));
+
+  const quit = await tool('wait_for_reply', { ticket: report.ticket, wait_seconds: 60 });
+  assert.equal(quit.status, 'failed', JSON.stringify(quit));
+  assert.equal(quit.session.id, built.session.id, 'the session that had it');
+  assert.equal(quit.session.status, 'failed');
+  assert.match(quit.session.error, /^Kimi Code CLI stopped while working on this message\./);
+  assert.ok(quit.notes?.some((note) => /^Kimi Code CLI stopped while working on this message\./.test(note)), JSON.stringify(quit));
+  const { sessions } = await tool('get_conversation', { project: made.id });
+  assert.equal(sessions.length, 1, 'not sent again: Kimi had it');
+  assert.deepEqual((await tool('queue', { project: made.id, action: 'list' })).queue, []);
+});

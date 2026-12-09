@@ -723,8 +723,8 @@ async function executeRun(project, runId, ctx, initialLog) {
   // (returnHandOver): a session that is just ending can answer it at once without doing anything (Kimi does, while it is
   // busy with a turn of its own).
   let handOver = null;
-  // The queue item of a message handed over that went back to the queue: it starts the next session, so this session
-  // hands over no other message.
+  // The queue item of a message handed over that went back to the queue: it is first in line for the next session, so
+  // this session hands over no other message.
   let leftOver = null;
   // The agent cannot work now (signed out, or a model it may not use): nothing that waits goes on by itself.
   let unusable = false;
@@ -765,7 +765,8 @@ async function executeRun(project, runId, ctx, initialLog) {
     });
     if (inFlight.seq === handedSeq) inFlight = { message: null, seq: 0, limited: false };
     queueChanged(projectId);
-    log('system', `${agent.label} did not work on this message, so it goes back to the front of the queue and starts the next session.`);
+    // Whether it starts the next session or waits (Stop, a usage limit, an agent that cannot work), the queue says.
+    log('system', `${agent.label} did not work on this message, so it goes back to the front of the queue.`);
   }
 
   let status = 'failed';
@@ -1037,6 +1038,11 @@ async function executeRun(project, runId, ctx, initialLog) {
     } else if (r.fatal) {
       unusable = true;
       throw new RunError(r.error);
+    } else if (r.unfinished) {
+      // The agent quit by itself in the middle of a message it had started on (Kimi Code CLI stopped): that message is
+      // not done, even if the session's first turn was. It stays with this session (the agent has it).
+      status = 'failed';
+      error = r.error;
     } else if (main === 'success') {
       summary = r.summary;
       // A later turn of the session ended with a problem (the first one, the session's own work, succeeded).
@@ -1206,11 +1212,23 @@ async function executeRun(project, runId, ctx, initialLog) {
       requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps: interruptedSteps != null ? interruptedSteps > 0 : turns > 0 });
     // Messages still waiting start the next run. Shutdown leaves them waiting for startup.
     if (!handedOn && status !== 'interrupted' && firstWaiting.get(projectId)) {
-      if (ctx.stopReason === 'stopped') holdQueued(projectId, HELD_STOPPED);
-      else if (quotaMessage) holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
-      // A message the agent never worked on goes on (the problem was not its own), unless the agent cannot work now.
-      // The others are held.
-      else if (status === 'failed') holdQueued(projectId, HELD_FAILED, null, { except: unusable ? null : leftOver });
+      // The message handed over that went back to the queue says, when held, that it had been handed over (unlike the
+      // messages behind it, it was sent). Waiting for its agent (requeueAfterOutage) it keeps that reason, which is true.
+      const holdLeftOver = (why) => {
+        if (leftOver != null) holdQueued(projectId, `Handed over, but ${why} before ${agent.label} started on it.`, leftOver);
+      };
+      if (ctx.stopReason === 'stopped') {
+        holdLeftOver('you pressed Stop');
+        holdQueued(projectId, HELD_STOPPED);
+      } else if (quotaMessage) {
+        holdLeftOver('the account’s usage limit was reached');
+        holdQueued(projectId, 'Not sent because the previous session reached the account’s usage limit.');
+      } else if (status === 'failed') {
+        // A message the agent never worked on goes on (the problem was not its own), unless the agent cannot work now.
+        // The others are held.
+        if (unusable) holdLeftOver('the session ended with a problem');
+        holdQueued(projectId, HELD_FAILED, null, { except: unusable ? null : leftOver });
+      }
       // Whatever still waits for its turn starts the next run.
       if (!stopping && firstWaiting.get(projectId)) {
         setTimeout(() => {

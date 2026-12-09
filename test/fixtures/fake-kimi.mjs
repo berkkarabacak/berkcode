@@ -11,8 +11,9 @@
 // of the session says why (written when the tests give Kimi a home, KIMI_CODE_HOME: see record()). [fake:kimi-out]: every
 // Kimi account is out of usage (no reset time given); [fake:kimi-out-at=<ISO time>]: out of usage, and the message says
 // when it resets; [fake:kimi-out-after-step]: out of usage after one step; [fake:kimi-turn-fails]: the turn fails for
-// another reason ([fake:kimi-turn-fails=<ms>]: after <ms>, still with no word and no step); [fake:kimi-silent]: the
-// turn ends at once, no word, no step, and the record says nothing went wrong.
+// another reason ([fake:kimi-turn-fails=<ms>]: after <ms>, still with no word and no step); [fake:kimi-model-refused]: the
+// turn fails at once because the plan may not use the model; [fake:kimi-silent]: the turn ends at once, no word, no
+// step, and the record says nothing went wrong.
 // [fake:own-turn=<ms>] (3000 if no number): after its answer, Kimi starts a turn of its own (a background task finished)
 // that lasts <ms>. ACP shows nothing of it, and a prompt that comes meanwhile is kept and answered at once, with no word
 // and no step. Like Kimi Code CLI 2.8, Kimi works on the prompts it kept after its own turn, one by one; ACP shows none
@@ -22,6 +23,9 @@
 // and never started, as if Kimi had lost it; [fake:never-progress]: this session answers the reminder to write a
 // progress entry without writing one; [fake:kimi-fails-after-step]: the turn fails for a reason other than usage after
 // one step (only the record says so).
+// Kimi Code CLI quits by itself, as in a crash (exit code 1), and its turn never ends, in ACP or in the record:
+// [fake:kimi-exits=<ms>]: <ms> after it started on the prompt (and said a few words); [fake:own-turn-exits]: at the end
+// of the turn of its own ([fake:own-turn]), before it works on the prompts it kept.
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -124,12 +128,13 @@ async function workUnseen(params) {
   endTurn(sid, turnId, result.failed ? 'failed' : 'completed', result.failed);
   fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'unseen.jsonl'), `${JSON.stringify({ sessionId: sid, text })}\n`);
 }
-function startOwnTurn(sid, ms) {
+function startOwnTurn(sid, ms, exits = false) {
   if (closed) return;
   busy = true;
   const turnId = beginTurn(sid, 'notify');
   ownTurn = { sid, turnId };
   ownTurn.timer = setTimeout(async () => {
+    if (exits) crash();
     endTurn(sid, turnId, 'completed');
     ownTurn = null;
     while (kept.length && !closed) await workUnseen(kept.shift());
@@ -219,8 +224,14 @@ async function prompt(params) {
   }
   endTurn(sid, turnId, result.stopReason === 'cancelled' ? 'cancelled' : 'completed');
   const own = text.match(/\[fake:own-turn(?:=(\d+))?\]/);
-  if (own) setTimeout(() => startOwnTurn(sid, Number(own[1] ?? 3000)), 20);
+  if (own) setTimeout(() => startOwnTurn(sid, Number(own[1] ?? 3000), text.includes('[fake:own-turn-exits]')), 20);
   return result;
+}
+
+/** Kimi Code CLI quits by itself, as in a crash: no turn ends, in ACP or in the record. */
+function crash() {
+  process.stderr.write('Kimi Code CLI crashed.\n');
+  process.exit(1);
 }
 
 async function work(params, prompted) {
@@ -247,6 +258,15 @@ async function work(params, prompted) {
     return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'Internal server error', details: { statusCode: 500 } } };
   }
   if (text.includes('[fake:kimi-silent]')) return { stopReason: 'end_turn' };
+  if (text.includes('[fake:kimi-model-refused]')) {
+    return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'HTTP 403: the model is not available on your plan', details: { statusCode: 403 } } };
+  }
+  const exits = text.match(/\[fake:kimi-exits(?:=(\d+))?\]/);
+  if (exits) {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Starting on it.' } });
+    await sleep(Number(exits[1] ?? 0));
+    crash();
+  }
   if (!extra && text.includes('[fake:main-quota]')) {
     throw Object.assign(new Error('Authentication required'), { code: -32000, data: { code: 'exceeded_current_quota_error' } });
   }

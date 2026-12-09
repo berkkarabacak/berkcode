@@ -378,3 +378,20 @@ test("Kimi's errors: a usage limit, or a problem that is not about the model, is
   }
   assert.equal(explainKimiError(new Error('HTTP 403: the model is not available on your plan'), null).code, 'error', 'no model chosen: not about a model');
 });
+
+// A model error marks Kimi as unable to work and holds the queue: only for a lasting one (follow-up to PR #50).
+test("Kimi's errors: a model that is busy or overloaded for now is an ordinary failure, not a model the plan cannot use", async () => {
+  const { explainKimiError } = await import('../src/agents/kimi.js');
+  const model = 'kimi-code/k3.1-pro';
+  for (const message of [
+    'The model is not available right now. Please try again later.',
+    'Model overloaded (503): the model is not available at the moment.',
+    'HTTP 502: model kimi-code/k3.1-pro is not available',
+    'The model is temporarily not available on your plan.',
+    'Model busy: not available, retry in a minute.',
+  ]) {
+    const e = explainKimiError(new Error(message), model);
+    assert.deepEqual([e.code, e.fatal], ['error', false], message);
+    assert.equal(e.text, `Kimi Code CLI reported a problem: ${message}`);
+  }
+});
