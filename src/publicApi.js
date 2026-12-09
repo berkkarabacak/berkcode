@@ -20,6 +20,8 @@ import { availabilityFacts, outageText, projectsOnStandIn, reasonWords, standInT
 import { idleProjects } from './idle.js';
 // feat/activity-log: the activity report.
 import { activityReport, activityQuery } from './dailyStats.js';
+// feat/agent-credits: what each agent has left, and the suggested agents per task level.
+import { agentCredits, agentProblems, levelSuggestions, recordOpenRouterKey } from './credits.js';
 
 export const drop = (obj) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length)));
 export const clip = (s, max) => (s && s.length > max ? `${s.slice(0, max)}… (${s.length - max} more characters)` : s);
@@ -67,8 +69,35 @@ const readiness = (agent, s, fact) => {
   });
 };
 
-/** The read model behind the MCP status tool. */
-export async function statusFacts({ includeTaskLevels = false } = {}) {
+// feat/agent-credits: what each agent has left, and the agents suggested for each task level.
+const CREDIT_COMPACT = ['kind', 'held', 'left_percent', 'left_usd', 'cap_usd', 'resets_at', 'available_again_at', 'confidence', 'source', 'updated_at'];
+const creditView = (credit, detail) => (detail ? credit : Object.fromEntries(CREDIT_COMPACT.filter((key) => credit?.[key] != null).map((key) => [key, credit[key]])));
+
+/** feat/agent-credits: status without the model lists (detail: false): what an agent needs to choose, and little more. */
+function compactAgent(block, { models }) {
+  return drop({
+    ready: block.ready,
+    available: block.available,
+    problem: block.problem,
+    unavailable_reason: block.unavailable_reason,
+    available_again_at: block.available_again_at,
+    takes_new_work_instead: block.takes_new_work_instead,
+    default_model: block.default_model,
+    model_count: block.models?.length,
+    models: models ? block.models : undefined,
+    thinking_levels: models ? block.thinking_levels : undefined,
+    default_effort: block.default_effort,
+    credits: block.credits,
+  });
+}
+
+/**
+ * The read model behind the MCP status tool. `detail` (the default here; MCP's status is compact unless asked): every
+ * agent's model list, the idle projects and the stuck check, as before. Without it: per agent ready, available,
+ * problem, default_model, model_count and credits; working_now; projects_on_stand_in; the task levels with their
+ * suggestions; and the number of idle projects. `models`: the model lists in the compact form too.
+ */
+export async function statusFacts({ includeTaskLevels = false, detail = true, models = false } = {}) {
   const levels = includeTaskLevels ? getTaskLevels() : null;
   const needsOpenRouterModels = getSetting('openrouter_key') || (levels && Object.values(levels).some(({ agent }) => agent === 'openrouter'));
   const [codex, kimi, antigravity, claudeModels, openrouter, openRouterModels, openai, openAiKey] = await Promise.all([
@@ -78,8 +107,11 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
   ]);
   const projects = listProjects();
   const facts = Object.fromEntries(availabilityFacts().map((fact) => [fact.agent, fact]));
-  return {
-    app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
+  // feat/agent-credits: the key's own limit is kept, so the pages and create_project can use it without asking again.
+  recordOpenRouterKey(openrouter);
+  const now = Date.now();
+  const credits = agentCredits({ now });
+  const agents = {
     codex: readiness('codex', codex, facts.codex),
     kimi: readiness('kimi', kimi, facts.kimi),
     antigravity: { ...readiness('antigravity', antigravity, facts.antigravity), ...drop({ thinking_levels: antigravity?.thinkingLevels?.map(({ id }) => id), default_effort: antigravity?.defaultEffort }) },
@@ -115,10 +147,46 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
       monthly_cap_usd: getSetting('openai_monthly_cap_usd'),
       paused_by_cap: budgetPaused('openai') || undefined,
     }),
-    ...(levels && { task_levels: taskLevelFacts(levels, {
+  };
+  for (const agent of Object.keys(agents)) agents[agent].credits = creditView(credits[agent], detail);
+  let taskLevels;
+  let notSuggested;
+  if (levels) {
+    const info = {
       codex, kimi, antigravity, claude: paidAgentStatus('claude'), openrouter: { ...paidAgentStatus('openrouter'), default_model: openRouterModels?.default_model },
       openai: { ...openai, ...paidAgentStatus('openai'), ready: Boolean(openai?.installed && openai.loggedIn && getSetting('openai_key')) },
-    }) }),
+    };
+    const { byLevel, notSuggested: skipped } = levelSuggestions({ levels, credits, problems: agentProblems(info, now), now });
+    const plain = taskLevelFacts(levels, info, now);
+    taskLevels = Object.fromEntries(Object.entries(plain).map(([level, fact]) => [level, { ...fact, suggested_order: byLevel[level] }]));
+    notSuggested = skipped;
+  }
+  const working = workingNow().filter((w) => w.run_id != null).map((w) => ({
+    id: w.project_id,
+    name: w.project,
+    started_at: w.since,
+    started_by: w.started_by_label,
+  }));
+  const idle = idleProjects(projects);
+  if (!detail) {
+    const keepGoing = keepGoingList(projects);
+    const compact = drop({
+      app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
+      ...Object.fromEntries(Object.entries(agents).map(([agent, block]) => [agent, compactAgent(block, { models })])),
+      task_levels: taskLevels,
+      not_suggested: notSuggested,
+      projects: projects.length,
+      idle_projects_count: idle.length,
+      keep_going_count: keepGoing?.length,
+      more: 'status with detail: true adds every model list, the idle projects with their reasons, the projects that keep going and the stuck check (models: true adds only the model lists).',
+    });
+    // Always there, even when empty, as in the detailed answer.
+    return { ...compact, working_now: working, projects_on_stand_in: projectsOnStandIn() };
+  }
+  return {
+    app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
+    ...agents,
+    ...(levels && { task_levels: taskLevels, not_suggested: notSuggested }),
     stuck_check: {
       minutes_without_work: getSetting('stuck_minutes') || 'off',
       same_step_times_in_a_row: repeatLimit() || 'off',
@@ -126,15 +194,10 @@ export async function statusFacts({ includeTaskLevels = false } = {}) {
     projects: projects.length,
     // feat/agent-stand-in: the projects whose own agent is out, with the agent that does their work meanwhile.
     projects_on_stand_in: projectsOnStandIn(),
-    working_now: workingNow().filter((w) => w.run_id != null).map((w) => ({
-      id: w.project_id,
-      name: w.project,
-      started_at: w.since,
-      started_by: w.started_by_label,
-    })),
+    working_now: working,
     // feat/idle-projects: projects that worked in the last 14 days (or keep going) and have nothing to do now, longest
     // idle first: give them their next job.
-    idle_projects: idleProjects(projects).map(idleEntry),
+    idle_projects: idle.map(idleEntry),
     // The projects that continue their plan by itself when nothing waits, and why one does not now.
     keep_going: keepGoingList(projects),
   };
@@ -259,6 +322,7 @@ function runLimit(raw) {
 }
 
 const USAGE_PERIODS = { today: 'today', '7d': '7days', '30d': '30days' };
+const yes = (value) => ['1', 'true', 'yes'].includes(String(value ?? '').toLowerCase());
 
 async function overview() {
   const status = await statusFacts();
@@ -288,6 +352,11 @@ export function mountPublicApi(app, helpers) {
   });
 
   app.get('/api/v1/overview', wrap(overview));
+  // feat/agent-credits: the MCP status tool's answer (compact; ?detail=true for every model list and the idle
+  // projects, ?models=true for only the model lists), with each agent's credits and the suggestions per task level.
+  app.get('/api/v1/status', wrap((req) => statusFacts({
+    includeTaskLevels: true, detail: yes(req.query.detail), models: yes(req.query.models),
+  })));
   app.get('/api/v1/projects', wrap(() => projectListFacts(helpers)));
   app.get('/api/v1/projects/:id', wrap((req) => projectFacts(requireProject(req.params.id), helpers, {
     includeQueueText: false, initializeMemory: !req.oauthGrant,

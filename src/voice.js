@@ -553,9 +553,15 @@ async function runTool(req, body, helpers) {
   const withSession = { ...args, session_id: body.session_id, context: body.context };
   if (name === 'get_status') {
     const status = await statusFacts({ includeTaskLevels: true });
+    // feat/agent-credits: what each agent has left is for the owner (and Members), not for a demo guest.
+    const owner = req.session?.role !== 'guest';
     return {
-      agents: Object.fromEntries(Object.keys(AGENTS).map((agent) => [agent, status[agent]])),
-      task_levels: status.task_levels, stuck_check: status.stuck_check, working_now: status.working_now,
+      agents: Object.fromEntries(Object.keys(AGENTS).map((agent) => {
+        const { credits, ...rest } = status[agent];
+        return [agent, owner ? status[agent] : rest];
+      })),
+      task_levels: owner ? status.task_levels : Object.fromEntries(Object.entries(status.task_levels ?? {}).map(([level, { suggested_order, ...fact }]) => [level, fact])),
+      stuck_check: status.stuck_check, working_now: status.working_now,
       projects: status.projects, voice: voiceStatus(),
     };
   }

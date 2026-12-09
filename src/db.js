@@ -585,6 +585,13 @@ addColumnIfMissing('daily_stats', 'busy_spans', 'TEXT');
 addColumnIfMissing('daily_stats', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
 // A run's queue deliveries, for the daily history's queue waits.
 db.exec('CREATE INDEX IF NOT EXISTS chat_queue_deliveries_run ON chat_queue_deliveries(run_id)');
+// feat/agent-credits: the latest reading of what an agent has left (src/credits.js), one row per agent and account:
+// ChatGPT's rate limits as Codex CLI reported them after a session, and the OpenRouter key's own remaining limit.
+// `reading` is JSON. Runtime state: not in the backup (the next session or status call reads it again).
+db.exec(`CREATE TABLE IF NOT EXISTS agent_credit_readings (
+  agent TEXT NOT NULL, account_label TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, source TEXT NOT NULL, reading TEXT NOT NULL,
+  PRIMARY KEY (agent, account_label)
+)`);
 
 /**
  * Folds the write-ahead log back into app.db, so that app.db alone holds all data. Done when idle: a copy of

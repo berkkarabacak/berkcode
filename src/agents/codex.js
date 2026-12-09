@@ -8,8 +8,10 @@ import { spawn } from 'node:child_process';
 import { codexUsageLimit } from './usageLimit.js';
 import {
   codexCommand, codexEnv, codexStatus, openAiStatus, codexBaseArgs, explainCodexError, explainOpenAiCodexError,
-  invalidateCodexStatus, invalidateOpenAiStatus,
+  invalidateCodexStatus, invalidateOpenAiStatus, codexHome,
 } from './codexInfo.js';
+// feat/agent-credits: ChatGPT's rate limits (how much of its usage is left), from the session file after each turn.
+import { codexReadingOfEvent, readCodexSessionRateLimits } from '../credits.js';
 import { openAiUsageCost } from '../openaiApi.js';
 import { budgetPaused } from '../projects.js';
 import { killTree } from './processes.js';
@@ -291,6 +293,11 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
         if (turn.switched || forcedLimit) return;
         // Every event is a sign of work (the check for a stuck agent, src/stuck.js).
         ctx.touch?.();
+        // feat/agent-credits: a Codex version that puts its rate limits in the event stream too.
+        if (!apiKey && line.includes('"rate_limits"')) {
+          const reading = codexReadingOfEvent(ev);
+          if (reading && !(out.rateLimits?.at > reading.at)) out.rateLimits = reading;
+        }
         switch (ev.type) {
           case 'thread.started':
             steps.promptSent(); // feat/activity-log: the CLI is up and has the prompt; its start-up was setup
@@ -393,6 +400,12 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       // previous reading (in this run, or at the end of the run that left this thread).
       steps.closeOpen();
       const thread = turn.threadId ?? threadId;
+      // feat/agent-credits: Codex writes its rate limits (used percent and reset time of each usage window) into the
+      // thread's session file with every model reply. The newest one is the account's reading.
+      if (!apiKey && thread) {
+        const reading = readCodexSessionRateLimits(home ?? codexHome(), thread);
+        if (reading && !(out.rateLimits?.at > reading.at)) out.rateLimits = reading;
+      }
       let turnUsage = null;
       if (turn.usage && thread) {
         const previous = threadTotals.get(thread) ?? (usageBaseline?.session === thread ? usageBaseline : null);

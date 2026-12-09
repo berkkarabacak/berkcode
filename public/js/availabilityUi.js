@@ -6,6 +6,7 @@ import { AGENTS } from './agents.js';
 import { agentIcon } from './agentIcons.js';
 import { pageRow, switchControl } from './settingsUi.js';
 import { parseTaskLevels, LEVEL_LABELS } from './taskLevels.js';
+import { fuelHtml, updateFuel } from './credits.js';
 import {
   STAND_IN_AGENTS, PAID_AGENTS, parseStandInOrder, availabilitySentence, effectiveLevelAgent, onStandIn, outageText, ownAgent,
 } from './availability.js';
@@ -87,7 +88,8 @@ export function availabilityRowHtml(page, agent, fact, settings) {
 
 /** The box the Availability row lives in (refreshed by updateAvailability). */
 export function availabilityBoxHtml(page, agent, context) {
-  return `<div data-availability="${esc(agent)}">${availabilityRowHtml(page, agent, context?.agentsAvailability?.[agent] ?? null, context?.settings)}</div>`;
+  // feat/agent-credits: the fuel gauge line ("About 40% left · refills Thu 12:24 · estimate"), for the owner.
+  return `<div data-availability="${esc(agent)}">${availabilityRowHtml(page, agent, context?.agentsAvailability?.[agent] ?? null, context?.settings)}</div>${fuelHtml(agent, context?.credits)}`;
 }
 
 /**
@@ -100,6 +102,7 @@ export function updateAvailability(root, page, context) {
     const html = availabilityRowHtml(page, agent, context.agentsAvailability?.[agent] ?? null, context.settings);
     if (box.innerHTML !== html) box.innerHTML = html;
   }
+  updateFuel(root, context.credits);
   if (page !== 'task-levels') return;
   const levels = parseTaskLevels(context.settings?.task_levels);
   for (const line of $$('[data-task-now]', root)) {

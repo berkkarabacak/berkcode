@@ -398,6 +398,8 @@ test('Member limits allow project work but hide owner data and protect other peo
   const state = await call(web, 'GET', '/api/state', { cookie: memberCookie });
   assert.equal(state.json.me.role, 'member');
   assert.equal(state.json.me.id, memberId);
+  // feat/agent-credits: the fuel gauge (what each agent has left) is the owner's.
+  assert.equal((await call(web, 'GET', '/api/credits', { cookie: memberCookie })).status, 403);
 
   for (const [method, url, body] of [
     ['GET', '/api/backup/info'], ['GET', '/api/access-tokens'], ['GET', '/api/diagnostics'],

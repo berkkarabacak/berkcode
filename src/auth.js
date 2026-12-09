@@ -614,10 +614,12 @@ export const OWNER_REFUSAL = 'Only the owner of this Subcrew can change this.';
 export const GUEST_REFUSAL = 'This is a view-only demo login. Nothing can be changed with it.';
 /** The only requests that change something a guest may send: signing in or out, and talking to the voice assistant. */
 const GUEST_WRITES = new Set(['/api/login', '/api/logout', '/api/voice/session', '/api/voice/usage', '/api/voice/tool']);
-/** Pages and data a guest may not open even to look: downloads, backups, tokens, sign-ins, diagnostics and app connections. */
+/** Pages and data a guest may not open even to look: downloads, backups, tokens, sign-ins, diagnostics, app connections and credits. */
 const GUEST_HIDDEN = [
   /^\/api\/backup/, /^\/api\/projects\/[^/]+\/download/, /^\/api\/access-tokens/, /^\/api\/diagnostics/, /^\/api\/connected-apps/,
   /^\/api\/agents\/[^/]+\/accounts/, /^\/api\/guest-login/, /^\/api\/mcp/, /^\/oauth/, /^\/mcp/,
+  // feat/agent-credits: what each agent has left (money for the paid ones) is the owner's.
+  /^\/api\/credits/,
 ];
 /** Files whose names suggest secrets are not shown to a guest. */
 const SECRET_FILE = /(^|[\\/])(\.env[^\\/]*|\.npmrc|\.netrc|id_[a-z0-9]+|[^\\/]*(secret|credential|password|token|private)[^\\/]*|[^\\/]*\.(pem|key|p12|pfx))$/i;

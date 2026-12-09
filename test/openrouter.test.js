@@ -364,11 +364,16 @@ test('OpenRouter model selection works through MCP and project Setup', async () 
   const created = await tool('create_project', { name: 'MCP OpenRouter project', agent: 'openrouter', model: cheap, brief: 'Check the OpenRouter MCP project setup.' });
   assert.equal((await tool('get_project', { project: created.id })).model, cheap);
   assert.equal((await tool('list_projects')).find((p) => p.id === created.id).agent, 'openrouter');
-  const { openrouter } = await tool('status');
+  const { openrouter } = await tool('status', { detail: true });
   assert.equal(openrouter.ready, true);
   assert.equal(openrouter.default_model, model);
   assert.deepEqual(openrouter.models, [cheap, model]);
   assert.equal(openrouter.key_limit_remaining_usd, 8.5);
+  // feat/agent-credits: the key's own limit ($8.50) is less than the monthly cap leaves, so it is what is left.
+  assert.equal(openrouter.credits.left_usd, 8.5);
+  assert.equal(openrouter.credits.key_limit_remaining_usd, 8.5);
+  assert.equal(openrouter.credits.confidence, 'exact');
+  assert.equal((await tool('status')).openrouter.models, undefined, 'the compact status has no model list');
   const changed = await call('PUT', `/api/projects/${created.id}`, { model });
   assert.equal(changed.model, model);
   const reply = await tool('send_message', { project: created.id, message: 'Hello from MCP.', wait_seconds: 10 });

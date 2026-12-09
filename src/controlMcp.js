@@ -27,6 +27,8 @@ import { listEntries, getEntry, memoryStore, ensureStandardEntries, normalizePat
 import { listFiles } from './restorePoints.js';
 import { finalMessage } from './replies.js';
 import { LEVELS, knownModels, resolveLevel } from './taskLevels.js';
+// feat/agent-credits: create_project with agent "suggested".
+import { topSuggestion } from './credits.js';
 import { MAX_EFFORT_ID_LENGTH, taskDefaultEffort, taskDefaultModel, taskAgent, validEffortId, validTaskEffort } from '../public/js/taskLevels.js';
 import { listOpenRouterModels } from './openrouterApi.js';
 // feat/agent-stand-in: messages that wait until an agent is back, and the agent that does a project's work meanwhile.
@@ -63,12 +65,14 @@ const PROGRESS_MS = 5000;
 const READ_LIMIT = 256 * 1024;
 const LIST_LIMIT = 500;
 
-const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Antigravity (personal Google AI plan, agent "antigravity"), OpenAI API (Codex CLI with an OpenAI platform key, agent "openai"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. Use status to see each agent's models and pass the model ID to create_project.
+const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that work on projects for you. Choose ChatGPT (Codex CLI, agent "codex"), Kimi (Kimi Code CLI), Antigravity (personal Google AI plan, agent "antigravity"), OpenAI API (Codex CLI with an OpenAI platform key, agent "openai"), Claude (Anthropic API key), or OpenRouter (agent "openrouter", paid from the owner's OpenRouter credits). Their work uses the app's accounts. status shows each agent's default model and model_count (models: true lists them); pass a model ID to create_project.
 
 A project is a folder that one agent works in, plus a memory (brief, plan, progress notes) that carries over between its sessions.
 
 - Start with list_projects. Use create_project for new work, with the goal described in its brief.
 - To choose an agent, give create_project a level (easy, medium or hard) instead of an agent. The owner sets in Settings → Task levels which agent does each level, with a backup. status shows the current choices.
+- Before you choose an agent, read status: each agent's credits (left_percent, left_usd for paid agents, resets_at, and confidence: exact, reported, estimate or unknown; an estimate is a guess) and each task level's suggested_order (best first, each with why; not_suggested says why the others are left out). Prefer the subscriptions (ChatGPT, Kimi, Antigravity: no per-use cost) and use the one that refills soonest first; use paid agents (OpenAI API, Claude, OpenRouter) only when no subscription fits. create_project with agent "suggested" and a level takes the top suggestion and says which agent it took and why. The suggestions are advice: the owner's task levels and backups still decide create_project with only a level.
+- Never switch a project to another agent yourself in the middle of a conversation: only the app does that, while an agent is out (see below). To use another agent, start a new project, or a new chat (new_chat) in a project made for that agent.
 - send_message gives a project's agent a task, an answer or a follow-up, and waits for its reply. If the agent is not done within the wait, you get a ticket: call wait_for_reply with it until the status is no longer "working" or "queued".
 - For independent work, use send_to_projects to send up to 10 messages in one call. Set wait_seconds to 0 to get the tickets immediately. Call wait_for_reply with those tickets and wait_for "any", then repeat with still_waiting until it is empty. Use "all" to wait for every ticket or until the time is up. Batch calls return a results entry for each item, with the full reply for finished work and an error for an item that could not be sent or a ticket that was not found.
 - A message continues the project's current conversation, so the agent remembers what was said; new_chat starts a fresh one. Messages sent while the agent works wait in its queue and are handed over in order.
@@ -77,9 +81,9 @@ A project is a folder that one agent works in, plus a memory (brief, plan, progr
 - For a GitHub project, a finished session's github field gives the pull request or explains why publishing failed. Use publish to retry or save edits made outside a session.
 - stop interrupts an agent; undo puts a project folder back to how it was before a session.
 - delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true, and even then only a folder the app made itself is deleted.
-- Agents work in their project folder with step and time limits per session (set_limits changes them). Claude, OpenRouter and OpenAI API also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. Use status to see the checks and this month's spending against each cap.
+- Agents work in their project folder with step and time limits per session (set_limits changes them). Claude, OpenRouter and OpenAI API also have a budget per session and separate monthly caps. The app stops sessions that seem stuck or keep repeating the same work. status shows what each agent has left (credits); status with detail: true also shows the checks and this month's spending against each cap.
 - When an agent runs out or can't take work, another agent may do its projects' new work for a while, in the same conversation; the project's own agent takes it back by itself. status shows which agents are available, when they are back and projects_on_stand_in. A message that waits for an agent answers "waiting_for_agent": it starts by itself, so do not send it again.
-- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status lists idle_projects, and list_projects shows idle_since, idle_reason and open_plan_steps.
+- To keep agents busy: send_to_projects with wait_seconds 0, then wait_for_idle. Give each project that became idle its next job. Pass the previous reply's checked_at as since. status counts the idle projects (detail: true lists them as idle_projects), and list_projects shows idle_since, idle_reason and open_plan_steps.
 - Keep going (set_schedule keep_going, off by default): when nothing waits, the project's agent continues its plan by itself, within the limits the owner sets. keep_going_note says why it does not continue now. Ask the user before turning it on.
 - activity shows how the agents spent their time, day by day for up to 90 days: sessions, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. A finished session's timing field splits its own time the same way. The parts nest: tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time. So the shares overlap and do not add up to 1. Its availability part shows, per agent, whether it takes new work now and how many hours it was out of usage, credit or its monthly cap.
 - The app is shared by its owner with family and friends: only work on projects the user named or that you created, and ask the user before undo or turning a schedule or keep going on.
@@ -686,9 +690,12 @@ function buildServer(helpers, viewOnly) {
 
   tool(
     'status',
-    "Task levels, agent readiness and models, monthly spending and caps, which projects are working now, and which have nothing to do (idle_projects).",
-    {},
-    () => statusFacts({ includeTaskLevels: true }),
+    "Each agent's readiness and credits (how much it has left, when it refills, and how sure that is), the task levels with suggested_order (the agents to use now, best first, each with why), which projects are working now and how many have nothing to do. Compact by default; detail: true adds every model list, the idle projects (idle_projects), the projects that keep going, monthly spending and the stuck check.",
+    {
+      detail: z.boolean().optional().describe('Everything, as status answered before: every model list (OpenRouter has hundreds), idle_projects, keep_going, spending and the stuck check (default false)'),
+      models: z.boolean().optional().describe('Only add the model lists (and Antigravity thinking levels) to the compact answer (default false)'),
+    },
+    ({ detail, models } = {}) => statusFacts({ includeTaskLevels: true, detail: Boolean(detail), models: Boolean(models) }),
     readOnly
   );
 
@@ -728,10 +735,10 @@ function buildServer(helpers, viewOnly) {
     {
       name: z.string().min(1).max(80).describe('A short name, for example "Invoice tool"'),
       agent: z
-        .enum(Object.keys(AGENTS))
+        .enum([...Object.keys(AGENTS), 'suggested'])
         .optional()
-        .describe("Give this when choosing an agent directly. For the owner's task settings, give level instead. codex is ChatGPT."),
-      level: z.enum(LEVELS).optional().describe("Give this when using the owner's Settings → Task levels choices, including the backup."),
+        .describe(`Give this when choosing an agent directly, or "suggested" for the top of the level's suggested_order in status (with level; default medium). For the owner's task settings, give only level. codex is ChatGPT.`),
+      level: z.enum(LEVELS).optional().describe("Give this when using the owner's Settings → Task levels choices, including the backup, or with agent \"suggested\"."),
       brief: z.string().min(15).describe('What should be built, in plain words: the goal, the requirements, the constraints'),
       repo: z.string().optional().describe('GitHub owner/name or a github.com URL. The app clones it and publishes changes to a pull request per chat.'),
       base: z.string().optional().describe("Base branch for the pull requests (defaults to the repository's default branch)"),
@@ -750,8 +757,22 @@ function buildServer(helpers, viewOnly) {
       minutes: minutesField.optional().describe("Minutes per session, 1 to 1440, or 0 for no limit (default: the app's setting)"),
     },
     async ({ name, agent, level, brief, folder, repo, base, schedule, schedule_on, model, effort, steps, minutes }) => {
-      if (Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
-      const choice = level ? await resolveLevel(level) : null;
+      // feat/agent-credits: agent "suggested" takes the top suggestion for the level now (status suggested_order).
+      const wantsSuggestion = agent === 'suggested';
+      if (!wantsSuggestion && Boolean(agent) === Boolean(level)) throw new Error('Give either agent or level.');
+      if (wantsSuggestion) level ??= 'medium';
+      let suggestion = null;
+      let choice = null;
+      if (wantsSuggestion) {
+        suggestion = await topSuggestion(level);
+        if (suggestion.agent) {
+          choice = { agent: suggestion.agent, model: suggestion.model ?? '', effort: suggestion.effort ?? '', status: suggestion.status };
+        } else {
+          // No agent qualifies now: the owner's choice for the level, as with level alone.
+          choice = await resolveLevel(level);
+          choice.note = [`No agent qualified as a suggestion (${suggestion.not_suggested.map((item) => item.why).join(' ')}), so the owner's choice for ${level} work is used.`, choice.note].filter(Boolean).join(' ');
+        }
+      } else if (level) choice = await resolveLevel(level);
       if (choice) {
         agent = choice.agent;
         model ??= choice.model;
@@ -796,6 +817,7 @@ function buildServer(helpers, viewOnly) {
         ...result, level,
         model: created.model || taskDefaultModel(agentStatus),
         effort: created.effort || taskDefaultEffort(agent, agentStatus, created.model),
+        ...(suggestion?.agent && { suggested: { agent: suggestion.agent, why: suggestion.why } }),
       };
     }
   );

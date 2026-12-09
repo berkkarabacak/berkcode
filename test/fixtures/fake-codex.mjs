@@ -8,7 +8,8 @@
 // FAKE_CODEX_APPSERVER=broken (the app server stops at once).
 // Markers in the prompt: [fake:answer], [fake:echo] <text> (reply "Echo <n>: <text>", n counting per thread),
 // [fake:wait] or [fake:wait=<ms>], [fake:slow], [fake:hang], [fake:loop], [fake:fail], [fake:usage-limit],
-// [fake:no-progress], [fake:no-credit], [fake:codex-refused], [fake:usage=input,cached,output] (this turn's
+// [fake:no-progress], [fake:no-credit], [fake:codex-refused], [fake:rate-limits=used,minutes,seconds] (the account's
+// rate limits in the session file), [fake:usage=input,cached,output] (this turn's
 // tokens). "login --with-api-key" reads the key on stdin. Activity log: [fake:activity] with [fake:think-ms=<ms>] and
 // [fake:step-ms=<ms>] (see the "activity markers" block). turn.completed reports the thread's running token totals,
 // like the real CLI.
@@ -170,6 +171,27 @@ const completedFor = (prompt) => {
   return completed(usage ? { input_tokens: Number(usage[1]), cached_input_tokens: Number(usage[2]), output_tokens: Number(usage[3]) } : undefined);
 };
 
+// feat/agent-credits: [fake:rate-limits=<used %>,<window minutes>,<resets in seconds>] (a second window after ";"):
+// like the real CLI, a token_count event with the account's rate limits is added to the thread's session file
+// ($CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl).
+function writeRateLimits(threadId, prompt) {
+  const marker = prompt.match(/\[fake:rate-limits=([\d.,;]+)\]/);
+  if (!marker || !HOME) return;
+  const [primary, secondary] = marker[1].split(';').map((part) => {
+    const [used, minutes, seconds] = part.split(',').map(Number);
+    return { used_percent: used, window_minutes: minutes, resets_at: Math.floor(Date.now() / 1000 + seconds) };
+  });
+  const now = new Date();
+  const day = path.join(HOME, 'sessions', String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+  fs.mkdirSync(day, { recursive: true });
+  const existing = fs.readdirSync(day).find((name) => name.endsWith(`${threadId}.jsonl`));
+  const file = path.join(day, existing ?? `rollout-${now.toISOString().slice(0, 19).replace(/:/g, '-')}-${threadId}.jsonl`);
+  const event = { timestamp: now.toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null,
+    rate_limits: { limit_id: 'codex', primary, secondary: secondary ?? null, plan_type: 'plus', rate_limit_reached_type: null } } };
+  fs.appendFileSync(file, `${JSON.stringify(event)}
+`);
+}
+
 function failTurn(text, fields = {}) {
   emit({ type: 'error', message: text });
   emit({ type: 'turn.failed', error: { message: text, ...fields } });
@@ -218,6 +240,7 @@ async function exec() {
   usageThread = threadId;
   emit({ type: 'thread.started', thread_id: threadId });
   emit({ type: 'turn.started' });
+  writeRateLimits(threadId, prompt);
   // activity markers: thinking time, then one command that takes a while (item ids restart at item_0 in every exec,
   // like the real CLI).
   if (prompt.includes('[fake:activity]')) {
