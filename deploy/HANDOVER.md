@@ -161,10 +161,13 @@ on. Until then the sign-in page shows email and password only, and invites and r
     does the same. After that, GitHub or Google signs in directly. Accounts made from an invite to their own email, or
     made with GitHub or Google, need nothing.
   - Until the main Owner's email is proven, Subcrew emails the main Owner **no** reset link and no sign-in link, and
-    the sign-in page answers as it does for any email. To prove it, press **Send me a sign-in link** under Settings →
-    Sign-in and email (shown until then) and open the link in **the same browser**, signed in. Opened anywhere else, it
-    does nothing. GitHub or Google with that email, verified there, proves it too (with the password once, above). A
-    main Owner who can't sign in runs `node src/cli.js new-password` on the server.
+    the sign-in page answers as it does for any email. To prove it, type your password and press **Send me a sign-in
+    link** under Settings → Sign-in and email (shown until then). Open the link in **the same browser**, signed in, and
+    type your password again. Opened anywhere else, it does nothing. GitHub or Google with that email, verified there,
+    proves it too (with the password once, above). A main Owner who can't sign in runs `node src/cli.js new-password`
+    on the server.
+  - The main Owner's first email needs their password, like any change of email, so a signed-in browser alone can't
+    add one. A password typed again to confirm a change counts with the wrong passwords at sign-in.
   - To change the mail server, port or user name, type the app password again: the saved one is never sent to another
     server.
   - New people still follow **Who may join**: with *Invite only* (the default) they need an invite, and the email they
@@ -208,8 +211,8 @@ on. Until then the sign-in page shows email and password only, and invites and r
      **Forgot password?** and **Email me a sign-in link**. Those links work for 15 minutes, once, for anyone with an
      account and an email, so keep that mailbox safe. A link can be sent again after 45 seconds. An email that fails is
      logged without its address and without its link.
-  6. Main Owner: press **Send me a sign-in link** and open the link in this same browser. That proves your email; until
-     then you get no reset or sign-in link by email.
+  6. Main Owner: type your password, press **Send me a sign-in link**, and open the link in this same browser, where it
+     asks for your password again. That proves your email; until then you get no reset or sign-in link by email.
   7. To stop it, turn Email off or press **Remove**, which also deletes the saved app password. Revoke the app password
      in the Google Account when it is no longer used.
 

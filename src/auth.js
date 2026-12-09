@@ -533,9 +533,28 @@ export function authorizeReturn(value) {
   return url?.origin === base && url.pathname === '/oauth/authorize' ? url.pathname + url.search : null;
 }
 
-export function passwordWait(res, wait) {
+const waitText = (wait) => {
   const minutes = Math.ceil(wait / 60);
-  return res.status(429).json({ error: `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` });
+  return `Too many wrong passwords. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+};
+
+export function passwordWait(res, wait) {
+  return res.status(429).json({ error: waitText(wait) });
+}
+
+/**
+ * The signed-in person's own password, typed again to confirm a change: a new email or password, the main owner's first
+ * email, proving it (src/accountRoutes.js). A wrong one counts with the wrong passwords at sign-in, so a stolen session
+ * can't keep guessing it here instead. Answers null when it is right, else the status and the words to answer with.
+ */
+export function ownPasswordRefusal(req, user, password, wrong = 'The current password is not right.') {
+  const address = String(req.ip ?? '');
+  const wait = loginWait(address);
+  if (wait) return { status: 429, error: waitText(wait) };
+  if (user && verifyPassword(password, user.password_hash)) return null;
+  // Nothing typed is no guess: a page that did not ask for the password costs no try.
+  if (typeof password === 'string' && password) loginFailed(address);
+  return { status: 400, error: wrong };
 }
 
 export function sendLogin(req, res, user, continuation = null, guest = false, cookies = []) {
@@ -606,7 +625,8 @@ export function mountAuth(app) {
   app.post('/api/password', requireOwner, (req, res) => {
     const { current, password } = req.body ?? {};
     const user = userById(req.session.user_id);
-    if (!user || !verifyPassword(current, user.password_hash)) return res.status(400).json({ error: 'The current password is not right.' });
+    const refusal = ownPasswordRefusal(req, user, current);
+    if (refusal) return res.status(refusal.status).json({ error: refusal.error });
     try {
       changeOwnPassword(user.id, password, { keepSessionHash: req.session.token_hash });
     } catch (err) {

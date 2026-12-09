@@ -1,8 +1,8 @@
 // Settings → Sign-in and email (web version, owners only; sign-in and accounts, part 4): the GitHub and Google sign-in
 // apps and the mail server. The server never sends a saved secret back: this page sees only that it is saved and its
 // last 4 characters (src/signinSettings.js). Each way in stays off until its keys are saved and the owner turns it on.
-// The main owner whose email is not proven yet is asked to prove it here: until then Subcrew emails them no reset or
-// sign-in link (src/accountRoutes.js).
+// The main owner whose email is not proven yet is asked to prove it here, with their password: until then Subcrew emails
+// them no reset or sign-in link (src/accountRoutes.js).
 import { $, api, confirmModal } from './util.js';
 import { commandBox, pageRow, settingRow, settingsSection, switchControl } from './settingsUi.js';
 
@@ -53,8 +53,10 @@ function proveEmailForm(me) {
   return `<form id="mail-prove-form" novalidate>
     ${settingRow({
       name: 'Prove your email',
-      description: 'Prove your own email first: send yourself a test sign-in link. Until then Subcrew emails you no reset or sign-in link.',
-      control: '<button type="submit" id="mail-prove-send" disabled>Send me a sign-in link</button>',
+      description: 'Prove your own email first: send yourself a test sign-in link. Until then Subcrew emails you no reset or sign-in link. '
+        + 'Type your password here, and again when you open the link in this browser.',
+      control: `<div class="setting-actions"><input id="mail-prove-password" name="current_password" type="password" autocomplete="current-password" placeholder="Your password" aria-label="Your password">
+        <button type="submit" id="mail-prove-send" disabled>Send me a sign-in link</button></div>`,
       detail: '<div class="field-msg" id="mail-prove-msg" role="status"></div>',
     })}
   </form>`;
@@ -253,17 +255,25 @@ export function wireSignInSettings(root, { request = api, confirm = confirmModal
     }
   });
 
-  // The test sign-in link goes to the signed-in owner's own email; opened in this browser, it proves the email.
+  // The test sign-in link goes to the signed-in owner's own email. Sent with their password and opened in this browser
+  // with it again, it proves the email.
   const proveForm = $('#mail-prove-form', root);
   if (proveForm) {
     const proveMessage = $('#mail-prove-msg', root);
     proveForm.addEventListener('submit', async (event) => {
       event.preventDefault();
+      const password = $('#mail-prove-password', root);
+      if (!password.value) {
+        say(proveMessage, 'Type your password first.', 'bad');
+        password.focus?.();
+        return;
+      }
       const send = $('#mail-prove-send', root);
       send.disabled = true;
       say(proveMessage, 'Sending…');
       try {
-        say(proveMessage, (await request('POST', '/api/settings/mail/test-link', {})).message, 'ok');
+        say(proveMessage, (await request('POST', '/api/settings/mail/test-link', { current_password: password.value })).message, 'ok');
+        password.value = '';
       } catch (error) {
         say(proveMessage, error.message, 'bad');
       } finally {

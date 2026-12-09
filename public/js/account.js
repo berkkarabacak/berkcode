@@ -24,13 +24,20 @@ export function finishAccountHtml(me = {}) {
       <input id="finish-name" name="name" type="text" autocomplete="name" maxlength="80" value="${esc(me.name ?? '')}" required autofocus />
       <label for="finish-email">Email</label>
       <input id="finish-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="254" placeholder="you@example.com" value="${esc(me.email ?? '')}" required />
+      ${me.main_owner ? `<label for="finish-password">Your password <span class="hint">needed to add your email</span></label>
+      <input id="finish-password" name="current_password" type="password" autocomplete="current-password" required />` : ''}
       <div class="form-error" id="finish-account-error" role="alert"></div>
       <div class="row account-finish-actions"><button data-close id="finish-account-later" type="button">Later</button><button class="primary" type="submit">Save account</button></div>
     </form>`;
 }
 
-export function finishAccount({ name, email }, request = api) {
-  return request('PATCH', '/api/me', { name: String(name).trim().replace(/\s+/g, ' '), email: String(email).trim() });
+export function finishAccount({ name, email, current_password: password }, request = api) {
+  return request('PATCH', '/api/me', {
+    name: String(name).trim().replace(/\s+/g, ' '),
+    email: String(email).trim(),
+    // The main owner's first email needs their password (src/accountRoutes.js).
+    ...(password !== undefined && { current_password: String(password) }),
+  });
 }
 
 export function showFinishAccount(me, { onSaved, request = api, dialog = modal } = {}) {
@@ -49,6 +56,7 @@ export function showFinishAccount(me, { onSaved, request = api, dialog = modal }
         const saved = await finishAccount({
           name: form.querySelector('[name="name"]').value,
           email: form.querySelector('[name="email"]').value,
+          ...(me.main_owner && { current_password: form.querySelector('[name="current_password"]').value }),
         }, request);
         close();
         await onSaved?.(saved);
