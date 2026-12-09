@@ -608,6 +608,23 @@ test('the availability block: each agent now, and how long it took no new work i
   assert.ok(keys.every((key) => !/token|secret|password|hash|masked|api_key/i.test(key)));
 });
 
+// OpenAI refusing coding agents to the API key holds OpenAI API as a lack of credit does, but it is not out of credit.
+test('the availability block counts OpenAI refusing coding agents as its own reason, not as credit', () => {
+  const addEvent = db.prepare('INSERT INTO agent_events (at, agent, account_label, kind, until) VALUES (?, ?, ?, ?, ?)');
+  const ev = (at, kind, { until = null } = {}) => addEvent.run(iso(at), 'openai', null, kind, until && iso(until));
+  // Out of credit 06:00 until a session proved it back at 08:00; refused at 16:00 (hold until 22:00) until the owner
+  // turned it back on at 19:00.
+  ev('12-03 06:00', 'credit_out', { until: '12-03 12:00' });
+  ev('12-03 08:00', 'available_again');
+  ev('12-03 16:00', 'refused_out', { until: '12-03 22:00' });
+  ev('12-03 19:00', 'turned_on');
+  const outages = ds.agentOutages(t('11-29 00:00'), NOW).get('openai');
+  assert.deepEqual(outages.credit, [[t('12-03 06:00'), t('12-03 08:00')]]);
+  assert.deepEqual(outages.refused, [[t('12-03 16:00'), t('12-03 19:00')]]);
+  assert.deepEqual(ds.activityReport({ period: '7d', agent: 'openai', nowMs: NOW }).availability,
+    [{ agent: 'openai', out_hours: 5, times_out: 2, out_hours_by_reason: { credit: 2, refused: 3 } }]);
+});
+
 test("usage outages come from the watcher's agent-level events: accounts added or removed later change nothing", () => {
   const account = db.prepare('INSERT OR IGNORE INTO agent_accounts (agent, label, is_main, position) VALUES (?, ?, ?, ?)');
   account.run('antigravity', 'Main', 1, 0);

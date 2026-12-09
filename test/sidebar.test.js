@@ -72,6 +72,23 @@ test('a project whose agent is out shows the resting ring above a failed session
     'OpenRouter is out of credit; new messages wait until it is back');
 });
 
+// Follow-up to PR #51: a Kimi project moved to OpenAI API, OpenAI refused coding agents, and its message now waits.
+test('a project whose stand-in cannot take work either shows what its message waits for, never that it does the work', () => {
+  const until = new Date(Date.now() + 3 * 3_600_000).toISOString();
+  const availability = {
+    kimi: { agent: 'kimi', available: false, reason: 'usage', until, until_known: true, takes_new_work_instead: null },
+    openai: { agent: 'openai', available: false, reason: 'refused', until, until_known: false, takes_new_work_instead: null },
+  };
+  const waits = 'Waiting for Kimi: out of usage until today 21:00.';
+  const project = { agent: 'openai', home_agent: 'kimi', queued: [{ held_reason: waits }] };
+  assert.deepEqual(projectIndicator(project, null, {}, availability), { kind: 'resting', label: waits });
+  // Nothing waits: what happens to new messages, as for a project on its own agent.
+  assert.match(projectIndicator({ ...project, queued: [] }, null, {}, availability).label, /^Kimi is out of usage; new messages wait until /);
+  // While the agent it is on takes work, as before.
+  assert.equal(projectIndicator({ agent: 'openai', home_agent: 'kimi' }, null, {}, { ...availability, openai: { agent: 'openai', available: true } }).label,
+    'Kimi is out of usage; OpenAI API is doing its new work');
+});
+
 // feat/idle-projects: the grey ring of a project that has nothing to do while work is left.
 test('an idle project with work left shows the idle ring, below every other state', async () => {
   const { idleDuration } = await import('../public/js/idle.js');

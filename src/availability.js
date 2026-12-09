@@ -51,7 +51,7 @@ function nextMonthStart(now) {
 
 const getHold = db.prepare('SELECT * FROM agent_holds WHERE agent = ?');
 const deleteHold = db.prepare('DELETE FROM agent_holds WHERE agent = ?');
-const lastCreditOut = db.prepare("SELECT at, until FROM agent_events WHERE agent = ? AND kind = 'credit_out' ORDER BY id DESC LIMIT 1");
+const lastCreditOut = db.prepare("SELECT at, until FROM agent_events WHERE agent = ? AND kind IN ('credit_out', 'refused_out') ORDER BY id DESC LIMIT 1");
 const upsertHold = db.prepare(`INSERT INTO agent_holds (agent, reason, until, until_known, set_at, hold_minutes, run_id, detail)
   VALUES (?, ?, ?, 0, ?, ?, ?, ?)
   ON CONFLICT(agent) DO UPDATE SET reason = excluded.reason, until = excluded.until, until_known = 0, set_at = excluded.set_at,
@@ -84,7 +84,7 @@ export function setCreditHold(agent, { runId = null, projectId = null, detail = 
   const until = now + minutes * MINUTE;
   const setAt = new Date(now).toISOString();
   upsertHold.run(agent, reason, until, setAt, minutes, runId, detail == null ? null : String(detail).slice(0, 500));
-  recordAgentEvent('credit_out', agent, { until, runId, projectId, detail, at: setAt });
+  recordAgentEvent(reason === 'refused' ? 'refused_out' : 'credit_out', agent, { until, runId, projectId, detail, at: setAt });
   emit('agents-changed', { agent });
   return getHold.get(agent);
 }
@@ -363,10 +363,24 @@ export function newProjectNote(project, now = Date.now()) {
   return `${outageText(project.agent, state, project.timezone, now)}; ${then}`;
 }
 
-/** "Kimi is doing this project's work while ChatGPT is out of usage (until Wed 10 Dec, 09:00). It switches back by itself." */
+const firstWaitingRow = db.prepare('SELECT held_reason FROM chat_queue WHERE project_id = ? AND held_reason LIKE ? ORDER BY front DESC, id LIMIT 1');
+
+/**
+ * "Kimi is doing this project's work while ChatGPT is out of usage (until Wed 10 Dec, 09:00). It switches back by
+ * itself." While the agent it is on cannot take work either, never that it does the work: what its message waits for.
+ */
 export function standInText(project, now = Date.now()) {
   if (!project?.home_agent || project.home_agent === project.agent) return null;
   const state = agentAvailability(project.home_agent, now);
+  const current = agentAvailability(project.agent, now);
+  if (!current.available) {
+    // For example OpenAI API refused coding agents: it does nothing for this project. A message that waits says for
+    // which agent and until when, in the queue's own words.
+    const waiting = firstWaitingRow.get(project.id, `${HELD_WAITING_PREFIX}%`);
+    if (waiting) return waiting.held_reason;
+    const back = state.available ? 'is available again and takes the work back by itself soon' : 'takes the work back by itself when it is back';
+    return `${label(project.agent)} ${outWords(current.reason)}, so it does not do this project's work now. ${label(project.home_agent)} ${back}.`;
+  }
   if (state.available) {
     return `${label(project.agent)} is doing this project's work while ${label(project.home_agent)} was out. ${label(project.home_agent)} is available again and takes the work back by itself soon.`;
   }
@@ -405,14 +419,15 @@ let lastOpenAiCheck = { setAt: null, at: 0 };
 // The agent-level history the activity report counts outages from (src/dailyStats.js agentOutages). Every look writes
 // what differs from the agent's last written state: usage_out (every usable account of a subscription agent rests;
 // `until`: when the first one is back; again when that time moves), cap_reached (the monthly cap) and available_again.
-// credit_out is written when the hold is set (setCreditHold), never here: its times decide how long the next hold
-// lasts. Comparing with what was written, not with the previous look, the first look after a start records a change
-// the app missed while it was off (or just before it stopped), and never writes the same outage twice.
+// credit_out (refused_out for a refusal) is written when the hold is set (setCreditHold), never here: its times decide
+// how long the next hold lasts. Comparing with what was written, not with the previous look, the first look after a
+// start records a change the app missed while it was off (or just before it stopped), and never writes the same
+// outage twice.
 // watch_start: written once per subscription agent, the first time the watcher writes these events; the report uses
 // the older per-account rests (usage_limit) only for the time before it.
-const OUT_EVENT_KINDS = new Set(['usage_out', 'cap_reached', 'credit_out']);
+const OUT_EVENT_KINDS = new Set(['usage_out', 'cap_reached', 'credit_out', 'refused_out']);
 const lastStateEvent = db.prepare(`SELECT kind, until FROM agent_events WHERE agent = ?
-  AND kind IN ('usage_out', 'cap_reached', 'credit_out', 'available_again', 'turned_on') ORDER BY id DESC LIMIT 1`);
+  AND kind IN ('usage_out', 'cap_reached', 'credit_out', 'refused_out', 'available_again', 'turned_on') ORDER BY id DESC LIMIT 1`);
 const hasWatchStart = db.prepare("SELECT 1 FROM agent_events WHERE agent = ? AND kind = 'watch_start' LIMIT 1");
 let watchStartWritten = false;
 

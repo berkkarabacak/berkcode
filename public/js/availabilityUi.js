@@ -63,7 +63,7 @@ export function scheduleAvailabilityNote(project, availability, settings) {
 
 const TURN_ON_EXAMPLES = {
   credit: 'you added credit',
-  refused: 'your OpenAI organization left the free monthly API credits of its ChatGPT subscription',
+  refused: 'the owner of your OpenAI organization cancelled its monthly API credits benefit',
 };
 
 /** The Availability row of an agent's Settings page (`page`: its Settings page; `fact`: its availability or null). */

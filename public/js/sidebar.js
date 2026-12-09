@@ -37,14 +37,20 @@ function restingIndicator(project, availability, settings) {
   const fact = availability?.[own];
   const out = Boolean(fact && !fact.available);
   const name = agentName(own);
-  if (onStandIn(project)) {
-    return {
-      kind: 'resting',
-      label: out ? `${name} ${outWords(fact.reason)}; ${agentName(project.agent)} is doing its new work`
-        : `${agentName(project.agent)} is doing ${name}'s work until ${name} takes it back`,
-    };
-  }
   const waiting = project.queued?.find(waitsForAgent);
+  if (onStandIn(project)) {
+    const on = availability?.[project.agent];
+    if (!on || on.available) {
+      return {
+        kind: 'resting',
+        label: out ? `${name} ${outWords(fact.reason)}; ${agentName(project.agent)} is doing its new work`
+          : `${agentName(project.agent)} is doing ${name}'s work until ${name} takes it back`,
+      };
+    }
+    // The agent it is on cannot take work either (for example OpenAI API refused): it does nothing. A message that
+    // waits says for which agent and until when; otherwise the lines below say what new messages do.
+    if (waiting) return { kind: 'resting', label: waiting.held_reason };
+  }
   if (waiting) return { kind: 'resting', label: out ? `${name} ${outWords(fact.reason)}; messages wait ${backWhen(fact)}` : waiting.held_reason };
   if (!out) return null;
   if (settings?.auto_stand_in === false) return { kind: 'resting', label: `${name} ${outWords(fact.reason)}; sessions cannot start ${backWhen(fact)}` };

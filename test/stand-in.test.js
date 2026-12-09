@@ -175,6 +175,13 @@ test('availability: each reason, an empty status cache, credit holds that double
   const events = db.prepare("SELECT * FROM agent_events WHERE agent = 'openrouter' AND kind = 'credit_out'").all();
   assert.equal(events.length, 4);
   assert.ok(events.every((e) => !Number.isNaN(Date.parse(e.at)) && e.at.endsWith('Z')));
+  // OpenAI refusing coding agents is the same hold (a later one doubles), written as its own event for the report.
+  assert.equal(setCreditHold('openai', { reason: 'refused' }, now).hold_minutes, 360);
+  clearCreditHold('openai');
+  assert.equal(setCreditHold('openai', {}, now + HOUR).hold_minutes, 720, 'a credit hold after a refusal doubles');
+  clearCreditHold('openai');
+  const openAiEvents = db.prepare("SELECT kind FROM agent_events WHERE agent = 'openai' AND kind IN ('credit_out', 'refused_out') ORDER BY id").all();
+  assert.deepEqual(openAiEvents.map((e) => e.kind), ['refused_out', 'credit_out']);
 
   const facts = availabilityFacts(now);
   assert.deepEqual(facts.map((f) => f.agent), ['codex', 'antigravity', 'kimi', 'openai', 'claude', 'openrouter']);
@@ -1115,6 +1122,33 @@ test('words for an agent that is out, for a new project, and for a project on an
   swapProjectHome(p.id);
   assert.equal(standInText(getProject(p.id)), null);
   assert.equal(projectsOnStandIn().some((row) => row.id === p.id), false);
+});
+
+// Follow-up to PR #51: a Kimi project moved to OpenAI API, OpenAI refused coding agents, and its message now waits.
+test('the note of a project whose stand-in cannot take work either says what its message waits for', async () => {
+  await ready('kimi');
+  setSetting('stand_in_order', []);
+  const p = project('kimi');
+  rest('kimi', Date.now() + 2 * HOUR, true);
+  swapProjectAgent(p.id, { agent: 'openai' });
+  setCreditHold('openai', { reason: 'refused' });
+  try {
+    // Nothing waits yet: OpenAI API does nothing for the project, and Kimi takes the work back by itself.
+    assert.equal(standInText(getProject(p.id)),
+      "OpenAI API is not allowed to run coding agents, so it does not do this project's work now. Kimi takes the work back by itself when it is back.");
+    // A message waits for whichever agent comes back first (Kimi): the note is the queue's own words.
+    assert.equal(sendMessage(p.id, 'Write the tests.').status, 'waiting');
+    const [waiting] = queuedMessages(p.id);
+    assert.match(waiting.held_reason, /^Waiting for Kimi: out of usage until /);
+    assert.equal(standInText(getProject(p.id)), waiting.held_reason);
+    // While OpenAI API works again, it does the project's work, as before.
+    clearCreditHold('openai');
+    assert.match(standInText(getProject(p.id)), /^OpenAI API is doing this project's work while Kimi is out of usage \(until .+\)\. It switches back by itself\.$/);
+  } finally {
+    clearCreditHold('openai');
+    db.prepare('DELETE FROM chat_queue WHERE project_id = ?').run(p.id);
+    swapProjectHome(p.id);
+  }
 });
 
 /**

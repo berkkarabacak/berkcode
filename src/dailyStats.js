@@ -854,8 +854,9 @@ function idleBetweenSessions(range, projectId, agent, nowMs) {
 
 // The words of src/availability.js reasonWords (not imported: it imports projects.js, which imports this file).
 const OUT_WORDS = { usage: 'out of usage', cap: 'monthly cap reached', credit: 'out of credit', refused: 'not allowed to run coding agents' };
-// The agent-level outage events (src/availability.js writes usage_out and cap_reached, setCreditHold credit_out).
-const OUT_KINDS = { usage_out: 'usage', credit_out: 'credit', cap_reached: 'cap' };
+// The agent-level outage events (src/availability.js writes usage_out and cap_reached, setCreditHold credit_out, or
+// refused_out while OpenAI refuses coding agents to the API key).
+const OUT_KINDS = { usage_out: 'usage', credit_out: 'credit', refused_out: 'refused', cap_reached: 'cap' };
 // An outage that is still on at the start of a period began at most this long before it (a monthly cap lasts a month
 // at most; usage rests and credit holds are shorter).
 const OUTAGE_LOOKBACK_MS = 35 * DAY_MS;
@@ -895,9 +896,10 @@ const outageSpans = (starts, back, toMs) => starts.map(({ at, until }, i) =>
  *   rested. Only for the time before the watcher wrote these events (its first watch_start or usage_out), the outage
  *   is worked out from the per-account rests instead (usage_limit, one per account: while every account the agent
  *   has now rested; a rest ends early only when the owner turned the agent back on);
- * - credit (credit_out: a credit hold) and cap (cap_reached: the monthly cap) for Claude and OpenRouter.
- * Returns Map agent -> { usage, credit, cap: merged [start, end] lists clipped to the period, stoodIn: how often it took
- * over another agent's project (stand_in events) }.
+ * - credit (credit_out: a credit hold) and cap (cap_reached: the monthly cap) for Claude and OpenRouter, and refused
+ *   (refused_out: OpenAI refusing coding agents to the OpenAI API key; the same hold, counted apart).
+ * Returns Map agent -> { usage, credit, refused, cap: merged [start, end] lists clipped to the period, stoodIn: how
+ * often it took over another agent's project (stand_in events) }.
  */
 export function agentOutages(fromMs, toMs) {
   const labelsNow = new Map();
@@ -908,7 +910,7 @@ export function agentOutages(fromMs, toMs) {
   const watchedSince = new Map(usageEventsSince.all().map((row) => [row.agent, ms(row.at)]));
   const seen = new Map();
   const of = (agent) => {
-    if (!seen.has(agent)) seen.set(agent, { rests: new Map(), usage: [], credit: [], cap: [], back: [], turnedOn: [], stoodIn: 0 });
+    if (!seen.has(agent)) seen.set(agent, { rests: new Map(), usage: [], credit: [], refused: [], cap: [], back: [], turnedOn: [], stoodIn: 0 });
     return seen.get(agent);
   };
   for (const event of agentEventsBetween.all(iso(fromMs - OUTAGE_LOOKBACK_MS), iso(toMs))) {
@@ -940,6 +942,7 @@ export function agentOutages(fromMs, toMs) {
     out.set(agent, {
       usage: clip(usage, fromMs, toMs),
       credit: clip(outageSpans(a.credit, back, toMs), fromMs, toMs),
+      refused: clip(outageSpans(a.refused, back, toMs), fromMs, toMs),
       cap: clip(outageSpans(a.cap, back, toMs), fromMs, toMs),
       stoodIn: a.stoodIn,
     });
@@ -957,9 +960,9 @@ function availabilityBlock(now, outages, agent) {
   const agents = [...new Set([...facts.keys(), ...outages.keys()])].filter((name) => agent == null || name === agent);
   return agents.map((name) => {
     const fact = facts.get(name);
-    const o = outages.get(name) ?? { usage: [], credit: [], cap: [], stoodIn: 0 };
-    const all = merge([...o.usage, ...o.credit, ...o.cap]);
-    const byReason = compact(Object.fromEntries(['usage', 'credit', 'cap'].map((r) => [r, o[r].length ? hours(total(o[r])) : null])));
+    const o = outages.get(name) ?? { usage: [], credit: [], refused: [], cap: [], stoodIn: 0 };
+    const all = merge([...o.usage, ...o.credit, ...o.refused, ...o.cap]);
+    const byReason = compact(Object.fromEntries(['usage', 'credit', 'refused', 'cap'].map((r) => [r, o[r].length ? hours(total(o[r])) : null])));
     return compact({
       agent: name,
       available: fact ? Boolean(fact.available) : undefined,

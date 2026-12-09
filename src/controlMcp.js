@@ -249,7 +249,7 @@ function standInFacts(p, run, note) {
   const own = p.home_agent || p.agent;
   if (!run?.agent || run.agent === own || !AGENTS[run.agent] || !AGENTS[own]) return note ? { note } : {};
   const state = agentAvailability(own);
-  const why = state.available ? 'was out of usage or credit' : OUT_WORDS[state.reason] ?? `is ${reasonWords(state.reason)}`;
+  const why = state.available ? 'was not available' : OUT_WORDS[state.reason] ?? `is ${reasonWords(state.reason)}`;
   const back = p.home_agent ? 'takes the work back by itself' : 'has taken the work back';
   const text = `${AGENTS[run.agent].label} answered because ${AGENTS[own].label}, the project's own agent, ${why}. ${AGENTS[own].label} ${back}.`;
   return { agent: run.agent, note: note ? `${note} ${text}` : text };

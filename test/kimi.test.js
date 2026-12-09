@@ -395,3 +395,23 @@ test("Kimi's errors: a model that is busy or overloaded for now is an ordinary f
     assert.equal(e.text, `Kimi Code CLI reported a problem: ${message}`);
   }
 });
+
+// Kimi adds "or try again later" to a plan that refuses the model too: that refusal lasts (follow-up to PR #51).
+test("Kimi's errors: a 401/403 or a plan that refuses the model stays a model error, even when it says try again later", async () => {
+  const { explainKimiError } = await import('../src/agents/kimi.js');
+  const { kimiUsageLimit } = await import('../src/agents/usageLimit.js');
+  const model = 'kimi-code/k3.1-pro';
+  for (const message of [
+    '403 - The model kimi-code/k3.1-pro is not available for your current plan. Please upgrade your membership or try again later.',
+    'The model kimi-code/k3.1-pro is not available for your current plan. Please upgrade your membership or try again later.',
+    'HTTP 401: the model kimi-code/k3.1-pro is not allowed for this account, try again later',
+  ]) {
+    const e = explainKimiError(new Error(message), model);
+    assert.deepEqual([e.code, e.fatal], ['model', true], message);
+    assert.equal(e.text, 'Your Kimi plan could not use the model "kimi-code/k3.1-pro". Choose another model in the project\'s Setup tab.');
+  }
+  // A usage limit with the same words stays a usage limit (never a model the plan cannot use).
+  const limit = "You've reached your weekly usage limit for the model kimi-code/k3.1-pro. Upgrade your membership or try again later (403).";
+  assert.ok(kimiUsageLimit(new Error(limit)));
+  assert.deepEqual([explainKimiError(new Error(limit), model).code, explainKimiError(new Error(limit), model).fatal], ['error', false]);
+});

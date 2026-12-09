@@ -185,7 +185,7 @@ test('plain words for an agent that is out: sentences, short labels and the note
   assert.equal(answeredNote('kimi', 'codex', usage()), 'Kimi answered because ChatGPT is out of usage.');
   assert.equal(answeredNote('kimi', 'codex', usage(), { running: true }), 'Kimi is answering because ChatGPT is out of usage.');
   assert.equal(answeredNote('kimi', 'openrouter', { available: false, reason: 'credit' }), 'Kimi answered because OpenRouter is out of credit.');
-  assert.equal(answeredNote('kimi', 'codex', { available: true }), 'Kimi answered because ChatGPT was out of usage or credit.');
+  assert.equal(answeredNote('kimi', 'codex', { available: true }), 'Kimi answered because ChatGPT was not available.');
   assert.equal(answeredNote('codex', 'codex', usage()), null);
   assert.equal(answeredNote(null, 'codex', usage()), null);
 });
@@ -199,7 +199,7 @@ test('OpenAI refusing coding agents to the key has its own words on the pages, n
   assert.equal(answeredNote('codex', 'openai', refused), 'ChatGPT answered because OpenAI API is not allowed to run coding agents.');
   const row = availabilityRowHtml('openai', 'openai', refused, { auto_stand_in: true });
   assert.match(row, /Turn back on now/);
-  assert.match(row, /after your OpenAI organization left the free monthly API credits of its ChatGPT subscription/);
+  assert.match(row, /for example after the owner of your OpenAI organization cancelled its monthly API credits benefit\.<\/p>/);
   assert.doesNotMatch(row, /out of credit|added credit/);
   // A task level whose agent is refused goes to another agent from the order meanwhile, as when it is out of credit.
   assert.equal(effectiveLevelAgent({ agent: 'openai' }, agentsInfo, { openai: refused }, { stand_in_order: '["codex"]' }), 'codex');

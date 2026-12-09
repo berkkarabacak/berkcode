@@ -10,6 +10,7 @@ import { SETTINGS_PAGES } from '../public/js/settingsCatalog.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { statusFacts, projectFacts, projectListFacts } from './publicApi.js';
 import { agentAvailability, STAND_IN_AGENTS } from './availability.js';
+import { outWords } from '../public/js/availability.js';
 import { getFolder, listFolders } from './sidebarFolders.js';
 import { sendMessageTicket } from './controlMcp.js';
 import { emit } from './events.js';
@@ -275,7 +276,7 @@ function summarize(change) {
 function unavailableText(agent) {
   const status = agentAvailability(agent);
   if (status.available) return null;
-  const reason = status.reason === 'cap' ? 'at its monthly cap' : status.reason === 'credit' ? 'out of credit' : 'out of usage';
+  const reason = status.reason === 'cap' ? 'at its monthly cap' : outWords(status.reason).replace(/^is /, '');
   const until = status.until ? ` until ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(status.until))}` : '';
   return `${reason}${until}`;
 }
