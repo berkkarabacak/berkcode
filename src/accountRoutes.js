@@ -8,9 +8,9 @@ import { emailProven, markEmailProven } from './signinLinking.js';
 import { addressGroup } from './addressGroup.js';
 import {
   GUEST_REFUSAL, changeOwnPassword, checkNewPassword, cleanPersonName,
-  insertUser, loginFailed, loginWait, mainOwner, normalizeEmail, passwordWait, personInfo,
+  insertUser, loginFailed, loginWait, mainOwner, normalizeEmail, ownPasswordRefusal, passwordWait, personInfo,
   requireBrowser, requireOrigin, requireOwner, sendLogin, sessionOf, userByEmail, userById, validEmail, validPersonName,
-  verifyPassword, hashPassword,
+  hashPassword,
 } from './auth.js';
 
 const INVITE_ERROR = 'This invite has expired or was already used.';
@@ -23,6 +23,7 @@ const NO_MAIL_ERROR = "This Subcrew can't send email. Ask the owner of this Subc
 const EMAIL_LINK_MINUTES = 15;
 const EMAIL_LINK_GAP_SECONDS = 45;
 const MAIN_OWNER_LINK_ERROR = 'This link proves your email. Open it in the browser where you are already signed in to Subcrew.';
+const LINK_PASSWORD_ERROR = 'That password is not right.';
 const SIGNUP_ERROR = 'New accounts need an invite from the owner.';
 const LAST_OWNER_ERROR = 'Subcrew needs at least one owner.';
 const MAIN_OWNER_ERROR = "The main owner of this Subcrew can't be removed or made a Member.";
@@ -145,12 +146,20 @@ export function resetEmailLinkLimits() {
   linksOverall = [];
 }
 
+const isMainOwner = (user) => Number(user?.id) === Number(mainOwner()?.id);
+
 /**
  * The main owner, while their email is not proven (src/signinLinking.js): Subcrew emails them no reset or sign-in link,
  * since a mistyped or old address would let its reader take over the whole Subcrew. Only their own test sign-in link
- * goes out, and it works only in a browser where they are signed in.
+ * goes out, sent with their password, and it works only in a browser where they are signed in, with their password.
  */
-const mainOwnerUnproven = (user) => Number(user?.id) === Number(mainOwner()?.id) && !emailProven(user);
+const mainOwnerUnproven = (user) => isMainOwner(user) && !emailProven(user);
+
+/** The signed-in person's own password, typed again (src/auth.js): a wrong or missing one is refused. */
+function checkOwnPassword(req, user, password, wrong) {
+  const refusal = ownPasswordRefusal(req, user, password, wrong);
+  if (refusal) throw httpError(refusal.status, refusal.error);
+}
 
 /** Makes the link and sends it. The answer to the browser never waits for the email, so it says nothing about accounts. */
 function emailLink(user, purpose) {
@@ -224,7 +233,8 @@ export function mountAccountRoutes(app) {
   }));
 
   // Settings → Sign-in and email: an owner emails themselves a sign-in link, to see one arrive. It is how the main owner
-  // proves their email: opened in the browser where they are signed in (see the next route).
+  // proves their email: opened in the browser where they are signed in, with their password (see the link routes). It
+  // asks for the password too, so a signed-in browser alone sends none.
   app.post('/api/settings/mail/test-link', requireBrowser, requireOwner, requirePerson, route((req, res) => {
     const user = req.user;
     if (!user.email) throw httpError(400, 'Add your email under Your account first.');
@@ -232,6 +242,7 @@ export function mountAccountRoutes(app) {
     const at = Date.now();
     const wait = linkWait(lastTestLink, user.id, at);
     if (wait) return res.status(429).json({ error: `You can send another link in ${wait} seconds.`, wait });
+    checkOwnPassword(req, user, req.body?.current_password);
     lastTestLink.set(user.id, at);
     res.set('Cache-Control', 'no-store');
     return emailLink(user, 'signin').then(({ sent, error }) => (sent
@@ -244,7 +255,8 @@ export function mountAccountRoutes(app) {
     if (!link) return;
     const user = userById(link.user_id);
     if (!user) throw httpError(404, SIGN_IN_LINK_ERROR);
-    res.set('Cache-Control', 'no-store').json({ email: user.email });
+    // The link that proves the main owner's email asks for their password too (see below).
+    res.set('Cache-Control', 'no-store').json({ email: user.email, ...(mainOwnerUnproven(user) && { needs_password: true }) });
   }));
 
   // The link opens a page with a button, so a mail scanner that only opens links can't use it up.
@@ -253,9 +265,13 @@ export function mountAccountRoutes(app) {
     if (!link) return;
     const user = userById(link.user_id);
     if (!user) throw httpError(404, SIGN_IN_LINK_ERROR);
-    // A link to the main owner's email that is not proven yet works only where the main owner is signed in, and proves
-    // it there. Whoever else reads that mailbox gets nowhere, and the link stays for the right browser.
-    if (mainOwnerUnproven(user) && Number(sessionOf(req)?.user_id) !== Number(user.id)) throw httpError(403, MAIN_OWNER_LINK_ERROR);
+    // A link to the main owner's email that is not proven yet works only where the main owner is signed in, with their
+    // password, and proves it there. Whoever else reads that mailbox, or has only their browser, gets nowhere, and the
+    // link stays for the right browser.
+    if (mainOwnerUnproven(user)) {
+      if (Number(sessionOf(req)?.user_id) !== Number(user.id)) throw httpError(403, MAIN_OWNER_LINK_ERROR);
+      checkOwnPassword(req, user, req.body?.current_password, LINK_PASSWORD_ERROR);
+    }
     const used = db.prepare('UPDATE sign_in_links SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?').run(now(), link.id, now());
     if (used.changes !== 1) throw httpError(404, SIGN_IN_LINK_ERROR);
     // The link went to this email only, so whoever uses it reads that mailbox.
@@ -276,9 +292,9 @@ export function mountAccountRoutes(app) {
     if (!Object.hasOwn(body, 'name') && !Object.hasOwn(body, 'email')) throw httpError(400, 'Choose a name or email to change.');
     const name = Object.hasOwn(body, 'name') ? checkName(body.name) : current.name;
     const email = Object.hasOwn(body, 'email') ? checkEmail(body.email) : current.email;
-    if (current.email && email !== current.email && !verifyPassword(body.current_password, current.password_hash)) {
-      throw httpError(400, 'The current password is not right.');
-    }
+    // A new email needs the current password. So does the main owner's first one: with a signed-in browser alone,
+    // someone could add their own email, prove it and take the whole Subcrew with "Forgot password?".
+    if (email !== current.email && (current.email || isMainOwner(current))) checkOwnPassword(req, current, body.current_password);
     if (email !== current.email) checkEmailFree(email);
     // A new email is not proven until a link sent to it is used (src/signinLinking.js).
     const proven = email === current.email ? current.email_proven_at : null;
@@ -288,7 +304,7 @@ export function mountAccountRoutes(app) {
 
   const changePassword = route((req, res) => {
     const { current, password } = req.body ?? {};
-    if (!verifyPassword(current, req.user.password_hash)) throw httpError(400, 'The current password is not right.');
+    checkOwnPassword(req, req.user, current);
     changeOwnPassword(req.user.id, password, { keepSessionHash: req.session.token_hash });
     res.json({ ok: true });
   });

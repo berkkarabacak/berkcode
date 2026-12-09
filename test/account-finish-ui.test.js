@@ -69,16 +69,18 @@ test('saving uses PATCH /api/me with a clean name and email and no password fiel
   assert.equal(JSON.stringify(calls).includes('password'), false);
 });
 
-function accountDialog({ request, onSaved }) {
+function accountDialog({ request, onSaved, me = { name: 'Owner' } }) {
   const listeners = {};
   const submit = { disabled: false };
   const name = { value: '  Alex   Morgan ', focus() { this.focused = true; } };
   const email = { value: ' alex@example.com ' };
+  const password = { value: '' };
   const error = { textContent: '' };
   const attributes = {};
   const form = {
     addEventListener(type, listener) { listeners[type] = listener; },
     querySelector(selector) {
+      if (selector === '[name="current_password"]') return password;
       return selector === 'button[type="submit"]' ? submit : selector === '[name="name"]' ? name : email;
     },
   };
@@ -90,7 +92,7 @@ function accountDialog({ request, onSaved }) {
     },
   };
   let closed = 0;
-  showFinishAccount({ name: 'Owner' }, {
+  showFinishAccount(me, {
     request, onSaved,
     dialog(html, mount) {
       attributes.html = html;
@@ -98,7 +100,7 @@ function accountDialog({ request, onSaved }) {
       return () => { closed++; };
     },
   });
-  return { listeners, submit, name, email, error, attributes, closed: () => closed };
+  return { listeners, submit, name, email, password, error, attributes, closed: () => closed };
 }
 
 test('the account dialog saves, closes and refreshes state with a stubbed API', async () => {
@@ -115,6 +117,26 @@ test('the account dialog saves, closes and refreshes state with a stubbed API', 
   assert.deepEqual(calls, [['PATCH', '/api/me', { name: 'Alex Morgan', email: 'alex@example.com' }]]);
   assert.equal(dialog.closed(), 1);
   assert.deepEqual(saved, [{ ok: true }]);
+});
+
+test('the main owner types their password with the first email; nobody else is asked for it', async () => {
+  const html = finishAccountHtml({ name: 'Owner', main_owner: true });
+  assert.match(html, /<label for="finish-password">Your password <span class="hint">needed to add your email<\/span><\/label>/);
+  assert.match(html, /<input id="finish-password" name="current_password" type="password" autocomplete="current-password" required \/>/);
+  assert.doesNotMatch(finishAccountHtml({ name: 'Owner' }), /password/);
+  const calls = [];
+  await finishAccount({ name: ' Main  Owner ', email: ' owner@example.com ', current_password: 'owner secret' }, async (...args) => {
+    calls.push(args);
+    return {};
+  });
+  assert.deepEqual(calls, [['PATCH', '/api/me', { name: 'Main Owner', email: 'owner@example.com', current_password: 'owner secret' }]]);
+
+  const sent = [];
+  const dialog = accountDialog({ me: { name: 'Owner', main_owner: true }, request: async (...args) => { sent.push(args); return { ok: true }; } });
+  dialog.password.value = 'owner secret';
+  await dialog.listeners.submit({ preventDefault() {} });
+  assert.deepEqual(sent, [['PATCH', '/api/me', { name: 'Alex Morgan', email: 'alex@example.com', current_password: 'owner secret' }]]);
+  assert.equal(dialog.closed(), 1);
 });
 
 test('an API refusal stays in the dialog’s role=alert and allows another try', async () => {

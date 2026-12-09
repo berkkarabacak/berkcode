@@ -103,6 +103,8 @@ test('Sign-in and email asks the main owner to prove an email that is not proven
   const html = settingsPageHtml('sign-in', { ...owner, me: unproven });
   assert.match(html, /Prove your own email first: send yourself a test sign-in link\./);
   assert.ok(ids(html).includes('mail-prove-send'));
+  assert.ok(ids(html).includes('mail-prove-password'));
+  assert.match(html, /Type your password here, and again when you open the link in this browser\./);
   for (const me of [{ ...owner.me, email_proven: true }, { ...owner.me, main_owner: false, email_proven: false }]) {
     assert.doesNotMatch(settingsPageHtml('sign-in', { ...owner, me }), /Prove your own email|mail-prove/);
   }
@@ -126,10 +128,17 @@ test('Sign-in and email asks the main owner to prove an email that is not proven
   const { load } = wireSignInSettings({ isConnected: true, querySelector: node }, { request, me: unproven });
   await load();
   assert.equal(node('#mail-prove-send').disabled, false, 'ready to send once the mail server is saved');
+  // Nothing goes out without the password.
   await node('#mail-prove-form').listeners.submit({ preventDefault() {} });
-  assert.deepEqual(calls.at(-1), ['POST', '/api/settings/mail/test-link', {}]);
+  assert.ok(!calls.some(([, url]) => url === '/api/settings/mail/test-link'));
+  assert.equal(node('#mail-prove-msg').textContent, 'Type your password first.');
+  assert.equal(node('#mail-prove-msg').className, 'field-msg bad');
+  node('#mail-prove-password').value = 'owner secret';
+  await node('#mail-prove-form').listeners.submit({ preventDefault() {} });
+  assert.deepEqual(calls.at(-1), ['POST', '/api/settings/mail/test-link', { current_password: 'owner secret' }]);
   assert.equal(node('#mail-prove-msg').textContent, sentWords);
   assert.equal(node('#mail-prove-msg').className, 'field-msg ok');
+  assert.equal(node('#mail-prove-password').value, '', 'the password does not stay on the page');
 });
 
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {

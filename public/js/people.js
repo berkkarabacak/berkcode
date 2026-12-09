@@ -329,6 +329,9 @@ function valueControl(field, value, empty, label) {
 const formButtons = (label) =>
   `<div class="setting-actions"><button class="primary" type="submit">${label}</button><button type="button" data-cancel>Cancel</button></div>`;
 
+// A new email needs the current password, and so does the main owner's first one (src/accountRoutes.js).
+const emailNeedsPassword = (me) => Boolean(me.email || me.main_owner);
+
 /** Name, email and role: drawn again with the saved account after each change. */
 export function profileHtml(me) {
   const role = pageRow('account', 'role', {
@@ -347,7 +350,7 @@ export function profileHtml(me) {
     detail: `<form id="account-email-form" class="account-form" hidden>
       <label for="account-email">${me.email ? 'New email' : 'Your email'}</label>
       <input id="account-email" name="email" type="email" inputmode="email" autocomplete="email" maxlength="254" required value="${esc(me.email ?? '')}">
-      ${me.email ? `<label for="account-email-password">Current password <span class="hint">needed to change your email</span></label>
+      ${emailNeedsPassword(me) ? `<label for="account-email-password">Current password <span class="hint">needed to ${me.email ? 'change' : 'add'} your email</span></label>
       <input id="account-email-password" name="current_password" type="password" autocomplete="current-password" required>` : ''}
       ${formButtons('Save email')}</form><div class="field-msg" id="account-email-msg" role="status"></div>`,
   });
@@ -430,7 +433,7 @@ function wireProfile(box, me, { request, onSaved }) {
   wireField(box, 'email', {
     save: (form) => request('PATCH', '/api/me', {
       email: form.elements.email.value.trim(),
-      ...(me.email ? { current_password: form.elements.current_password.value } : {}),
+      ...(emailNeedsPassword(me) ? { current_password: form.elements.current_password.value } : {}),
     }),
     onSaved: saved,
   });

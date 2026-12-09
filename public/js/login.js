@@ -271,7 +271,7 @@ center.addEventListener('submit', (event) => {
     submit(form, () => resetPassword(route.token, password), { way: 'email' });
     return;
   }
-  if (form.id === 'link-form') submit(form, () => useSignInLink(route.token), { way: 'email' });
+  if (form.id === 'link-form') submit(form, () => useSignInLink(route.token, value('password')), { way: 'email' });
 });
 
 const invalidText = (page) => (page === 'invite'
@@ -305,7 +305,9 @@ async function init() {
       state.email = state.invite.email;
       state.view = 'invite';
     } else if (route.page === 'link') {
-      state.email = (await getSignInLink(route.token)).email;
+      const link = await getSignInLink(route.token);
+      state.email = link.email;
+      state.linkNeedsPassword = link.needs_password === true;
       state.view = 'link';
     } else {
       state.reset = await getReset(route.token);
