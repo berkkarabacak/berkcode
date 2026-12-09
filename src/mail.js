@@ -1,7 +1,8 @@
 // A small SMTP client for the web version's email (src/signinSettings.js): invite emails, reset and sign-in links and the
 // owner's test email. It sends one plain-text message per connection, over STARTTLS (port 587, as Gmail asks) or TLS
 // from the start (port 465), and signs in with AUTH PLAIN or LOGIN. Without TLS it talks only to this same machine, so a
-// password never crosses the network unencrypted. Its errors carry the mail server's own words, never the password.
+// password never crosses the network unencrypted. Its errors carry the mail server's own words, but never the password
+// or the AUTH strings it goes in (a server may repeat a command), nor the address the email is for.
 import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
@@ -56,8 +57,11 @@ class Conversation {
   #waiting = [];
   #failure = null;
   #socket = null;
+  #hidden;
 
-  constructor(socket) {
+  /** `hidden`: texts the server's words must never carry into an error (see hideIn). */
+  constructor(socket, hidden = []) {
+    this.#hidden = hidden;
     this.attach(socket);
   }
 
@@ -125,15 +129,27 @@ class Conversation {
   /** Sends one line and waits for the answer. A step whose answer is not one of `codes` fails with `what`. */
   async step(line, codes, what) {
     this.#socket.write(`${line}\r\n`);
-    return expect(await this.reply(), codes, what);
+    return expect(await this.reply(), codes, what, this.#hidden);
   }
 }
 
-const said = (reply) => reply.lines.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+const escapeRegExp = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function expect(reply, codes, what) {
+/** `text` with each of `hidden` ([text, instead] pairs) replaced, in any case. An empty text is skipped. */
+export function hideIn(text, hidden = []) {
+  let words = String(text ?? '');
+  for (const [secret, instead] of hidden) if (secret) words = words.replace(new RegExp(escapeRegExp(secret), 'gi'), instead);
+  return words;
+}
+
+/** The server's own words, at most 300 characters. One that repeats an AUTH PLAIN command, even cut short, loses its string. */
+const said = (reply, hidden) => hideIn(reply.lines.filter(Boolean).join(' '), hidden)
+  .replace(/(AUTH\s+PLAIN\s+)[A-Za-z0-9+/]{8,}={0,2}/gi, '$1[hidden]')
+  .replace(/\s+/g, ' ').trim().slice(0, 300);
+
+function expect(reply, codes, what, hidden = []) {
   if (codes.includes(reply.code)) return reply;
-  const words = said(reply);
+  const words = said(reply, hidden);
   if (reply.code === 535 || reply.code === 534 || reply.code === 530) {
     throw new MailError(`The mail server did not accept the user name and password (${reply.code}${words ? ` ${words}` : ''}).`);
   }
@@ -220,6 +236,12 @@ export async function sendMail(config, message, {
   if (!validMailAddress(to)) throw new MailError('Subcrew sends email only to plain addresses such as name@example.com.');
   const helo = /^[A-Za-z0-9.-]{1,253}$/.test(ehloName) ? ehloName : 'localhost';
   const implicit = port === 465;
+  // Never in an error, so never in a log: the password, the AUTH strings it is sent in, and whom the email is for.
+  const plain = base64(`\0${user}\0${password}`);
+  const hidden = [
+    ...(user || password ? [[plain, '[hidden]'], [base64(password), '[hidden]'], [password, '[hidden]']] : []),
+    [to, 'the recipient'],
+  ];
 
   let socket;
   try {
@@ -227,12 +249,12 @@ export async function sendMail(config, message, {
   } catch (error) {
     throw connectError(error, host, port);
   }
-  const talk = new Conversation(socket);
+  const talk = new Conversation(socket, hidden);
   let unwatch = watch(socket, timeoutMs, host);
   // A server that sends a little now and then never stays silent long enough for watch(): this ends the send anyway.
   const deadline = setTimeout(() => socket.destroy(new MailError(`The mail server ${host} took too long.`)), totalMs);
   try {
-    expect(await talk.reply(), [220], 'Connecting');
+    expect(await talk.reply(), [220], 'Connecting', hidden);
     let hello = await talk.step(`EHLO ${helo}`, [250], 'Saying hello');
     if (!implicit) {
       if (extensionsOf(hello).includes('STARTTLS')) {
@@ -252,7 +274,7 @@ export async function sendMail(config, message, {
     if (user || password) {
       const auth = extensionsOf(hello).find((line) => /^AUTH[ =]/.test(line))?.slice(5).split(/\s+/) ?? [];
       if (auth.includes('PLAIN')) {
-        await talk.step(`AUTH PLAIN ${base64(`\0${user}\0${password}`)}`, [235], 'Signing in');
+        await talk.step(`AUTH PLAIN ${plain}`, [235], 'Signing in');
       } else if (auth.includes('LOGIN')) {
         await talk.step('AUTH LOGIN', [334], 'Signing in');
         await talk.step(base64(user), [334], 'Signing in');
@@ -262,13 +284,15 @@ export async function sendMail(config, message, {
       }
     }
     await talk.step(`MAIL FROM:<${from}>`, [250], 'Giving the sender');
-    await talk.step(`RCPT TO:<${to}>`, [250, 251], `Giving the address ${to}`);
+    await talk.step(`RCPT TO:<${to}>`, [250, 251], 'Giving the recipient');
     await talk.step('DATA', [354], 'Starting the message');
     const data = buildMessage({ from, to, subject: message.subject, text: message.text }).replace(/^\./gm, '..');
     await talk.step(`${data}.`, [250], 'Sending the message');
     await talk.step('QUIT', [221], 'Saying goodbye').catch(() => {});
   } catch (error) {
-    throw connectError(error, host, port);
+    const failure = connectError(error, host, port);
+    const words = hideIn(failure.message, hidden);
+    throw words === failure.message ? failure : new MailError(words);
   } finally {
     clearTimeout(deadline);
     unwatch();

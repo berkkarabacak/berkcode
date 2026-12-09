@@ -264,6 +264,9 @@ export const personInfo = (user) => ({
   main_owner: user.role === 'owner' && Number(mainOwner()?.id) === Number(user.id),
   // An account made with GitHub or Google has no password until its person chooses one with a reset link.
   has_password: user.password_hash !== NO_PASSWORD,
+  // Part 4: an invite, GitHub or Google, or a link sent to it proved the email (src/signinLinking.js). Until then the
+  // main owner is emailed no reset or sign-in link, and Settings → Sign-in and email asks them to prove it.
+  email_proven: Boolean(user.email && user.email_proven_at),
 });
 
 /** Starts a browser session. Without a person it keeps the desktop/OAuth behavior and the old role-string form. */

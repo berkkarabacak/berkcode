@@ -39,7 +39,8 @@ export function mailConfig() {
     from: getSetting('smtp_from') || user,
   };
 }
-const mailReady = () => {
+/** Whether the mail server, user name, app password and From address are saved (it may still be off). */
+export const mailReady = () => {
   const config = mailConfig();
   return Boolean(config.host && config.port && config.user && config.password && validMailAddress(config.from));
 };

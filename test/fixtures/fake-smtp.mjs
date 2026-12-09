@@ -20,9 +20,10 @@ function decode({ from, to, lines, secure, user }) {
 
 /**
  * Starts the server. `user` and `pass` are the only account it takes; `cert` and `key` turn on STARTTLS; `auth` lists the
- * sign-in methods it offers; `rejectRcpt` is an address it refuses.
+ * sign-in methods it offers; `rejectRcpt` is an address it refuses. With `echo` its refusals repeat what was sent, as
+ * some servers do: the AUTH string, the password line or the address.
  */
-export async function startFakeSmtp({ user = 'mailer@example.com', pass = 'abcdefghijklmnop', cert = null, key = null, auth = ['PLAIN', 'LOGIN'], rejectRcpt = null } = {}) {
+export async function startFakeSmtp({ user = 'mailer@example.com', pass = 'abcdefghijklmnop', cert = null, key = null, auth = ['PLAIN', 'LOGIN'], rejectRcpt = null, echo = false } = {}) {
   const messages = [];
   const commands = [];
   const sockets = new Set();
@@ -38,9 +39,9 @@ export async function startFakeSmtp({ user = 'mailer@example.com', pass = 'abcde
     let secure = false;
     let loginUser = '';
     const send = (line) => socket.write(`${line}\r\n`);
-    const accept = (name, password) => {
+    const accept = (name, password, said) => {
       signedIn = name === user && password === pass ? name : '';
-      send(signedIn ? '235 2.7.0 Accepted' : '535 5.7.8 Username and Password not accepted');
+      send(signedIn ? '235 2.7.0 Accepted' : `535 5.7.8 Username and Password not accepted${echo ? ` for ${said}` : ''}`);
     };
     function handle(line) {
       if (mode === 'login-user') {
@@ -50,7 +51,7 @@ export async function startFakeSmtp({ user = 'mailer@example.com', pass = 'abcde
       }
       if (mode === 'login-pass') {
         mode = 'command';
-        return accept(loginUser, Buffer.from(line, 'base64').toString('utf8'));
+        return accept(loginUser, Buffer.from(line, 'base64').toString('utf8'), line);
       }
       const [verb, ...rest] = line.split(' ');
       const argument = rest.join(' ');
@@ -74,7 +75,7 @@ export async function startFakeSmtp({ user = 'mailer@example.com', pass = 'abcde
           const [method, initial] = argument.split(' ');
           if (method.toUpperCase() === 'PLAIN' && auth.includes('PLAIN')) {
             const [, name, password] = Buffer.from(initial ?? '', 'base64').toString('utf8').split('\0');
-            return accept(name, password);
+            return accept(name, password, line);
           }
           if (method.toUpperCase() === 'LOGIN' && auth.includes('LOGIN')) {
             mode = 'login-user';
@@ -88,7 +89,9 @@ export async function startFakeSmtp({ user = 'mailer@example.com', pass = 'abcde
           return send('250 2.1.0 OK');
         case 'RCPT': {
           const to = /<(.*)>/.exec(argument)?.[1];
-          if (to === rejectRcpt) return send('550 5.1.1 The email account that you tried to reach does not exist');
+          if (to === rejectRcpt) {
+            return send(echo ? `550 5.1.1 <${to}>: Recipient address rejected: User unknown` : '550 5.1.1 The email account that you tried to reach does not exist');
+          }
           message.to.push(to);
           return send('250 2.1.5 OK');
         }

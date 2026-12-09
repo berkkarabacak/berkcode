@@ -8,6 +8,7 @@ import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
 import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
 import { wireCredential } from '../public/js/credentialSettings.js';
+import { wireSignInSettings } from '../public/js/signinSettings.js';
 import { wireTaskLevelSettings } from '../public/js/taskLevelSettings.js';
 import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
 
@@ -95,6 +96,40 @@ test('Access and Claude Code offer the browser origin when it differs from the w
   assert.match(claudeCode, /data-web-address-suggestion hidden/);
   assert.match(claudeCode, /agent-runner https:\/\/app\.example\.test:8443\/api\/mcp/);
   assert.match(claudeCode, /https:\/\/app\.example\.test:8443\/api\/v1/);
+});
+
+test('Sign-in and email asks the main owner to prove an email that is not proven, with a test sign-in link', async () => {
+  const unproven = { ...owner.me, email_proven: false };
+  const html = settingsPageHtml('sign-in', { ...owner, me: unproven });
+  assert.match(html, /Prove your own email first: send yourself a test sign-in link\./);
+  assert.ok(ids(html).includes('mail-prove-send'));
+  for (const me of [{ ...owner.me, email_proven: true }, { ...owner.me, main_owner: false, email_proven: false }]) {
+    assert.doesNotMatch(settingsPageHtml('sign-in', { ...owner, me }), /Prove your own email|mail-prove/);
+  }
+
+  const nodes = new Map();
+  const node = (selector) => {
+    if (!nodes.has(selector)) {
+      const listeners = {};
+      nodes.set(selector, { listeners, value: '', elements: {}, addEventListener: (type, listener) => { listeners[type] = listener; }, querySelectorAll: () => [] });
+    }
+    return nodes.get(selector);
+  };
+  const keys = { client_id: '', secret_saved: false, secret_ends: '', ready: false, on: false, callback: 'https://runner.example/api/login/github/callback' };
+  const mail = { host: 'smtp.gmail.com', port: 587, user: 'alex@example.com', password_saved: true, password_ends: 'mnop', from: '', ready: true, on: true };
+  const sentWords = 'Sent to alex@example.com. Open the link in this browser within 15 minutes.';
+  const calls = [];
+  const request = async (method, url, body) => {
+    calls.push([method, url, body]);
+    return url === '/api/settings/mail/test-link' ? { ok: true, message: sentWords } : { github: keys, google: keys, mail };
+  };
+  const { load } = wireSignInSettings({ isConnected: true, querySelector: node }, { request, me: unproven });
+  await load();
+  assert.equal(node('#mail-prove-send').disabled, false, 'ready to send once the mail server is saved');
+  await node('#mail-prove-form').listeners.submit({ preventDefault() {} });
+  assert.deepEqual(calls.at(-1), ['POST', '/api/settings/mail/test-link', {}]);
+  assert.equal(node('#mail-prove-msg').textContent, sentWords);
+  assert.equal(node('#mail-prove-msg').className, 'field-msg ok');
 });
 
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {
