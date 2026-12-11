@@ -73,6 +73,7 @@ export function toast(message, kind = '') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.textContent = message;
+  if (kind === 'success') el.insertAdjacentHTML('afterbegin', icon('check-circle', 17));
   $('#toast-root').append(el);
   setTimeout(() => el.remove(), kind === 'error' ? 7000 : 3500);
 }
@@ -179,6 +180,7 @@ const PATHS = {
   chevron: '<path d="M9 18l6-6-6-6"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   check: '<path d="M20 6L9 17l-5-5"/>',
+  'check-circle': '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
   alert: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   x: '<path d="M18 6L6 18M6 6l12 12"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',

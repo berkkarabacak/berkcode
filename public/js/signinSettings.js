@@ -1,6 +1,6 @@
 import { $, api, esc, toast } from './util.js';
 import { settingsIcon } from './icons.js';
-import { signInIcon } from './signinPages.js';
+import { EMAIL_CONFIRMED_NOTICE, signInIcon } from './signinPages.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { settingsSection, switchControl } from './settingsUi.js';
 import { dialogActions, dialogHead, removePrompt, serviceIcon, servicePath, setupBody, setupErrorStep, setupHtml } from './signinSetup.js';
@@ -15,7 +15,9 @@ const services = [
   ['mail', 'mail', 'easiest with Gmail'],
 ].map(([key, id, hint]) => ({ key, hint, ...SETTINGS_PAGES['sign-in'].rows.find((row) => row.id === id) }));
 const divider = '<span class="signin-state-divider" aria-hidden="true">·</span>';
+const dot = '<i class="signin-state-dot" aria-hidden="true"></i>';
 const openEmail = 'Open your email in a new tab of this browser and click the link within 15 minutes.';
+const resendLabel = (wait) => wait ? `Send a new link in ${wait} s` : 'Send a new link';
 
 const methodText = (icon, name, description, body = '', id = '') => `<div class="setting-text signin-method-text">
   <span class="signin-method-icon">${icon}</span>
@@ -44,7 +46,7 @@ function serviceRow({ key, id, name, description, hint }, info) {
     words = 'Off';
     links = divider + change;
   } else if (problem) {
-    words = `<b>Last email failed:</b> ${esc(problem)}`;
+    words = `<span class="signin-failed-label">${dot}<b>Last email failed:</b></span> ${esc(problem)}`;
     links = divider + test + divider + change;
   } else if (info?.on) {
     words = 'Ready';
@@ -53,7 +55,7 @@ function serviceRow({ key, id, name, description, hint }, info) {
     links += divider + change;
   }
   const state = `<div class="signin-method-state ${stateClass}" id="${id}-state">
-    <i class="signin-state-dot" aria-hidden="true"></i><span class="signin-state-words">${words}</span>${links}</div>
+    ${problem ? '' : dot}<span class="signin-state-words">${words}</span>${links}</div>
     <div class="field-msg signin-row-message" role="status"></div>`;
   const control = info?.ready
     ? switchControl(`data-signin-switch="${key}" aria-label="${name}" aria-describedby="setting-${id}-description ${id}-state"`, info.on)
@@ -87,7 +89,7 @@ function cardHtml(sent) {
     <span class="signin-card-icon">${settingsIcon(sent ? 'mail' : 'mail-check')}</span>
     <div class="signin-card-text"><b>${sent ? `Link sent to ${esc(sent.email)}` : 'Confirm your email'}</b>
       <span>${sent ? openEmail : 'Then Subcrew can email you a link if you ever forget your Subcrew password.'}</span></div>
-    ${sent ? '<button type="button" data-signin-confirm>Send a new link</button>'
+    ${sent ? `<button type="button" class="signin-resend-button" data-signin-confirm data-resend-width="${resendLabel(RESEND_SECONDS)}"><span>${resendLabel(0)}</span></button>`
       : '<button type="button" class="primary" data-signin-confirm>Confirm my email</button>'}
   </div>`;
 }
@@ -165,6 +167,17 @@ function writeSent(storage, sent) {
   } catch {}
 }
 
+function takeConfirmationNotice(storage) {
+  try {
+    const store = storage ?? globalThis.sessionStorage;
+    if (store?.getItem(EMAIL_CONFIRMED_NOTICE) !== '1') return false;
+    store.removeItem(EMAIL_CONFIRMED_NOTICE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function wireSignInSettings(root, { request = api, notify = toast, me = null, storage, onAccountSaved } = {}) {
   const page = $('#signin-settings', root);
   const card = $('#signin-email-card', page);
@@ -212,9 +225,10 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
     }
     const button = $('[data-signin-confirm]', card);
     const wait = Math.max(0, Math.ceil((current.resendAt - now) / 1000));
-    const label = wait ? `Send a new link in ${wait} s` : 'Send a new link';
+    const label = $('span', button);
     button.disabled = Boolean(wait);
-    if (button.textContent !== label) button.textContent = label;
+    const text = resendLabel(wait);
+    if (label.textContent !== text) label.textContent = text;
     if (readyNoticeAt !== null && now >= readyNoticeAt) {
       announceResend('You can send a new link now');
       readyNoticeAt = null;
@@ -241,7 +255,8 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
     if (person.main_owner && person.email_proven) {
       const wasUnconfirmed = me?.id === person.id && !me.email_proven && me.email === person.email;
       const hadSentLink = sent?.id === person.id && sent.email === person.email && sent.expiresAt > Date.now();
-      if (hadSentLink || wasUnconfirmed) notify('Your email is confirmed. “Forgot password?” now works for you.');
+      const confirmedHere = takeConfirmationNotice(storage);
+      if (hadSentLink || wasUnconfirmed || confirmedHere) notify('Your email is confirmed. “Forgot password?” now works for you.', 'success');
       if (sent?.id === person.id) setSent(null);
     }
     me = person;

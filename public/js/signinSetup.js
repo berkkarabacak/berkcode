@@ -1,6 +1,6 @@
 import { settingsIcon } from './icons.js';
 import { signInIcon } from './signinPages.js';
-import { esc } from './util.js';
+import { esc, icon } from './util.js';
 
 export const serviceIcon = (key) => key === 'google' ? signInIcon(key) : settingsIcon(key);
 export const servicePath = (key) => key === 'mail' ? '/api/settings/mail' : `/api/settings/sign-in/${key}`;
@@ -70,7 +70,7 @@ function mailSteps(mail) {
       ${stepError('password')}`, external('Open Google', 'https://myaccount.google.com/apppasswords'))}
     </ol>
     <details class="signin-other-mail">
-      <summary>Not using Gmail? Use another mail server</summary>
+      <summary>${icon('chevron', 16)}Not using Gmail? Use another mail server</summary>
       ${labeled('host', 'Mail server', field('host', mail.host || 'smtp.gmail.com', 'type="text" autocomplete="off" spellcheck="false" maxlength="253" aria-describedby="signin-error-server"'))}
       ${labeled('port', 'Port', field('port', mail.port || 587, 'type="number" min="1" max="65535" step="1" aria-describedby="signin-error-server"'))}
       ${labeled('from', 'From address', field('from', mail.from, 'type="email" autocomplete="off" maxlength="254" aria-describedby="signin-error-server"'))}

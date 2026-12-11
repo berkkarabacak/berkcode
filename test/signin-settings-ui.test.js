@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { wireSignInSettings } from '../public/js/signinSettings.js';
 import { setupBody, setupErrorStep, setupHtml } from '../public/js/signinSetup.js';
+import { EMAIL_CONFIRMED_NOTICE } from '../public/js/signinPages.js';
 
 const settingsUrl = '/api/settings/sign-in';
 const confirmUrl = '/api/settings/mail/test-link';
@@ -42,16 +43,18 @@ function liveRegion() {
   return region;
 }
 
-function fixture({ me = person, data = settings, record, sendError, wait = 45 } = {}) {
+function fixture({ me = person, data = settings, record, sendError, wait = 45, confirmationNotice = false } = {}) {
   const calls = [];
   const notices = [];
   const store = new Map(record ? [['subcrew-confirm-email-sent', JSON.stringify(record)]] : []);
+  if (confirmationNotice) store.set(EMAIL_CONFIRMED_NOTICE, '1');
   const storage = {
     getItem: (key) => store.get(key),
     setItem: (key, value) => store.set(key, value),
     removeItem: (key) => store.delete(key),
   };
-  const resend = element();
+  const resendLabel = element();
+  const resend = element({ querySelector: (selector) => selector === 'span' ? resendLabel : null });
   const live = liveRegion();
   const modalLive = liveRegion();
   const content = element();
@@ -97,7 +100,7 @@ function fixture({ me = person, data = settings, record, sendError, wait = 45 } 
   }
   const { load } = wireSignInSettings(root, { me, request, storage, notify: (...args) => notices.push(args) });
   const click = (match) => page.fire('click', { target: { closest: (selector) => selector === match ? testButton : null } });
-  return { load, calls, notices, store, card, live, modalLive, content, resend, dialog, form, rows, tip, click, passwordError, setMe: (next) => { me = next; } };
+  return { load, calls, notices, store, card, live, modalLive, content, resend, resendLabel, dialog, form, rows, tip, click, passwordError, setMe: (next) => { me = next; } };
 }
 
 test('the confirmation card appears only for the unconfirmed main owner once the mail settings are ready', async () => {
@@ -126,7 +129,7 @@ test('confirmation keeps the sent card and countdown through a reload, expires i
   assert.match(view.content.innerHTML, /class="signin-open-phone">It won’t work in the Gmail app or another browser\. <\/span>Nothing came\? Look in Spam, or send a new link in 45 seconds\./);
   assert.match(view.content.innerHTML, /class="signin-open-desktop">It won’t work from your phone or another browser\./);
   assert.match(view.card.innerHTML, /Link sent to alex@example.com/);
-  assert.match(view.resend.textContent, /^Send a new link in \d+ s$/);
+  assert.match(view.resendLabel.textContent, /^Send a new link in \d+ s$/);
   assert.equal(view.resend.disabled, true);
   const record = JSON.parse([...view.store.values()][0]);
   assert.equal(record.email, person.email);
@@ -136,17 +139,27 @@ test('confirmation keeps the sent card and countdown through a reload, expires i
   await reloaded.load();
   assert.match(reloaded.card.innerHTML, /Link sent to alex@example.com/);
   assert.equal(reloaded.resend.disabled, false);
-  assert.equal(reloaded.resend.textContent, 'Send a new link');
+  assert.equal(reloaded.resendLabel.textContent, 'Send a new link');
   reloaded.setMe({ ...person, email_proven: true });
   await reloaded.load();
   assert.equal(reloaded.card.innerHTML, '');
   assert.equal(reloaded.store.size, 0);
-  assert.deepEqual(reloaded.notices, [['Your email is confirmed. “Forgot password?” now works for you.']]);
+  assert.deepEqual(reloaded.notices, [['Your email is confirmed. “Forgot password?” now works for you.', 'success']]);
 
   const expired = fixture({ record: { ...record, expiresAt: Date.now() - 1 } });
   await expired.load();
   assert.match(expired.card.innerHTML, /Confirm my email/);
   assert.equal(expired.store.size, 0);
+});
+
+test('the tab that confirmed the address shows the success toast once on arrival', async () => {
+  const view = fixture({ me: { ...person, email_proven: true }, confirmationNotice: true });
+  await view.load();
+  assert.equal(view.card.innerHTML, '');
+  assert.deepEqual(view.notices, [['Your email is confirmed. “Forgot password?” now works for you.', 'success']]);
+  assert.equal(view.store.has(EMAIL_CONFIRMED_NOTICE), false);
+  await view.load();
+  assert.equal(view.notices.length, 1);
 });
 
 test('the countdown changes visually and announces only when the link is sent and when resend is available', async (t) => {
@@ -157,17 +170,18 @@ test('the countdown changes visually and announces only when the link is sent an
   await view.form.fire('submit');
   assert.match(view.dialog.innerHTML, /data-signin-confirm-status[^>]*aria-live="polite"/);
   assert.doesNotMatch(view.card.innerHTML, /aria-live|role="status"/);
-  assert.equal(view.resend.textContent, 'Send a new link in 45 s');
+  assert.match(view.card.innerHTML, /data-resend-width="Send a new link in 45 s"/);
+  assert.equal(view.resendLabel.textContent, 'Send a new link in 45 s');
   assert.deepEqual(view.modalLive.announcements, ['Link sent to alex@example.com.']);
   t.mock.timers.tick(1000);
-  assert.equal(view.resend.textContent, 'Send a new link in 44 s');
+  assert.equal(view.resendLabel.textContent, 'Send a new link in 44 s');
   assert.deepEqual(view.modalLive.announcements, ['Link sent to alex@example.com.']);
   view.dialog.fire('cancel');
   t.mock.timers.tick(1000);
-  assert.equal(view.resend.textContent, 'Send a new link in 43 s');
+  assert.equal(view.resendLabel.textContent, 'Send a new link in 43 s');
   assert.deepEqual(view.live.announcements, []);
   t.mock.timers.tick(43_000);
-  assert.equal(view.resend.textContent, 'Send a new link');
+  assert.equal(view.resendLabel.textContent, 'Send a new link');
   assert.equal(view.resend.disabled, false);
   await view.load();
   assert.deepEqual(view.live.announcements, ['You can send a new link now']);
@@ -253,7 +267,7 @@ test('the settings rows show the right states, controls and descriptions', async
   await failed.load();
   assert.match(failed.rows.mail.innerHTML, /from <b>sender@example.com<\/b>/);
   assert.match(failed.rows.mail.innerHTML, /signin-method-state failed/);
-  assert.match(failed.rows.mail.innerHTML, /Last email failed:<\/b> The mail server could not be reached\./);
+  assert.match(failed.rows.mail.innerHTML, /class="signin-failed-label"><i class="signin-state-dot"[^>]*><\/i><b>Last email failed:<\/b><\/span> The mail server could not be reached\./);
   assert.match(failed.rows.mail.innerHTML, /role="switch"[^>]+ checked/);
   assert.match(failed.rows.mail.innerHTML, /Send me a test<\/button>.*·.*Change setup/s);
   await failed.click('[data-signin-test]');
@@ -305,7 +319,7 @@ test('setup dialogs target the approved pages, show only saved endings, and keep
   assert.match(google, /Who can use it:/);
   const email = setupHtml('mail', data);
   assert.match(email, /https:\/\/myaccount.google.com\/apppasswords/);
-  assert.match(email, /<details class="signin-other-mail">\s*<summary>Not using Gmail\? Use another mail server/);
+  assert.match(email, /<details class="signin-other-mail">\s*<summary><svg [^>]+ic-chevron[^>]+>.*?<\/svg>Not using Gmail\? Use another mail server/);
   assert.match(email, /name="host" value="smtp.gmail.com"/);
   assert.match(email, /name="port" value="587"/);
   assert.match(email, /name="from" value=""/);

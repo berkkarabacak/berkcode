@@ -5,7 +5,7 @@ import {
   inviteHtml, resetHtml, invalidLinkHtml, loadingHtml,
   // Part 4: GitHub and Google, links by email, and "Last used".
   checkEmailHtml, signInLinkHtml, resendLine, requestEmailLink, getSignInLink, useSignInLink, providerErrorText,
-  lastUsedFrom, lastUsedCookie, oauthHref,
+  lastUsedFrom, lastUsedCookie, oauthHref, EMAIL_CONFIRMED_NOTICE,
 } from './signinPages.js';
 
 const center = document.querySelector('#signin-center');
@@ -128,6 +128,11 @@ async function submit(form, action, { way = '' } = {}) {
   try {
     const data = await action();
     if (way) rememberWay(way);
+    if (route.page === 'link' && state.linkNeedsPassword) {
+      try { sessionStorage.setItem(EMAIL_CONFIRMED_NOTICE, '1'); } catch {}
+      location.replace('/#/settings/sign-in');
+      return;
+    }
     if (route.page === 'login' && data.needs_email === true) {
       try { sessionStorage.setItem('subcrew-finish-account', '1'); } catch {}
     }

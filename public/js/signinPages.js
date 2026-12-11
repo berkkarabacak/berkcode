@@ -7,6 +7,8 @@ export const DEFAULT_LOGIN_OPTIONS = Object.freeze({
   mail: false,
 });
 
+export const EMAIL_CONFIRMED_NOTICE = 'subcrew-email-confirmed';
+
 export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character]);

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   DEFAULT_LOGIN_OPTIONS, normalizeLoginOptions, pageRoute, getLoginOptions, signIn, getInvite, acceptInvite, getReset,
   resetPassword, createAccount, providerStartHtml, emailOnlyHtml, passwordStepHtml, sharedPasswordHtml, demoHtml,
-  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref, signInLinkHtml, useSignInLink,
+  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref, signInLinkHtml, useSignInLink, EMAIL_CONFIRMED_NOTICE,
 } from '../public/js/signinPages.js';
 
 const page = readFileSync(new URL('../public/login.html', import.meta.url), 'utf8');
@@ -268,6 +268,52 @@ test('an emailed sign-in link shows the confirmation form only in the main owner
   assert.match(controller, /if \(form\.id === 'link-form'\) submit\(form, \(\) => useSignInLink\(route\.token, value\('password'\)\)/);
   assert.match(controller, /state\.linkNeedsPassword = link\.needs_password === true;/);
   assert.match(controller, /state\.linkOpenElsewhere = link\.open_elsewhere === true;/);
+});
+
+test('only a successful email confirmation opens Sign-in and email with a pending success toast', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.location;
+    delete globalThis.sessionStorage;
+    globalThis.fetch = realFetch;
+  });
+  for (const needsPassword of [true, false]) {
+    const listeners = {};
+    const center = { innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: () => null };
+    const element = () => ({ textContent: '', classList: { toggle() {} }, setAttribute() {} });
+    const redirects = [];
+    const stored = new Map();
+    globalThis.document = { title: '', querySelector: (selector) => selector === '#signin-center' ? center : element(), querySelectorAll: () => [] };
+    globalThis.location = { pathname: '/login/link/fixture-token', search: '', host: 'subcrew.example', protocol: 'https:',
+      replace: (target) => redirects.push(target) };
+    globalThis.sessionStorage = { setItem: (key, value) => stored.set(key, value) };
+    let refuse = needsPassword;
+    globalThis.fetch = async (url, init) => {
+      assert.equal(url, '/api/login/link/fixture-token');
+      if (init.method === 'GET') return jsonResponse({ email: 'alex@example.com', needs_password: needsPassword });
+      if (refuse) return jsonResponse({ error: 'That password is not right.' }, 400);
+      return jsonResponse({ ok: true });
+    };
+    await import(`../public/js/login.js?confirm-link-${needsPassword}`);
+    const nextTask = () => new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 50 && !center.innerHTML.includes('link-form'); i++) await nextTask();
+    assert.match(center.innerHTML, /id="link-form"/);
+    const form = { id: 'link-form', querySelector: (selector) => selector.startsWith('[name=') ? { value: 'fixture password' } : {} };
+    const submit = () => listeners.submit({ target: form, preventDefault() {} });
+    if (needsPassword) {
+      submit();
+      await nextTask();
+      assert.match(center.innerHTML, /That password is not right\./);
+      assert.deepEqual(redirects, []);
+      assert.equal(stored.size, 0);
+      refuse = false;
+    }
+    submit();
+    await nextTask();
+    assert.deepEqual(redirects, [needsPassword ? '/#/settings/sign-in' : '/']);
+    assert.equal(stored.get(EMAIL_CONFIRMED_NOTICE), needsPassword ? '1' : undefined);
+  }
 });
 
 test('page parsing never puts a token in markup', () => {

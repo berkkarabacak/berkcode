@@ -858,6 +858,8 @@ details.steps > summary:hover { color: var(--text); }
 .toast { background: var(--toast); color: var(--toast-ink); padding: 10px 16px; border-radius: 10px; box-shadow: 0 4px 16px var(--shadow); max-width: 420px; font-size: 14px; overflow-wrap: anywhere; animation: toast-in .15s ease-out; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(5px); } }
 .toast.error { background: var(--red); }
+.toast.success { display: flex; align-items: center; gap: 10px; max-width: min(460px, 100%); font-size: 13px; }
+.toast.success svg { flex: none; }
 .undo-toast { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .undo-toast > span { min-width: 0; }
 .undo-toast button { flex-shrink: 0; white-space: nowrap; }
@@ -1336,6 +1338,9 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
 .signin-card-text b { font-size: 15px; font-weight: 650; }
 .signin-card-text span { font-size: 13.5px; color: var(--muted); }
 .signin-email-card > button { flex: none; }
+.signin-resend-button { display: inline-grid; min-width: max-content; justify-items: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.signin-resend-button > span, .signin-resend-button::after { grid-area: 1 / 1; }
+.signin-resend-button::after { content: attr(data-resend-width); visibility: hidden; }
 .signin-method-text { display: flex; align-items: flex-start; gap: 13px; }
 .signin-method-text > div { min-width: 0; }
 .signin-method-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
@@ -1347,6 +1352,7 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
 .signin-method-state.failed .signin-state-dot { background: var(--red); }
 .signin-method-state.ready .signin-state-words { color: var(--green); font-weight: 600; }
 .signin-method-state.failed b { color: var(--red); font-weight: 600; }
+.signin-failed-label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .signin-method-state .linklike { font-size: 13px; font-weight: 600; }
 .signin-state-divider { color: var(--faint); }
 .signin-always { display: inline-block; font-size: 13px; color: var(--muted); font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--bubble); white-space: nowrap; }
@@ -1361,7 +1367,10 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
 .signin-dialog-head h2 svg { width: 18px; height: 18px; flex: none; }
 .signin-dialog-lead { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
 .signin-dialog-lead b, .signin-dialog-hint b, .signin-google-testing b { color: var(--text); }
-.signin-dialog-field { display: flex; flex-direction: column; gap: 7px; margin-top: 18px; font-size: 13.5px; font-weight: 650; }
+.signin-dialog-field { display: flex; flex-direction: column; gap: 7px; margin: 0; font-size: 13.5px; font-weight: 650; }
+.signin-dialog-field + .signin-dialog-field { margin-top: 12px; }
+.signin-dialog-field > label { margin: 0; font: inherit; }
+.signin-dialog-field .field-msg:empty { position: absolute; }
 .signin-dialog-field .signin-input { min-height: 42px; padding-right: 5px; background: var(--bg); }
 .signin-dialog-field .signin-input input { height: 40px; }
 .signin-dialog-field .signin-eye { height: 38px; margin-right: 0; }
@@ -1382,15 +1391,16 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
 .signin-steps > li { position: relative; padding-left: 38px; counter-increment: step; }
 .signin-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-dark); font-size: 13px; font-weight: 700; }
 .signin-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 26px; font-size: 14.5px; }
-.signin-step-head > label { font-weight: 650; }
+.signin-step-head label { margin: 0; font-weight: 650; }
 .signin-external svg { width: 15px; height: 15px; }
 .signin-external { white-space: nowrap; }
 .signin-steps p { margin: 4px 0 8px; font-size: 13.5px; color: var(--muted); }
 .signin-steps .signin-step-note { color: var(--faint); font-size: 12.5px; margin-top: -2px; }
 .signin-steps > li > input { margin-top: 8px; }
 .signin-setup-field { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 10px; margin-top: 8px; }
-.signin-setup-field > label, .signin-setup-field > span { font-size: 13px; font-weight: 600; color: var(--muted); }
+.signin-setup-field > label, .signin-setup-field > span { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
 .signin-settings-dialog input:not(.signin-input input) { min-height: 42px; padding-inline: 12px; background: var(--bg); }
+.signin-settings-dialog input.mono { font-family: var(--mono); font-size: 13.5px; }
 .signin-settings-dialog .command-box { margin: 0; padding: 6px 8px 6px 10px; }
 .signin-settings-dialog .command-box code { font-size: 12.5px; white-space: normal; word-break: normal; overflow-wrap: normal; overflow-x: auto; }
 .signin-settings-dialog .command-box code span { white-space: nowrap; }
@@ -1399,7 +1409,10 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
 .signin-saved-line input { flex: 1 1 155px; min-width: 0; }
 .signin-saved { font: 12.5px var(--mono); color: var(--green); background: var(--green-soft); border-radius: 999px; padding: 4px 10px; white-space: nowrap; }
 .signin-other-mail { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
-.signin-other-mail summary { cursor: pointer; font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.signin-other-mail summary { display: flex; align-items: center; gap: 7px; list-style: none; cursor: pointer; font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.signin-other-mail summary::-webkit-details-marker { display: none; }
+.signin-other-mail summary svg { flex: none; stroke-width: 1.75; }
+.signin-other-mail[open] summary svg { transform: rotate(90deg); }
 .signin-google-testing { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding: 10px 12px; border: 1px solid var(--hint-border); border-radius: 10px; background: var(--hint-bg); font-size: 13px; color: var(--muted); }
 .signin-google-testing > svg { width: 16px; height: 16px; flex: none; color: var(--amber); }
 .signin-google-testing > span { flex: 1 1 180px; }
