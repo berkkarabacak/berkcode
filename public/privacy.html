@@ -18,52 +18,65 @@
     <main class="doc-main">
       <h1 class="signin-title">Privacy</h1>
       <p class="doc-date">Last updated 11 December 2026</p>
-      <p class="signin-lead">How this Subcrew treats your information. In short: it keeps only what it needs to sign you in and run your projects, and it never sells your information or uses it for ads.</p>
+      <p class="signin-lead">How this Subcrew treats your information. In short: it keeps what it needs to sign you in and run your projects, passes it on only as this page says, and never sells it or uses it for ads.</p>
 
       <h2>Who runs this Subcrew</h2>
       <p>Subcrew is software that its owner runs on their own server. The owner of this Subcrew, the person who invited you, decides who may use it and looks after its data. If you have a question, or want your data removed, ask them.</p>
 
       <h2>Signing in with Google or GitHub</h2>
-      <p>If you choose Google or GitHub, they tell Subcrew your name and your email address, and only an address they have checked. From Google, Subcrew asks only for your basic profile (the <b>openid</b>, <b>email</b> and <b>profile</b> permissions). Subcrew uses these only to find your account, or to make it from your invite, and to show your name.</p>
+      <p>If you choose Google or GitHub, Subcrew learns your name and the email addresses they have checked.</p>
+      <ul>
+        <li>From Google, Subcrew asks only for your basic profile: the <b>openid</b>, <b>email</b> and <b>profile</b> permissions.</li>
+        <li>From GitHub, it asks to read your profile and your email addresses (<b>read:user</b> and <b>user:email</b>).</li>
+      </ul>
+      <p>Subcrew keeps only your name and the one checked email address that matches your account. It uses them to find your account, to make it from your invite (or, when the owner lets anyone join, to make a new one), and to show your name.</p>
       <ul>
         <li>Subcrew never gets your Google or GitHub password.</li>
-        <li>The key Google or GitHub gives Subcrew to read your name and email address is used once, straight away, and is not kept.</li>
-        <li>Nothing Subcrew gets from Google or GitHub is shared, sold or used for ads.</li>
+        <li>The key Google or GitHub gives Subcrew to read these is used once, straight away, and is not kept.</li>
+        <li>What Subcrew gets from Google or GitHub is never sold or used for ads, and is passed on only as this page says.</li>
       </ul>
       <p>Subcrew’s use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 
       <h2>What is kept on the server</h2>
       <ul>
         <li><b>Your account:</b> your name, email address and role (Owner or Member), who invited you, when you joined and when you last signed in. Your password is kept only as a hash: nobody can read it back.</li>
-        <li><b>Your sign-ins:</b> for each signed-in browser, its network (IP) address, its browser type and when it was last used. A sign-in ends after 30 days, or when you sign out.</li>
-        <li><b>Your projects:</b> what you write to the agents and the work they do.</li>
+        <li><b>Your sign-ins:</b> for each signed-in browser, its network (IP) address, the description your browser sends of itself, when you signed in and when it was last used. A sign-in ends after 30 days, or when you sign out.</li>
+        <li><b>Your projects:</b> what you write to the agents, the work they do, and your name on the work you start.</li>
         <li><b>Wrong passwords</b> are counted per network address for a short time, to stop guessing.</li>
       </ul>
-      <p>The owners of this Subcrew can see the people who use it: their names, email addresses and when they were last here. Backups the owner makes leave out people’s accounts, email addresses, passwords and sign-ins.</p>
+      <p>The server also copies its whole database once a day and keeps the last 7 copies, to recover from mistakes. The backup file the owner can download leaves out people’s accounts, email addresses, passwords and sign-ins.</p>
+
+      <h2>Who can see what</h2>
+      <ul>
+        <li>Everyone signed in to this Subcrew can see and work in its projects, with the names of the people who started each piece of work.</li>
+        <li>Only owners see the list of people and their email addresses.</li>
+        <li>If the owner turns on the view-only demo login, people with that password can see the projects too, but change nothing.</li>
+        <li>Apps the owner connects to Subcrew, such as Claude Code or ChatGPT, can read the projects and their chats, including who started what.</li>
+      </ul>
 
       <h2>Who else gets your information</h2>
-      <p>Only the services that do the work:</p>
+      <p>The services that do the work:</p>
       <ul>
-        <li>The AI service that works on a project, such as OpenAI (ChatGPT), Anthropic (Claude), Moonshot AI (Kimi), Google (Antigravity) or OpenRouter, gets what you write in that project and the files its agent reads.</li>
-        <li>OpenAI gets your voice while you use the microphone.</li>
-        <li>GitHub gets a project’s code when that project works with GitHub.</li>
+        <li>The AI service that works on a project, such as OpenAI (ChatGPT and the OpenAI API), Anthropic (Claude), Moonshot AI (Kimi), Google (Antigravity) or OpenRouter, gets what you write in that project and the files its agent reads. OpenRouter passes the work on to the maker of the model that was chosen.</li>
+        <li>OpenAI gets your voice while you use the microphone, and what the voice assistant reads to answer you, such as project plans, waiting messages, chat titles and settings.</li>
+        <li>GitHub gets a project’s code and its pull requests when that project works with GitHub. A pull request’s title comes from the first message of the chat, and its text from the agent’s summary. In a public repository, anyone can read them.</li>
         <li>The email service the owner set up carries the emails Subcrew sends you, such as sign-in and password links.</li>
       </ul>
       <p>Each of these services has its own privacy terms.</p>
 
-      <h2>Cookies</h2>
+      <h2>Cookies and your browser</h2>
       <ul>
         <li>A sign-in cookie, so you stay signed in.</li>
         <li>A cookie that remembers only which way you signed in last, for the “Last used” mark on the sign-in page.</li>
         <li>A short-lived cookie while a GitHub or Google sign-in is under way.</li>
-        <li>Your light or dark choice, kept in your browser.</li>
+        <li>Your browser also keeps your light or dark choice, your layout choices and messages you started typing but did not send. Signing out does not remove those unsent messages, so on a shared computer, use your own browser profile.</li>
       </ul>
-      <p>Subcrew has no ads, no analytics and no tracking.</p>
+      <p>Subcrew’s pages load nothing from other websites: no ads, no analytics and no trackers.</p>
 
       <h2>Your choices</h2>
       <ul>
-        <li>See and change your name and email address in Settings → Your account.</li>
-        <li>Ask the owner to remove your account. That deletes your account, its sign-ins and its reset links. What you wrote in shared projects stays with those projects.</li>
+        <li>Change your name in Settings → Your account. Changing your email address there needs your Subcrew password. If you joined with Google or GitHub and have no password yet, ask the owner for a reset link first.</li>
+        <li>Ask the owner to remove your account. That deletes your account and your sign-ins. Your name stays on the work you started, the invite you used stays on record with your email address, and the daily database copies keep the old data for up to 7 days.</li>
         <li>Remove Subcrew from the apps connected to your Google Account or GitHub account at any time.</li>
       </ul>
 

@@ -189,6 +189,7 @@ async function signIn(ip = '203.0.113.4', userAgent = '') {
 test('the About and Privacy pages are open to everyone, signed in or not, and the sign-in page links to them', async () => {
   // Google's sign-in screen links to the app's home page and privacy policy: Google's checks need them public.
   const cookie = await signIn('203.0.113.30');
+  assert.match(cookie, /^ar_session=/, 'the signed-in half really is signed in');
   for (const [page, title, says] of [['/about', 'About', /Hand off the work/], ['/privacy', 'Privacy', /Google API Services User Data Policy/]]) {
     for (const who of [{}, { cookie }]) {
       const response = await call(web, 'GET', page, who);
