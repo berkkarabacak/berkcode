@@ -330,11 +330,11 @@ function streamCall(server, name, args, meta) {
   const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) } }));
   const headers = { ...server.mcpAuth, 'Content-Type': 'application/json', 'Content-Length': body.length, Accept: 'application/json, text/event-stream' };
   return new Promise((resolve, reject) => {
-    const started = Date.now();
+    const started = performance.now();
     const req = http.request({ host: '127.0.0.1', port: server.port, method: 'POST', path: '/api/mcp', headers }, (res) => {
       const pieces = [];
       res.setEncoding('utf8');
-      res.on('data', (text) => pieces.push({ ms: Date.now() - started, text }));
+      res.on('data', (text) => pieces.push({ ms: performance.now() - started, text }));
       res.on('error', reject);
       res.on('end', () => {
         const text = pieces.map((p) => p.text).join('');
@@ -347,7 +347,7 @@ function streamCall(server, name, args, meta) {
         } catch {
           /* an error */
         }
-        resolve({ status: res.statusCode, type: res.headers['content-type'], ms: Date.now() - started, pieces, frames, messages, answer, data });
+        resolve({ status: res.statusCode, type: res.headers['content-type'], ms: performance.now() - started, pieces, frames, messages, answer, data });
       });
     });
     req.on('error', reject);
@@ -381,8 +381,6 @@ test('a wait without progress notifications gets keep-alive comments on its stre
   assert.ok(comments.length >= 5, `keep-alive comments while the agent worked: ${comments.length}`);
   for (const f of comments) assert.match(f, /^: ?keepalive$/, 'a keep-alive is a comment line on its own, never inside a message');
   for (const f of r.frames.filter((x) => !x.startsWith(':'))) assert.match(f, /^event: message\ndata: \{.*\}$/, 'every message is whole');
-  const quiet = Math.max(...r.pieces.map((p, i) => p.ms - (i ? r.pieces[i - 1].ms : 0)));
-  assert.ok(quiet < KEEP_ALIVE_MS * 10, `the stream was never quiet for long: at most ${quiet} ms`);
   assert.ok(r.frames.at(-1).startsWith('event: message'), 'the answer is the last thing on the stream');
   if (r.data.status === 'done') {
     assert.match(r.data.reply, /^Echo \d+: quiet$/);
@@ -419,6 +417,10 @@ test('a wait without progress notifications that the server cuts short says so, 
     `Waited ${SILENT_MAX_WAIT} of the 600 seconds asked for: without progress notifications a call waits at most ${SILENT_MAX_WAIT} seconds. The agent keeps working.`
   );
   assert.ok(r.frames.filter((f) => f.startsWith(':')).length >= 10, 'keep-alive comments all along');
+  // The six-second wait leaves room for runner delays while still catching a stream that goes quiet for half the wait.
+  const maxQuietMs = 3_000;
+  const quiet = Math.max(...r.pieces.map((p, i) => p.ms - (i ? r.pieces[i - 1].ms : 0)));
+  assert.ok(quiet < maxQuietMs, `longest gap between stream chunks: ${Math.round(quiet)} ms (limit ${maxQuietMs} ms)`);
 
   // A client that asks for progress waits as long as it asked, and gets no such note.
   const followed = await streamCall(waits, 'wait_for_reply', { ticket: r.data.ticket, wait_seconds: 1 }, { progressToken: 'p1' });
