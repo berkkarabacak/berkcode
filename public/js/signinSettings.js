@@ -50,9 +50,7 @@ function serviceRow({ key, id, name, description, hint }, info) {
     links = test + change;
   } else if (info?.on) {
     words = 'Ready';
-    if (key === 'mail') links = test;
-    if (key === 'google') links = `${divider}<span>only for Google accounts you add</span>`;
-    links += change;
+    links = key === 'mail' ? test + change : change;
   }
   const state = `<div class="signin-method-state ${stateClass}" id="${id}-state">
     ${problem ? '' : dot}<span class="signin-state-words">${words}</span>${links}</div>

@@ -255,7 +255,7 @@ test('the settings rows show the right states, controls and descriptions', async
   assert.match(configured.rows.github.innerHTML, />Off<\/span>/);
   assert.match(configured.rows.github.innerHTML, /role="switch"[^>]+aria-label="Sign in with GitHub"[^>]+aria-describedby="setting-github-signin-description github-signin-state"/);
   assert.doesNotMatch(configured.rows.github.innerHTML, /checked/);
-  assert.match(configured.rows.google.innerHTML, />Ready<\/span>.*only for Google accounts you add/s);
+  assert.match(configured.rows.google.innerHTML, />Ready<\/span><span class="signin-state-action"><span class="signin-state-divider" aria-hidden="true">·<\/span><button[^>]*>Change setup<\/button>/);
   assert.match(configured.rows.google.innerHTML, /role="switch"[^>]+ checked/);
   assert.match(configured.rows.mail.innerHTML, /links go out from <b>mailer@example.com<\/b>\./);
   assert.match(configured.rows.mail.innerHTML, />Ready<\/span>.*Send me a test.*Change setup/s);
