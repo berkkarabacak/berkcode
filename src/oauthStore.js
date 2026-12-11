@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { InvalidGrantError, InvalidScopeError, InvalidTargetError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { db, now, transaction } from './db.js';
+import { SERVER_MODE } from './serverMode.js';
 
 export const tokenHash = (value) => crypto.createHash('sha256').update(value).digest('hex');
 export const randomCredential = () => crypto.randomBytes(32).toString('base64url');
@@ -22,9 +23,10 @@ export const makerOf = (id, name, role) => id == null ? null : { id: Number(id),
 /**
  * A token or app connection never does more than the person who made it may do now: it works only while they are an
  * owner (only owners make them), as a signed-in browser takes its person's current role. One whose maker was not kept
- * keeps working. role: the maker's role now, null if they are gone.
+ * (id null) keeps working; a row read without its created_by (undefined) does not. role: the maker's role now, null if
+ * they are gone.
  */
-export const makerMayUse = (id, role) => id == null || role === 'owner';
+export const makerMayUse = (id, role) => id === null || role === 'owner';
 
 export function getOAuthClient(id) {
   const row = db.prepare('SELECT metadata FROM oauth_clients WHERE id = ?').get(id);
@@ -76,6 +78,8 @@ export function finishConsent(request, sessionHash, { allow, write }) {
     const code = randomCredential();
     // The owner who approves: the code carries them to the app connection it becomes (none in the desktop version).
     const approvedBy = db.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').get(sessionHash)?.user_id ?? null;
+    // The web version keeps who approved every connection, so one nobody could remove later is refused.
+    if (approvedBy === null && SERVER_MODE) return pending;
     db.prepare(`INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, resource, challenge, scope, expires_at, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(tokenHash(code), pending.client_id, pending.redirect_uri, pending.resource,
       pending.challenge, write && new URL(pending.resource).pathname === '/api/mcp' ? 'read write' : 'read', at + CODE_MS, approvedBy);

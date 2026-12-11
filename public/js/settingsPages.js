@@ -168,7 +168,7 @@ function claudeCodePage({ serverMode, publicUrl, port, settings }) {
  * known for the ones made before Subcrew kept it. made: "Made" or "Connected".
  */
 export function madeByText(made, maker) {
-  if (!maker) return ` · Who ${made === 'Made' ? 'made' : 'connected'} it was not kept then`;
+  if (!maker) return ` · Who ${made === 'Made' ? 'made' : 'connected'} it is not known`;
   if (!maker.role) return ' by someone who was removed · Not working';
   return maker.role === 'owner' ? ` by ${maker.name}` : ` by ${maker.name} · Not working while ${maker.name} is a Member`;
 }

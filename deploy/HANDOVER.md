@@ -264,6 +264,10 @@ checks (the "CI" workflow) is brought to this server by itself.
   - Going back to a version without the activity log (before December 2026) is safe as well: its tables and the
     triggers that time the queue stay in the database and the older version ignores them. When the newer version runs
     again, it fills in the daily history of the last 35 days; the days in between have no step times.
+  - Going back to a version from before 12 December 2026 (before access tokens and app connections kept who made
+    them): removing a person there leaves what they made working, and what is made there keeps no maker. When the
+    newer version runs again, it stops and deletes those of removed people on their next use. Under Settings → Claude
+    Code, remove any that say "Who made it is not known" and that nobody recognises.
 - **Changing a setting:** run `deploy/run.sh` with it, for example `CPUS=2 MEMORY=3g /opt/agent-runner/deploy/run.sh`;
   it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).

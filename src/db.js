@@ -352,8 +352,8 @@ if (addColumnIfMissing('users', 'email_proven_at', 'TEXT')) {
 addColumnIfMissing('reset_links', 'emailed', 'INTEGER NOT NULL DEFAULT 0');
 // Who made each access token and app connection (the owner who approved it; the code carries it from the approval to
 // the connection): a person's id. Removing that person deletes them (src/accountRoutes.js), and they work only while
-// that person is an owner (src/auth.js, src/oauthStore.js). Empty for the ones made before this was kept, and in the
-// desktop version, which has no people: those keep working, and Settings says it is not known who made them.
+// that person is an owner (src/auth.js, src/oauthStore.js). Empty for the ones made before this was kept (the web
+// version's Settings says who made them is not known) and in the desktop version, which has no people: those keep working.
 for (const table of ['access_tokens', 'oauth_codes', 'oauth_grants']) addColumnIfMissing(table, 'created_by', 'INTEGER');
 addColumnIfMissing('projects', 'created_by_user_id', 'INTEGER');
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');

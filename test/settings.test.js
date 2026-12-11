@@ -102,8 +102,8 @@ test('Claude Code’s lists say who made each access token and app connection, a
   assert.equal(madeByText('Connected', { ...owner, role: 'member' }), ' by Ayşe · Not working while Ayşe is a Member');
   assert.equal(madeByText('Made', { id: 2, name: null, role: null }), ' by someone who was removed · Not working');
   // Made before Subcrew kept who made them (src/db.js created_by): an owner removes any they do not know.
-  assert.equal(madeByText('Made', null), ' · Who made it was not kept then');
-  assert.equal(madeByText('Connected', null), ' · Who connected it was not kept then');
+  assert.equal(madeByText('Made', null), ' · Who made it is not known');
+  assert.equal(madeByText('Connected', null), ' · Who connected it is not known');
 });
 
 test('Claude Code’s lists show who made each one in the web version only (the desktop version has no people)', async (t) => {
@@ -131,7 +131,7 @@ test('Claude Code’s lists show who made each one in the web version only (the 
   const onDesktop = show(desktop);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(inWeb['#connected-app-list'].innerHTML, /View and change · Connected [^<]+ by Ayşe · Not working while Ayşe is a Member · Not used yet/);
-  assert.match(inWeb['#token-list'].innerHTML, /Old script[\s\S]*?Made [^<]+ · Who made it was not kept then · Not used yet · 0 sessions started/);
+  assert.match(inWeb['#token-list'].innerHTML, /Old script[\s\S]*?Made [^<]+ · Who made it is not known · Not used yet · 0 sessions started/);
   assert.match(inWeb['#token-list'].innerHTML, /New script[\s\S]*?Made [^<]+ by Alex Morgan · Not used yet · 3 sessions started/);
   for (const list of ['#connected-app-list', '#token-list']) {
     assert.match(onDesktop[list].innerHTML, /Not used yet/);

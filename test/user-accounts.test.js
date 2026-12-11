@@ -26,7 +26,7 @@ process.env.RUNNER_PUBLIC_URL = ORIGIN;
 const { app } = await import('../src/server.js');
 const { db: routeDb, now } = await import('../src/db.js');
 const auth = await import('../src/auth.js');
-const { tokenHash } = await import('../src/oauthStore.js');
+const { makerMayUse, tokenHash } = await import('../src/oauthStore.js');
 const {
   MEMBER_WRITE_ROUTES, OWNER_ONLY_WRITE_ROUTES, PUBLIC_WRITE_ROUTES, routeIn,
 } = await import('../src/memberLimits.js');
@@ -750,10 +750,13 @@ test('a token or app connection works only while its maker is an owner; older on
   const makeThem = async (role) => assert.equal((await call(web, 'PATCH', `/api/people/${owner.id}`, {
     cookie: main.cookie, body: { role },
   })).status, 200);
+  const v1Status = async (bearer) => (await call(web, 'GET', '/api/v1/projects', { headers: { Authorization: `Bearer ${bearer}` } })).status;
+  let olderId = '';
   try {
     // A Member may not use /api/mcp, so nothing they made as an owner does either. Settings still lists it.
     await makeThem('member');
     assert.equal(await mcpStatus(token.token), 401);
+    assert.equal(await v1Status(token.token), 401);
     assert.equal(await mcpStatus(app.access_token), 401);
     assert.equal((await refreshApp(app)).json.error, 'invalid_grant');
     assert.equal((await exchangeCode(code)).json.error, 'invalid_grant');
@@ -763,6 +766,7 @@ test('a token or app connection works only while its maker is an owner; older on
     // As an owner again, they all work again.
     await makeThem('owner');
     assert.equal(await mcpStatus(token.token), 200);
+    assert.equal(await v1Status(token.token), 200);
     assert.equal(await mcpStatus(app.access_token), 200);
     const refreshed = await refreshApp(app);
     assert.equal(refreshed.status, 200, refreshed.text);
@@ -773,6 +777,15 @@ test('a token or app connection works only while its maker is an owner; older on
     withDb(web, (db) => db.prepare('UPDATE access_tokens SET created_by = NULL WHERE id = ?').run(token.id));
     assert.equal(await mcpStatus(token.token), 200);
     assert.equal(madeByOf((await call(web, 'GET', '/api/access-tokens', { cookie: main.cookie })).json, token.id), null);
+    // The same for an app connection: it keeps working and refreshing.
+    const older = await connectApp(owner.cookie);
+    olderId = withDb(web, (db) => db.prepare('UPDATE oauth_grants SET created_by = NULL WHERE access_hash = ? RETURNING id')
+      .get(tokenHash(older.access_token)).id);
+    assert.equal(await mcpStatus(older.access_token), 200);
+    const refreshedOlder = await refreshApp(older);
+    assert.equal(refreshedOlder.status, 200, refreshedOlder.text);
+    assert.equal(await mcpStatus(refreshedOlder.json.access_token), 200);
+    assert.equal(madeByOf((await call(web, 'GET', '/api/connected-apps', { cookie: main.cookie })).json, olderId), null);
 
     // Its maker is gone but it is still here (an older version of Subcrew removed them): it stops and goes, on its
     // next use or refresh.
@@ -789,9 +802,33 @@ test('a token or app connection works only while its maker is an owner; older on
     await call(web, 'DELETE', `/api/people/${owner.id}`, { cookie: main.cookie, body: {} });
     withDb(web, (db) => {
       db.prepare('DELETE FROM access_tokens WHERE id = ?').run(token.id);
-      db.prepare('DELETE FROM oauth_grants WHERE created_by = 999999').run();
+      db.prepare('DELETE FROM oauth_grants WHERE created_by = 999999 OR id = ?').run(olderId);
     });
   }
+});
+
+test('the web version makes no access token or app connection that nobody could remove later', async () => {
+  // A browser signed in as an owner without a person: only an older version of Subcrew makes one, and the next start
+  // joins it to the main owner. Nothing it made would have a maker, so it may not make a token or connect an app.
+  const browser = crypto.randomBytes(32).toString('base64url');
+  withDb(web, (db) => db.prepare(`INSERT INTO sessions(token_hash, created_at, last_seen, expires_at, ip, user_agent, role, user_id)
+    VALUES (?, ?, ?, ?, '', '', 'owner', NULL)`).run(tokenHash(browser), now(), now(), new Date(Date.now() + 86_400_000).toISOString()));
+  const cookie = `${auth.SESSION_COOKIE}=${browser}`;
+  const withoutMaker = () => withDb(web, (db) => ['access_tokens', 'oauth_codes', 'oauth_grants']
+    .map((table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE created_by IS NULL`).get().n));
+  const before = withoutMaker();
+  try {
+    const made = await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Nobody’s script' } });
+    assert.equal(made.status, 403, made.text);
+    assert.equal(made.json.error, 'Sign in again to make an access token.');
+    assert.equal(await approveApp(cookie), null, 'the app gets access_denied instead of a code');
+    assert.deepEqual(withoutMaker(), before);
+  } finally {
+    withDb(web, (db) => db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(browser)));
+  }
+  // Only a row that says it has no maker counts as one: a row read without its maker does not work.
+  assert.equal(makerMayUse(null, null), true);
+  assert.equal(makerMayUse(undefined, undefined), false);
 });
 
 test('sign-up modes open only on purpose and limit five new accounts per address per hour', async () => {

@@ -653,6 +653,8 @@ export function mountAuth(app) {
 export function mountAccessTokenSettings(app) {
   app.get('/api/access-tokens', requireBrowser, requireOwner, (req, res) => res.json(listAccessTokens()));
   app.post('/api/access-tokens', requireBrowser, requireOwner, (req, res) => {
+    // The web version keeps who made every token, so one nobody could remove later is refused.
+    if (SERVER_MODE && req.session.user_id == null) return res.status(403).json({ error: 'Sign in again to make an access token.' });
     try {
       res.set('Cache-Control', 'no-store').json(createAccessToken(req.body?.name, req.session.user_id));
     } catch (err) {
