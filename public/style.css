@@ -994,6 +994,32 @@ a.signin-btn { text-decoration: none; }
 .signin-dot.kimi { background: var(--agent-kimi); }
 .signin-dot.antigravity { background: var(--agent-antigravity); }
 .signin-dot.openrouter { background: var(--agent-openrouter); }
+/* The links under the sign-in form, and the public About and Privacy pages (Google's sign-in screen links to both). */
+.signin-legal { display: flex; justify-content: center; gap: 16px; font-size: 13px; margin: 10px 0 0; }
+.signin-legal a, .doc-foot a { color: var(--faint); text-decoration: none; }
+.signin-legal a:hover, .doc-foot a:hover { color: var(--text); text-decoration: underline; }
+.doc-shell { min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); padding: 30px clamp(24px, 3.5vw, 48px) 26px; }
+.doc-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.doc-brand { color: var(--text); text-decoration: none; }
+.doc-links { display: flex; gap: 20px; font-size: 14px; }
+.doc-links a, .doc-main a { color: var(--accent-dark); font-weight: 600; text-decoration: none; }
+.doc-links a:hover, .doc-main a:hover { text-decoration: underline; }
+.doc-main { flex: 1; width: 100%; max-width: 680px; margin: 0 auto; padding: 75px 0 10px; }
+.doc-main h2 { font: 500 21px/1.3 var(--serif); letter-spacing: -.2px; margin: 34px 0 8px; }
+.doc-main p, .doc-main li { color: var(--muted); font-size: 15px; line-height: 1.6; }
+.doc-main p { margin: 0 0 12px; }
+.doc-main ul { margin: 0 0 12px; padding-left: 20px; display: flex; flex-direction: column; gap: 7px; }
+.doc-main b { color: var(--text); font-weight: 650; }
+.doc-main .signin-say { font-size: 22px; line-height: 28px; margin-bottom: 14px; }
+.doc-main .signin-lead { margin-bottom: 20px; }
+.doc-main .doc-date { font-size: 13px; color: var(--faint); margin: -2px 0 18px; }
+.doc-actions { max-width: 384px; margin-top: 26px; }
+.doc-main a.signin-btn { color: var(--accent-ink); text-decoration: none; }
+.doc-foot { width: 100%; max-width: 680px; margin: 40px auto 0; padding-top: 16px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 18px; font-size: 13px; }
+@media (max-width: 1023px) {
+  .doc-shell { padding: 22px 24px 26px; }
+  .doc-main { padding-top: 52px; }
+}
 
 @media (min-width: 1024px) and (max-width: 1200px) {
   .signin-window-top { gap: 7px; padding-inline: 12px; font-size: 13px; }
