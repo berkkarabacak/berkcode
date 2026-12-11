@@ -1,5 +1,3 @@
-import { settingsIcon } from './icons.js';
-
 export const DEFAULT_LOGIN_OPTIONS = Object.freeze({
   main_owner_needs_email: false,
   demo: false,
@@ -143,6 +141,9 @@ const icons = {
   play: lineIcon('<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m10.5 8 4 2.5-4 2.5Z"/><path d="M8 20.5h8"/>'),
   user: lineIcon('<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>'),
   mail: lineIcon('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/>'),
+  mailCheck: lineIcon('<path d="M22 13V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h8"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/><path d="m16 19 2 2 4-4"/>'),
+  laptop: lineIcon('<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/>'),
+  info: lineIcon('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4m0-4h.01"/>'),
 };
 export const signInIcon = (name) => icons[name];
 
@@ -301,19 +302,19 @@ export function checkEmailHtml({ options = DEFAULT_LOGIN_OPTIONS, email, purpose
  */
 export function signInLinkHtml({ email, error = null, linkNeedsPassword = false, linkOpenElsewhere = false }) {
   if (linkOpenElsewhere) {
-    return `<span class="signin-bigmark">${settingsIcon('laptop')}</span>
+    return `<span class="signin-bigmark">${icons.laptop}</span>
       <h1 class="signin-title">Open this link on your computer</h1>
       <p class="signin-lead">This link works only in the browser where you use Subcrew. Open your email there and click the link again. It still works for 15 minutes.</p>
-      <p class="signin-hint">${settingsIcon('info')}Nothing was changed.</p>`;
+      <p class="signin-hint">${icons.info}Nothing was changed.</p>`;
   }
   if (linkNeedsPassword) {
-    return `<span class="signin-bigmark">${settingsIcon('mail-check')}</span>
+    return `<span class="signin-bigmark">${icons.mailCheck}</span>
       <h1 class="signin-title">Confirm your email</h1>
       <p class="signin-lead">Type your Subcrew password once more to confirm <b>${esc(email)}</b>. We ask twice to keep your account safe.</p>
       <form id="link-form">
         ${errorAlert(error)}
         ${passwordField({ label: 'Your Subcrew password', bad: error?.status === 400 || error?.status === 429, describedBy: 'confirm-link-hint' })}
-        <p class="signin-hint" id="confirm-link-hint">${settingsIcon('info')}Not a Gmail, Google or app password.</p>
+        <p class="signin-hint" id="confirm-link-hint">${icons.info}Not a Gmail, Google or app password.</p>
         <button class="signin-btn primary" type="submit">Confirm my email</button>
       </form>`;
   }

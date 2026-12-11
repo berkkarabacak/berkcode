@@ -261,10 +261,11 @@ export function mountAccountRoutes(app) {
     const user = userById(link.user_id);
     if (!user) throw httpError(404, SIGN_IN_LINK_ERROR);
     const needsPassword = mainOwnerUnproven(user);
-    res.set('Cache-Control', 'no-store').json({
-      email: user.email,
-      ...(needsPassword && { needs_password: true, ...(!signedInAs(req, user) && { open_elsewhere: true }) }),
-    });
+    res.set('Cache-Control', 'no-store');
+    if (needsPassword && !signedInAs(req, user)) {
+      return res.json({ needs_password: true, open_elsewhere: true });
+    }
+    return res.json({ email: user.email, ...(needsPassword && { needs_password: true }) });
   }));
 
   // The link opens a page with a button, so a mail scanner that only opens links can't use it up.

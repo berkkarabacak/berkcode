@@ -32,7 +32,7 @@ const passwordRow = `<div class="setting-row signin-method">
 function serviceRow({ key, id, name, description, hint }, info) {
   const change = `<button class="linklike" type="button" data-signin-setup="${key}">Change setup</button>`;
   const test = '<button class="linklike" type="button" data-signin-test>Send me a test</button>';
-  const from = key === 'mail' && info?.on ? info.from || info.user : '';
+  const from = key === 'mail' && info?.ready ? `<b>${esc(info.from || info.user)}</b>` : '';
   const problem = key === 'mail' && info?.on && info.last_problem?.reason;
   const stateClass = problem ? 'failed' : info?.on ? 'ready' : 'off';
   let words = 'Loading…';
@@ -45,7 +45,7 @@ function serviceRow({ key, id, name, description, hint }, info) {
     links = divider + change;
   } else if (problem) {
     words = `<b>Last email failed:</b> ${esc(problem)}`;
-    links = divider + change;
+    links = divider + test + divider + change;
   } else if (info?.on) {
     words = 'Ready';
     if (key === 'mail') links = divider + test;
@@ -58,7 +58,10 @@ function serviceRow({ key, id, name, description, hint }, info) {
   const control = info?.ready
     ? switchControl(`data-signin-switch="${key}" aria-label="${name}" aria-describedby="setting-${id}-description ${id}-state"`, info.on)
     : info ? `<button type="button" data-signin-setup="${key}" aria-label="Set up ${name}" aria-describedby="${id}-state">Set up</button>` : '';
-  return `${methodText(serviceIcon(key), name, from ? `Invites and “Forgot password?” links go out from <b>${esc(from)}</b>.` : description, state, id)}
+  const detail = !from ? description : info.on
+    ? `Invites and “Forgot password?” links go out from ${from}.`
+    : `Turn it on to send invites and “Forgot password?” links from ${from}.`;
+  return `${methodText(serviceIcon(key), name, detail, state, id)}
     <div class="setting-control">${control}</div>`;
 }
 
@@ -72,6 +75,7 @@ export function signInSettingsPage() {
   const [github, google, mail] = services;
   return `<div id="signin-settings">
     <div id="signin-email-card"></div>
+    <span id="signin-resend-status" class="sr-only" role="status" aria-live="polite"></span>
     <div id="signin-settings-message" class="field-msg bad" role="status"></div>
     ${settingsSection('Ways to sign in', passwordRow + rowShell(github) + rowShell(google))}
     ${settingsSection('Emails', rowShell(mail) + '<p id="signin-setup-tip" class="settings-note" hidden>Each “Set up” shows the steps one by one, with a button that opens the right page.</p>')}
@@ -83,7 +87,7 @@ function cardHtml(sent) {
     <span class="signin-card-icon">${settingsIcon(sent ? 'mail' : 'mail-check')}</span>
     <div class="signin-card-text"><b>${sent ? `Link sent to ${esc(sent.email)}` : 'Confirm your email'}</b>
       <span>${sent ? openEmail : 'Then Subcrew can email you a link if you ever forget your Subcrew password.'}</span></div>
-    ${sent ? '<button type="button" data-signin-confirm>Send a new link</button><span class="sr-only" role="status" aria-live="polite"></span>'
+    ${sent ? '<button type="button" data-signin-confirm>Send a new link</button>'
       : '<button type="button" class="primary" data-signin-confirm>Confirm my email</button>'}
   </div>`;
 }
@@ -116,7 +120,7 @@ function sentHtml(email) {
     <p class="signin-dialog-lead">We sent a link to <b>${esc(email)}</b>.
       <span class="signin-open-desktop">${openEmail}</span>
       <span class="signin-open-phone">Open your email in a new tab of this browser, not in the Gmail app, and tap the link within 15 minutes.</span></p>
-    <p class="signin-sent-note"><span class="signin-open-desktop">It won’t work from your phone or another browser. </span>Nothing came? Look in Spam, or send a new link in 45 seconds.</p>
+    <p class="signin-sent-note"><span class="signin-open-desktop">It won’t work from your phone or another browser. </span><span class="signin-open-phone">It won’t work in the Gmail app or another browser. </span>Nothing came? Look in Spam, or send a new link in 45 seconds.</p>
     <div class="signin-dialog-actions"><button type="button" class="primary" data-signin-close autofocus>OK</button></div>`;
 }
 
@@ -164,6 +168,7 @@ function writeSent(storage, sent) {
 export function wireSignInSettings(root, { request = api, notify = toast, me = null, storage, onAccountSaved } = {}) {
   const page = $('#signin-settings', root);
   const card = $('#signin-email-card', page);
+  const resendStatus = $('#signin-resend-status', page);
   const rowViews = new Map(services.map((service) => [service.key, { service, element: $(`#setting-${service.id}`, page) }]));
   let data;
   let sent = readSent(storage);
@@ -174,6 +179,14 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
   let testing = false;
   let sending = false;
   let closeSentDialog;
+  let confirmationStatus;
+  let waitingToResend = false;
+
+  function announceResend(text) {
+    // The settings page is inert while the native dialog is open.
+    const region = confirmationStatus?.isConnected ? confirmationStatus : resendStatus;
+    region.textContent = text;
+  }
 
   function setSent(next) {
     sent = next;
@@ -191,15 +204,17 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
       card.innerHTML = html;
       cardMarkup = html;
     }
-    if (!visible || !current) return;
+    if (!visible || !current) {
+      waitingToResend = false;
+      return;
+    }
     const button = $('[data-signin-confirm]', card);
     const wait = Math.max(0, Math.ceil((current.resendAt - Date.now()) / 1000));
     const label = wait ? `Send a new link in ${wait} s` : 'Send a new link';
     button.disabled = Boolean(wait);
-    if (button.textContent !== label) {
-      button.textContent = label;
-      $('[role="status"]', card).textContent = label;
-    }
+    if (button.textContent !== label) button.textContent = label;
+    if (waitingToResend && !wait) announceResend('You can send a new link now');
+    waitingToResend = Boolean(wait);
     const next = Math.max(0, current.expiresAt - Date.now());
     timer = setTimeout(renderCard, wait ? Math.min(next, 1000) : next);
     timer.unref?.();
@@ -313,7 +328,11 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
   }
 
   function showConfirmation() {
-    const { dialog, close } = showDialog(page, confirmHtml(me.email), () => $('[data-signin-confirm]', card) ?? $('h1', root));
+    const { dialog, close } = showDialog(page, `<div data-signin-confirm-content>${confirmHtml(me.email)}</div>
+      <span data-signin-confirm-status class="sr-only" role="status" aria-live="polite"></span>`,
+    () => $('[data-signin-confirm]', card) ?? $('h1', root));
+    confirmationStatus = $('[data-signin-confirm-status]', dialog);
+    const content = $('[data-signin-confirm-content]', dialog);
     const form = $('form', dialog);
     const password = form.elements.current_password;
     const eye = $('[data-signin-eye]', dialog);
@@ -351,9 +370,12 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
         setSent({ id: me.id, email: me.email, at, expiresAt: Date.parse(answer.expires_at) || at + LINK_DURATION,
           resendAt: Date.now() + (answer.wait ?? RESEND_SECONDS) * 1000 });
         renderCard();
-        closeSentDialog = close;
-        dialog.innerHTML = sentHtml(me.email);
-        $('button[autofocus]', dialog)?.focus();
+        if (dialog.isConnected) {
+          closeSentDialog = close;
+          content.innerHTML = sentHtml(me.email);
+          $('button[autofocus]', dialog)?.focus();
+        }
+        announceResend(`Link sent to ${me.email}.`);
         await refreshMail();
       } catch (error) {
         if (savingEmail && error.status !== 429 && !/password/i.test(error.message)) emailError.textContent = error.message;

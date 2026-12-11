@@ -66,6 +66,7 @@ export const siteHost = () => {
 };
 
 let lastMailAttempt;
+let mailAttemptGeneration = 0;
 
 function lastMailProblem() {
   if (lastMailAttempt === undefined) {
@@ -111,13 +112,14 @@ function rememberMailAttempt(ok, reason = '') {
 
 /** Sends one email with the saved settings and records the last completed attempt. */
 export async function sendAppMail(message, config = mailConfig()) {
+  const generation = mailAttemptGeneration;
   try {
     await sendMail(config, message, { ehloName: PUBLIC_HOST ?? 'localhost' });
   } catch (error) {
-    rememberMailAttempt(false, mailProblem(error, config.host));
+    if (generation === mailAttemptGeneration) rememberMailAttempt(false, mailProblem(error, config.host));
     throw error;
   }
-  rememberMailAttempt(true);
+  if (generation === mailAttemptGeneration) rememberMailAttempt(true);
 }
 
 function settingsView() {
@@ -275,6 +277,10 @@ export function mountSignInSettings(app) {
     setSetting('mail_on', false);
     for (const key of ['smtp_user', 'smtp_password', 'smtp_from']) setSetting(key, '');
     for (const [key, value] of Object.entries(MAIL_DEFAULTS)) setSetting(key, value);
+    setSetting('mail_last_attempt', '');
+    lastMailAttempt = null;
+    // A send that started before removal cannot restore the cleared result.
+    mailAttemptGeneration++;
     return settingsView();
   }));
 

@@ -755,7 +755,7 @@ test('the main owner is emailed no link until their own email is proven: their t
   for (const cookie of [undefined, kimNow]) {
     const opened = await call(web, 'GET', `/api/login/link/${token}`, { cookie });
     assert.equal(opened.status, 200);
-    assert.equal(opened.json.open_elsewhere, true);
+    assert.deepEqual(opened.json, { needs_password: true, open_elsewhere: true });
     assert.equal(cookieNamed(opened, 'ar_session'), '');
     const refused = await call(web, 'POST', `/api/login/link/${token}`, { cookie, body: { current_password: ownerPassword } });
     assert.equal(refused.status, 403, refused.text);
@@ -838,7 +838,12 @@ test('no secret, code, token or link is in the logs, the backup or the database;
   assert.equal(fs.existsSync(path.join(data, 'github-client-secret.key')), false);
   assert.equal((await call(web, 'GET', '/api/login/options')).json.github, false);
   assert.equal((await call(web, 'GET', '/api/login/github')).headers.location, refused('off'));
+  const failedMail = await call(web, 'POST', '/api/settings/mail/test', { cookie: owner, body: { to: 'gone@example.com' } });
+  assert.equal(failedMail.status, 502);
+  assert.equal((await settings()).mail.last_problem?.ok, false);
   const mailRemoved = await call(web, 'DELETE', '/api/settings/mail', { cookie: owner, body: {} });
   assert.deepEqual(mailRemoved.json.mail, { host: 'smtp.gmail.com', port: 587, user: '', password_saved: false, password_ends: '', from: '', ready: false, on: false });
   assert.equal(fs.existsSync(path.join(data, 'smtp-password.key')), false);
+  assert.equal((await settings()).mail.last_problem, undefined);
+  assert.equal(withDb((db) => db.prepare("SELECT value FROM settings WHERE key = 'mail_last_attempt'").get().value), '');
 });

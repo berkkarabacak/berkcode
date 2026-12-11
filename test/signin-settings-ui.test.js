@@ -33,6 +33,15 @@ function element(fields = {}) {
   };
 }
 
+function liveRegion() {
+  const region = element({ announcements: [] });
+  Object.defineProperty(region, 'textContent', {
+    get: () => region.announcements.at(-1) ?? '',
+    set: (text) => region.announcements.push(text),
+  });
+  return region;
+}
+
 function fixture({ me = person, data = settings, record, sendError } = {}) {
   const calls = [];
   const notices = [];
@@ -43,21 +52,26 @@ function fixture({ me = person, data = settings, record, sendError } = {}) {
     removeItem: (key) => store.delete(key),
   };
   const resend = element();
-  const live = element();
-  const card = element({ querySelector: (selector) => selector === '[data-signin-confirm]' ? resend : live });
+  const live = liveRegion();
+  const modalLive = liveRegion();
+  const content = element();
+  const card = element({ querySelector: (selector) => selector === '[data-signin-confirm]' ? resend : null });
   const button = element();
   const passwordError = element();
   const emailError = element();
   const form = element({
     elements: { email: { value: 'New@Example.com' }, current_password: element({ value: 'fixture password' }) },
     querySelector: (selector) => ({ 'button[type="submit"]': button, '#signin-password-error': passwordError, '#signin-email-error': emailError })[selector],
-    reportValidity: () => true,
+    reportValidity() { return Boolean(this.elements.current_password.value); },
   });
   const dialog = element({
-    querySelector: (selector) => ({ form, '[data-signin-eye]': element(), 'button[autofocus]': button })[selector],
+    querySelector: (selector) => ({
+      form, '[data-signin-eye]': element(), 'button[autofocus]': button,
+      '[data-signin-confirm-status]': modalLive, '[data-signin-confirm-content]': content,
+    })[selector],
     showModal() {},
     close() {},
-    remove() { this.isConnected = false; },
+    remove() { this.isConnected = modalLive.isConnected = false; },
   });
   const testButton = element();
   const row = () => element({ querySelector: () => element() });
@@ -67,7 +81,7 @@ function fixture({ me = person, data = settings, record, sendError } = {}) {
     ownerDocument: { createElement: () => dialog },
     append() {},
     querySelector: (selector) => ({
-      '#signin-email-card': card, '#signin-settings-message': element(),
+      '#signin-email-card': card, '#signin-resend-status': live, '#signin-settings-message': element(),
       '#setting-github-signin': rows.github, '#setting-google-signin': rows.google, '#setting-mail': rows.mail,
       '#signin-setup-tip': tip, '[data-signin-test]': testButton,
     })[selector],
@@ -83,7 +97,7 @@ function fixture({ me = person, data = settings, record, sendError } = {}) {
   }
   const { load } = wireSignInSettings(root, { me, request, storage, notify: (...args) => notices.push(args) });
   const click = (match) => page.fire('click', { target: { closest: (selector) => selector === match ? testButton : null } });
-  return { load, calls, notices, store, card, live, resend, dialog, form, rows, tip, click, passwordError, setMe: (next) => { me = next; } };
+  return { load, calls, notices, store, card, live, modalLive, content, resend, dialog, form, rows, tip, click, passwordError, setMe: (next) => { me = next; } };
 }
 
 test('the confirmation card appears only for the unconfirmed main owner once the mail settings are ready', async () => {
@@ -107,12 +121,13 @@ test('confirmation keeps the sent card and countdown through a reload, expires i
   await view.form.fire('submit');
   assert.deepEqual(view.calls.filter(([method]) => method === 'POST' || method === 'PATCH'),
     [['POST', confirmUrl, { current_password: 'fixture password' }]]);
-  assert.match(view.dialog.innerHTML, /Check your email/);
-  assert.match(view.dialog.innerHTML, /not in the Gmail app, and tap the link within 15 minutes\./);
+  assert.match(view.content.innerHTML, /Check your email/);
+  assert.match(view.content.innerHTML, /not in the Gmail app, and tap the link within 15 minutes\./);
+  assert.match(view.content.innerHTML, /class="signin-open-phone">It won’t work in the Gmail app or another browser\. <\/span>Nothing came\? Look in Spam, or send a new link in 45 seconds\./);
+  assert.match(view.content.innerHTML, /class="signin-open-desktop">It won’t work from your phone or another browser\./);
   assert.match(view.card.innerHTML, /Link sent to alex@example.com/);
   assert.match(view.resend.textContent, /^Send a new link in \d+ s$/);
   assert.equal(view.resend.disabled, true);
-  assert.equal(view.live.textContent, view.resend.textContent);
   const record = JSON.parse([...view.store.values()][0]);
   assert.equal(record.email, person.email);
   assert.equal(record.expiresAt - record.at, 15 * 60_000);
@@ -134,6 +149,43 @@ test('confirmation keeps the sent card and countdown through a reload, expires i
   assert.equal(expired.store.size, 0);
 });
 
+test('the countdown changes visually and announces only when the link is sent and when resend is available', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const view = fixture();
+  await view.load();
+  await view.click('[data-signin-confirm]');
+  await view.form.fire('submit');
+  assert.match(view.dialog.innerHTML, /data-signin-confirm-status[^>]*aria-live="polite"/);
+  assert.doesNotMatch(view.card.innerHTML, /aria-live|role="status"/);
+  assert.equal(view.resend.textContent, 'Send a new link in 45 s');
+  assert.deepEqual(view.modalLive.announcements, ['Link sent to alex@example.com.']);
+  t.mock.timers.tick(1000);
+  assert.equal(view.resend.textContent, 'Send a new link in 44 s');
+  assert.deepEqual(view.modalLive.announcements, ['Link sent to alex@example.com.']);
+  view.dialog.fire('cancel');
+  t.mock.timers.tick(1000);
+  assert.equal(view.resend.textContent, 'Send a new link in 43 s');
+  assert.deepEqual(view.live.announcements, []);
+  t.mock.timers.tick(43_000);
+  assert.equal(view.resend.textContent, 'Send a new link');
+  assert.equal(view.resend.disabled, false);
+  await view.load();
+  assert.deepEqual(view.live.announcements, ['You can send a new link now']);
+});
+
+test('confirming without a Subcrew password sends no request', async () => {
+  for (const email of [person.email, null]) {
+    const view = fixture({ me: { ...person, email } });
+    await view.load();
+    const before = view.calls.length;
+    await view.click('[data-signin-confirm]');
+    assert.match(view.dialog.innerHTML, /name="current_password"[^>]+\brequired\b/);
+    view.form.elements.current_password.value = '';
+    await view.form.fire('submit');
+    assert.equal(view.calls.length, before);
+  }
+});
+
 test('confirmation saves a missing address with the Subcrew password before sending the link', async () => {
   const view = fixture({ me: { ...person, email: null } });
   await view.load();
@@ -144,7 +196,7 @@ test('confirmation saves a missing address with the Subcrew password before send
     ['PATCH', '/api/me', { email: 'New@Example.com', current_password: 'fixture password' }],
     ['POST', confirmUrl, { current_password: 'fixture password' }],
   ]);
-  assert.match(view.dialog.innerHTML, /We sent a link to <b>new@example.com<\/b>/);
+  assert.match(view.content.innerHTML, /We sent a link to <b>new@example.com<\/b>/);
   assert.match(view.card.innerHTML, /Link sent to new@example.com/);
 });
 
@@ -191,13 +243,17 @@ test('the settings rows show the right states, controls and descriptions', async
   assert.match(failed.rows.mail.innerHTML, /signin-method-state failed/);
   assert.match(failed.rows.mail.innerHTML, /Last email failed:<\/b> The mail server could not be reached\./);
   assert.match(failed.rows.mail.innerHTML, /role="switch"[^>]+ checked/);
-  assert.match(failed.rows.mail.innerHTML, /Change setup/);
-  assert.doesNotMatch(failed.rows.mail.innerHTML, /Send me a test/);
+  assert.match(failed.rows.mail.innerHTML, /Send me a test<\/button>.*·.*Change setup/s);
+  await failed.click('[data-signin-test]');
+  assert.deepEqual(failed.calls.find(([method]) => method === 'POST'), ['POST', '/api/settings/mail/test', { to: person.email }]);
 
-  const off = fixture({ data: { ...settings, mail: { ...mail, on: false, last_problem: problem } } });
-  await off.load();
-  assert.match(off.rows.mail.innerHTML, />Off<\/span>/);
-  assert.doesNotMatch(off.rows.mail.innerHTML, /Last email failed|Send me a test|checked/);
+  for (const from of ['', 'sender@example.com']) {
+    const off = fixture({ data: { ...settings, mail: { ...mail, from, on: false, last_problem: problem } } });
+    await off.load();
+    assert.ok(off.rows.mail.innerHTML.includes(`Turn it on to send invites and “Forgot password?” links from <b>${from || mail.user}</b>.`));
+    assert.match(off.rows.mail.innerHTML, />Off<\/span>.*·.*Change setup/s);
+    assert.doesNotMatch(off.rows.mail.innerHTML, /Last email failed|Send me a test|checked|Until you set this up/);
+  }
 });
 
 test('Send me a test uses the owner address, or asks for one if the owner has none', async () => {
