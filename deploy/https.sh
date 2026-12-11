@@ -12,6 +12,7 @@
 #   EMAIL=you@example.com  optional: the address for the certificate authority's expiry notices
 #   STAGING=1              a test certificate from Let's Encrypt's staging service (not trusted by browsers), to try first
 #   TLS=internal           a self-signed test certificate instead of a real one (for tests without a public address)
+#   BIND=127.0.0.1         limit HTTPS and its port 80 redirect to one IPv4 address (mainly for tests)
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,6 +23,7 @@ CADDYFILE="$(dirname "$CONFIG_FILE")/Caddyfile"
 EMAIL="${EMAIL:-}"
 STAGING="${STAGING:-}"
 TLS="${TLS:-}"
+BIND="${BIND:-}"
 # Where Caddy answers the certificate check that the server's own web server passes on (an address with another port).
 CHECK_PORT=8480
 CHECK_TEXT="Claude Agent Runner: certificate check"
@@ -45,13 +47,37 @@ if [[ "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then IP=1; fi
 SITE="$HOST"
 [ "$HTTPS_PORT" = 443 ] || SITE="$HOST:$HTTPS_PORT"
 [[ "$EMAIL" =~ ^([^[:space:]@]+@[^[:space:]@]+)?$ ]] || fail "EMAIL does not look like an e-mail address."
+if [ -n "$BIND" ]; then
+  octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  [[ "$BIND" =~ ^$octet(\.$octet){3}$ && "$BIND" != 0.0.0.0 ]] || fail "BIND must be a specific IPv4 address, for example 127.0.0.1."
+fi
 curl -fsS "http://127.0.0.1:$PORT/api/ping" >/dev/null 2>&1 || fail "The app does not answer on 127.0.0.1:$PORT. Run deploy/run.sh first."
 
 # The ports Caddy needs must be free, unless this script's own container already has them.
-if [ "$HTTPS_PORT" = 443 ]; then needed='80|443'; else needed="$HTTPS_PORT|$CHECK_PORT"; fi
 if ! docker container inspect "$NAME" >/dev/null 2>&1 && command -v ss >/dev/null 2>&1; then
-  listening="$(ss -ltnH 2>/dev/null | awk '{print $4}' || true)"
-  if grep -Eq "[:.]($needed)\$" <<<"$listening"; then
+  http_port=80
+  http_bind="$BIND"
+  if [ "$HTTPS_PORT" != 443 ]; then
+    http_port="$CHECK_PORT"
+    if [ -n "$BIND" ]; then http_bind=127.0.0.1; fi
+  fi
+  # ss prints dual-stack wildcard sockets as * on Linux. Extended output also identifies v6-only sockets.
+  conflicts="$(ss -ltnHe 2>/dev/null | awk -v https_port="$HTTPS_PORT" -v https_bind="$BIND" \
+      -v http_port="$http_port" -v http_bind="$http_bind" '
+    {
+      port = $4
+      sub(/^.*:/, "", port)
+      if (port == https_port) bind = https_bind
+      else if (port == http_port) bind = http_bind
+      else next
+      address = $4
+      sub(/:[^:]*$/, "", address)
+      sub(/%[^%]+$/, "", address)
+      if (bind == "" || address == bind || address == "0.0.0.0" || address == "*" ||
+          address == ("[::ffff:" bind "]") ||
+          ((address == "[::]" || address == "::") && /[[:space:]]v6only:0([[:space:]]|$)/)) print
+    }' || true)"
+  if [ -n "$conflicts" ]; then
     if [ "$HTTPS_PORT" = 443 ]; then
       fail "Something already listens on port 80 or 443: this server has a web server. Add the site to it, or give the address another port, for example PUBLIC_URL=https://$HOST:8443 (deploy/HANDOVER.md, section 5)."
     fi
@@ -69,9 +95,12 @@ install -d -m 755 "$(dirname "$CADDYFILE")"
   echo "{"
   echo "	admin off"
   if [ -n "$EMAIL" ]; then echo "	email $EMAIL"; fi
+  if [ -n "$BIND" ]; then echo "	default_bind $BIND"; fi
   if [ "$HTTPS_PORT" != 443 ]; then
     echo "	http_port $CHECK_PORT"
     echo "	https_port $HTTPS_PORT"
+    # Keep the certificate check on loopback when HTTPS binds another address.
+    if [ -n "$BIND" ]; then echo "	auto_https disable_redirects"; fi
   fi
   # Browsers send no name when they open an IP address, and a server behind NAT does not see its public address: then
   # the certificate is chosen by this name.
@@ -109,6 +138,11 @@ install -d -m 755 "$(dirname "$CADDYFILE")"
     echo "	bind 127.0.0.1"
     echo "	respond \"$CHECK_TEXT\" 404"
     echo "}"
+  elif [ -n "$BIND" ]; then
+    # Declare the HTTP site so Caddy's automatic redirect inherits default_bind.
+    echo
+    echo "http:// {"
+    echo "}"
   fi
 } >"$CADDYFILE.tmp"
 chmod 644 "$CADDYFILE.tmp"
@@ -138,7 +172,7 @@ if [ "$HTTPS_PORT" != 443 ] && [ "$TLS" != internal ]; then
 fi
 
 echo "== Waiting for https://$SITE (getting the certificate can take a minute)"
-curl_tls=(--connect-to "$HOST:$HTTPS_PORT:127.0.0.1:$HTTPS_PORT")
+curl_tls=(--connect-to "$HOST:$HTTPS_PORT:${BIND:-127.0.0.1}:$HTTPS_PORT")
 note=""
 if [ "$TLS" = internal ] || [ -n "$STAGING" ]; then
   curl_tls+=(-k)
