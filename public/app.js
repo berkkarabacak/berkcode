@@ -33,7 +33,7 @@ import { accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, 
 // Sign-in and accounts, part 3: what a Member is not offered (the server refuses it anyway).
 import { isMember } from './js/people.js';
 import { updateFuel } from './js/credits.js';
-import { clearDrafts, draftsOwner, keepDraftsFor, watchDraftsOwner } from './js/drafts.js';
+import { draftsOwner, signOutClearingDrafts, watchDrafts } from './js/drafts.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -110,8 +110,9 @@ function parseProgress(content) {
 
 let stateRequest = 0;
 let accountPromptShown = false;
-// The web version: whose page this is. Someone else signing in here (another tab) starts the page again.
-let pageOwner = null;
+// The web version: whose page this is (js/drafts.js). A sign-out or someone else signing in on this browser, here or in
+// another tab, starts the page again.
+const seeDraftsOwner = watchDrafts({ restart: () => location.reload(), forget: () => { state.drafts = {}; } });
 async function refreshState() {
   const request = ++stateRequest;
   const s = await api('GET', '/api/state');
@@ -133,16 +134,9 @@ async function refreshState() {
   state.guest = Boolean(s.guest);
   document.body.classList.toggle('guest-mode', state.guest);
   state.me = s.me ?? null;
-  if (state.serverMode) {
-    // Unsent messages kept in this browser are only for the person signed in (js/drafts.js): anyone else's go now.
-    const owner = draftsOwner(state);
-    if (pageOwner && owner !== pageOwner) return location.reload();
-    if (keepDraftsFor(owner)) state.drafts = {};
-    if (!pageOwner) {
-      pageOwner = owner;
-      watchDraftsOwner(owner, () => location.reload());
-    }
-  }
+  // Unsent messages kept in this browser are only for the person signed in (js/drafts.js): anyone else's go now, and
+  // someone else signed in since this page opened starts it again.
+  if (state.serverMode && !seeDraftsOwner(draftsOwner(state))) return;
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0, openai: s.openai_projects ?? 0 };
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
@@ -3026,9 +3020,8 @@ $('#side-account').addEventListener('click', (e) => {
     ...(settingsAvailable(SETTINGS_PAGES.help, state) ? [{ label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } }] : []),
   ];
   if (state.serverMode) items.push({ label: 'Sign out', icon: 'sign-out', run: async () => {
-    await fetch('/api/logout', { method: 'POST' }).catch(() => {});
-    // After the sign-in has ended, so this browser's other tabs start again at the sign-in page (js/drafts.js).
-    clearDrafts();
+    // Removes the unsent messages this browser keeps around ending the sign-in; its other tabs start again (js/drafts.js).
+    await signOutClearingDrafts(() => fetch('/api/logout', { method: 'POST' }));
     location.href = '/login';
   } });
   openMenu(e.currentTarget, items, { above: true, align: 'left', onClose: menuClosed });

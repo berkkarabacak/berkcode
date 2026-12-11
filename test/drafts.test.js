@@ -1,10 +1,12 @@
 // Unsent messages kept in the browser (public/js/drafts.js) are only for the person signed in: signing out removes
 // them, and so does someone else opening Subcrew on the same browser. The Privacy page (public/privacy.html) says so.
+// The tests run in order: the page's own state (mayKeepDrafts) changes as they go.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  clearDrafts, DRAFT_PREFIX, DRAFTS_OF, draftsChecked, draftsOwner, keepDraftsFor, SIGNED_OUT, watchDraftsOwner,
+  clearDrafts, DRAFT_PREFIX, DRAFTS_OF, draftsOwner, keepDraftsFor, mayKeepDrafts, removeDrafts, SIGNED_OUT,
+  signOutClearingDrafts, watchDrafts,
 } from '../public/js/drafts.js';
 
 // Windows checkouts may have CRLF line ends.
@@ -23,9 +25,18 @@ function fakeStorage(entries = {}) {
   };
 }
 
+/** A stand-in for the page's window: other tabs' storage changes arrive through `fire`. */
+function fakeWindow() {
+  const listeners = [];
+  return {
+    addEventListener: (type, listener) => { assert.equal(type, 'storage'); listeners.push(listener); },
+    fire: (event) => listeners.forEach((listener) => listener(event)),
+  };
+}
+
 test('signing out removes every unsent message and keeps the look and the layout', () => {
-  // A page shows no kept text before it has checked whose it is (chat.js asks this).
-  assert.equal(draftsChecked(), false);
+  // A page reads and saves no kept text before it has checked whose it is (chat.js asks this).
+  assert.equal(mayKeepDrafts(), false);
   const storage = fakeStorage({
     'draft:3:abc': 'half a message', 'draft:7:new': 'another one', [DRAFTS_OF]: 'person:2',
     theme: 'dark', 'runner.projectPanel.tab': 'files', 'subcrew-people-note-closed': '1',
@@ -34,13 +45,37 @@ test('signing out removes every unsent message and keeps the look and the layout
   assert.deepEqual(Object.fromEntries(storage.map), {
     theme: 'dark', 'runner.projectPanel.tab': 'files', 'subcrew-people-note-closed': '1', [DRAFTS_OF]: SIGNED_OUT,
   });
+  // Removing alone leaves whose they are.
+  storage.setItem('draft:3:abc', 'again');
+  removeDrafts(storage);
+  assert.equal(storage.getItem('draft:3:abc'), null);
+  assert.equal(storage.getItem(DRAFTS_OF), SIGNED_OUT);
+});
+
+test('both Sign out buttons remove them before and after the sign-in ends', async () => {
+  const storage = fakeStorage({ [DRAFTS_OF]: 'person:1', 'draft:1:new': 'mine', theme: 'dark' });
+  let endedSignIn = 0;
+  await signOutClearingDrafts(async () => {
+    // Already gone if the page closes now; the mark still names the person, so other tabs stay put until it has ended.
+    assert.equal(storage.getItem('draft:1:new'), null);
+    assert.equal(storage.getItem(DRAFTS_OF), 'person:1');
+    // Meanwhile another tab still open saves its message box.
+    storage.setItem('draft:1:other', 'typed in another tab');
+    endedSignIn++;
+  }, storage);
+  assert.equal(endedSignIn, 1);
+  assert.deepEqual(Object.fromEntries(storage.map), { theme: 'dark', [DRAFTS_OF]: SIGNED_OUT });
+  // The sign-out request failing (offline) still clears this browser.
+  storage.setItem('draft:2:new', 'typed offline');
+  await signOutClearingDrafts(async () => { throw new Error('offline'); }, storage);
+  assert.deepEqual(Object.fromEntries(storage.map), { theme: 'dark', [DRAFTS_OF]: SIGNED_OUT });
 });
 
 test('the unsent messages kept are only for the person signed in', () => {
   const storage = fakeStorage({ 'draft:3:abc': 'kept from before' });
   // Ones kept before the mark existed stay for whoever opens Subcrew first.
   assert.equal(keepDraftsFor('person:1', storage), false);
-  assert.equal(draftsChecked(), true);
+  assert.equal(mayKeepDrafts(), true);
   assert.equal(storage.getItem('draft:3:abc'), 'kept from before');
   assert.equal(storage.getItem(DRAFTS_OF), 'person:1');
   // The same person again (a reload, or signing in again after the sign-in ended): nothing goes.
@@ -80,32 +115,72 @@ test('whose page it is: a person, the main owner (also with a sign-in from befor
   assert.equal(draftsOwner({ guest: true, me: null }), 'guest');
 });
 
-test('another tab’s sign-out or someone else opening Subcrew starts this page again', () => {
-  let listener;
-  const target = { addEventListener: (type, fn) => { assert.equal(type, 'storage'); listener = fn; } };
-  let restarts = 0;
-  watchDraftsOwner('person:1', () => { restarts++; }, target);
-  listener({ key: DRAFTS_OF, newValue: 'person:1' });
-  listener({ key: 'draft:1:new', newValue: 'typing in another tab' });
-  listener({ key: 'theme', newValue: 'light' });
-  assert.equal(restarts, 0);
-  listener({ key: DRAFTS_OF, newValue: SIGNED_OUT });
-  listener({ key: DRAFTS_OF, newValue: 'person:2' });
-  listener({ key: null, newValue: null });
-  assert.equal(restarts, 3);
-});
-
-test('blocked or missing storage changes nothing and throws nothing', () => {
+test('blocked or missing storage changes nothing and throws nothing', async () => {
   const refuse = () => { throw new Error('blocked'); };
   const blocked = { get length() { return refuse(); }, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
   assert.doesNotThrow(() => clearDrafts(blocked));
+  assert.doesNotThrow(() => removeDrafts(blocked));
   assert.equal(keepDraftsFor('person:1', blocked), false);
   assert.doesNotThrow(() => clearDrafts(null));
   assert.equal(keepDraftsFor('person:1', null), false);
+  let endedSignIn = 0;
+  await signOutClearingDrafts(async () => { endedSignIn++; }, blocked);
+  assert.equal(endedSignIn, 1);
   // Node has no localStorage or storage events of its own.
   assert.doesNotThrow(() => clearDrafts());
   assert.doesNotThrow(() => keepDraftsFor('person:1'));
-  assert.doesNotThrow(() => watchDraftsOwner('person:1', () => {}, {}));
+  // Nothing to check, nothing to listen to: the page goes on, and later answers for the same person change nothing.
+  let restarts = 0;
+  const see = watchDrafts({ restart: () => { restarts++; }, storage: null, target: {} });
+  assert.equal(see('person:1'), true);
+  assert.equal(see('person:1'), true);
+  assert.equal(restarts, 0);
+});
+
+test('the page makes the kept messages the person’s once; later answers only compare', () => {
+  const storage = fakeStorage({ [DRAFTS_OF]: 'person:2', 'draft:2:new': 'the previous person’s', theme: 'dark' });
+  const page = fakeWindow();
+  let restarts = 0;
+  let forgets = 0;
+  const see = watchDrafts({ restart: () => { restarts++; }, forget: () => { forgets++; }, storage, target: page });
+  // The first answer: the previous person's go, and the page forgets the ones it holds.
+  assert.equal(see('person:1'), true);
+  assert.deepEqual([restarts, forgets], [0, 1]);
+  assert.deepEqual(Object.fromEntries(storage.map), { theme: 'dark', [DRAFTS_OF]: 'person:1' });
+  // Another tab: the same person typing, or a change to something else, does not start this page again.
+  page.fire({ key: DRAFTS_OF, newValue: 'person:1' });
+  page.fire({ key: 'draft:1:new', newValue: 'typing in another tab' });
+  page.fire({ key: 'theme', newValue: 'light' });
+  assert.equal(restarts, 0);
+  // Someone else has just signed in in another tab, before this page heard of it; a late answer for this page's person
+  // arrives: it must not take the kept messages back from the new person.
+  storage.setItem(DRAFTS_OF, 'person:3');
+  storage.setItem('draft:3:new', 'the new person’s');
+  assert.equal(see('person:1'), true);
+  assert.equal(storage.getItem(DRAFTS_OF), 'person:3');
+  assert.equal(storage.getItem('draft:3:new'), 'the new person’s');
+  assert.equal(restarts, 0);
+  assert.equal(mayKeepDrafts(), true);
+});
+
+test('a sign-out or someone else signing in starts the page again, and it keeps no more text', () => {
+  const page = fakeWindow();
+  let restarts = 0;
+  let forgets = 0;
+  const see = watchDrafts({
+    restart: () => { restarts++; }, forget: () => { forgets++; }, storage: fakeStorage({ [DRAFTS_OF]: 'person:1' }), target: page,
+  });
+  assert.equal(see('person:1'), true);
+  assert.deepEqual([restarts, forgets], [0, 0]);
+  page.fire({ key: DRAFTS_OF, newValue: SIGNED_OUT });
+  page.fire({ key: DRAFTS_OF, newValue: 'person:2' });
+  page.fire({ key: null, newValue: null });
+  assert.deepEqual([restarts, forgets], [3, 3]);
+  // This page itself learns that someone else is signed in now.
+  assert.equal(see('person:2'), false);
+  assert.deepEqual([restarts, forgets], [4, 4]);
+  // From then on it reads and saves no kept text, even if it stays open ("Leave site?" answered with Stay).
+  assert.equal(mayKeepDrafts(), false);
 });
 
 test('the Privacy page says what signing out and removing a person do', () => {
@@ -121,18 +196,17 @@ test('the message box, the sidebar’s Sign out and the page start use them', ()
   assert.equal(DRAFT_PREFIX, 'draft:');
   assert.match(chat, /import \{[^}]*\bDRAFT_PREFIX\b[^}]*\} from '\.\/drafts\.js';/);
   assert.doesNotMatch(chat, /const DRAFT_PREFIX/);
-  assert.match(chat, /!draftsChecked\(\)/);
-  // The sidebar's account menu ends the sign-in, then removes them, then leaves for the sign-in page (Your account →
-  // Sign out: test/people-ui.test.js).
+  // The message box reads and saves kept text only when the page may (loadDraft and saveDraft).
+  assert.equal(chat.match(/state\.serverMode !== false && !mayKeepDrafts\(\)/g)?.length, 2);
+  // The sidebar's account menu (Your account → Sign out: test/people-ui.test.js).
   const menu = app.slice(app.indexOf("label: 'Sign out'"));
-  assert.ok(menu.indexOf("'/api/logout'") < menu.indexOf('clearDrafts()'));
-  assert.ok(menu.indexOf('clearDrafts()') < menu.indexOf("location.href = '/login'"));
-  // Each time the page learns who is signed in, before the first chat is drawn (init awaits refreshState first).
+  assert.match(menu, /^[^]*?await signOutClearingDrafts\(\(\) => fetch\('\/api\/logout', \{ method: 'POST' \}\)\);\n\s*location\.href = '\/login';/);
+  // The page: restarting reloads it, and it forgets the text it holds; each time it learns who is signed in, before the
+  // first chat is drawn (init awaits refreshState first).
+  assert.match(app, /watchDrafts\(\{ restart: \(\) => location\.reload\(\), forget: \(\) => \{ state\.drafts = \{\}; \} \}\)/);
   const start = app.indexOf('async function refreshState()');
   const refresh = app.slice(start, app.indexOf('\n}\n', start));
-  assert.match(refresh, /keepDraftsFor\(owner\)/);
-  assert.match(refresh, /draftsOwner\(state\)/);
-  assert.match(refresh, /watchDraftsOwner\(/);
+  assert.match(refresh, /if \(state\.serverMode && !seeDraftsOwner\(draftsOwner\(state\)\)\) return;/);
   const init = app.slice(app.indexOf('async function init()'));
   assert.ok(init.indexOf('await refreshState()') >= 0 && init.indexOf('await refreshState()') < init.indexOf('router()'));
 });

@@ -391,12 +391,16 @@ export function mountAccountRoutes(app) {
       throw httpError(409, LAST_OWNER_ERROR);
     }
     // Everything kept about the person goes with them (the Privacy page says so): their sign-ins, their links and the
-    // invites to their email address (the one they joined with, and unused or expired ones to that address or their
-    // current one). Invites and links they made for other people stay. Their name stays on the work they started.
+    // invites to their email address. Those are the one they joined with, unused or expired ones to the address they
+    // use now (while they hold it nobody can be invited to it), and ones from before they joined to the address they
+    // joined with, if they have moved on from it (a later one is for whoever uses that address now). Invites and links
+    // they made for other people stay. Their name stays on the work they started.
     transaction(() => {
-      const joinedWith = db.prepare('SELECT email FROM invites WHERE used_by = ?').all(id).map((row) => row.email);
-      const emails = new Set([user.email, ...joinedWith].filter(Boolean).map((email) => email.toLowerCase()));
-      for (const email of emails) db.prepare('DELETE FROM invites WHERE used_by IS NULL AND email = ? COLLATE NOCASE').run(email);
+      const unused = 'DELETE FROM invites WHERE used_by IS NULL AND email = ? COLLATE NOCASE';
+      if (user.email) db.prepare(unused).run(user.email);
+      for (const { email } of db.prepare('SELECT email FROM invites WHERE used_by = ?').all(id)) {
+        if (email.toLowerCase() !== user.email?.toLowerCase()) db.prepare(`${unused} AND created_at <= ?`).run(email, user.created_at);
+      }
       db.prepare('DELETE FROM invites WHERE used_by = ?').run(id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM reset_links WHERE user_id = ?').run(id);

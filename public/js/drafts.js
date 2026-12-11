@@ -7,7 +7,10 @@ export const DRAFTS_OF = 'subcrew-drafts-of';
 /** Nobody's: someone signed out here. Text a still-open tab saves after that goes when anyone opens Subcrew again. */
 export const SIGNED_OUT = 'signed-out';
 
+// The web version: whether this page has checked whose the kept messages are, and whether it found later that someone
+// else is signed in now. Before the check and after that, it reads and saves none (mayKeepDrafts).
 let checked = false;
+let left = false;
 
 function browserStorage() {
   try {
@@ -24,8 +27,11 @@ export function draftsOwner({ guest, me } = {}) {
   return `person:${me.id}`;
 }
 
-/** Signing out: removes every unsent message this browser keeps, and marks the rest as nobody's. */
-export function clearDrafts(storage = browserStorage()) {
+/** Whether this page may read and save the unsent messages kept in this browser (the web version; chat.js). */
+export const mayKeepDrafts = () => checked && !left;
+
+/** Removes every unsent message this browser keeps. Whose they are stays as it is. */
+export function removeDrafts(storage = browserStorage()) {
   if (!storage) return;
   try {
     const keys = [];
@@ -34,10 +40,34 @@ export function clearDrafts(storage = browserStorage()) {
       if (key?.startsWith(DRAFT_PREFIX)) keys.push(key);
     }
     for (const key of keys) storage.removeItem(key);
-    storage.setItem(DRAFTS_OF, SIGNED_OUT);
   } catch {
     /* storage blocked: it keeps nothing */
   }
+}
+
+/** Removes every unsent message this browser keeps and marks the browser as nobody's: its other tabs start again. */
+export function clearDrafts(storage = browserStorage()) {
+  removeDrafts(storage);
+  try {
+    storage?.setItem(DRAFTS_OF, SIGNED_OUT);
+  } catch {
+    /* storage blocked */
+  }
+}
+
+/**
+ * Signing out (both Sign out buttons): removes the unsent messages first, in case the page closes meanwhile; ends the
+ * sign-in with `logout`; then removes any that a still-open tab saved meanwhile and marks the browser as nobody's.
+ * The mark comes only once the sign-in has ended, so this browser's other tabs start again at the sign-in page.
+ */
+export async function signOutClearingDrafts(logout, storage = browserStorage()) {
+  removeDrafts(storage);
+  try {
+    await logout();
+  } catch {
+    /* signed out on this page all the same */
+  }
+  clearDrafts(storage);
 }
 
 /**
@@ -51,7 +81,7 @@ export function keepDraftsFor(owner, storage = browserStorage()) {
   try {
     const before = storage.getItem(DRAFTS_OF);
     if (before === owner) return false;
-    if (before !== null) clearDrafts(storage);
+    if (before !== null) removeDrafts(storage);
     storage.setItem(DRAFTS_OF, owner);
     return before !== null;
   } catch {
@@ -59,15 +89,35 @@ export function keepDraftsFor(owner, storage = browserStorage()) {
   }
 }
 
-/** Whether this page has checked whose the kept messages are (the web version shows none before that). */
-export const draftsChecked = () => checked;
-
 /**
- * Calls `onChange` when another tab of this browser changes whose the unsent messages are: a sign-out there, or
- * someone else opening Subcrew. This page then starts again, so it neither shows nor saves another person's text.
+ * The web version: returns `see`, called each time the page learns who is signed in: see(draftsOwner(state)).
+ * - The first time, the kept messages become that person's (keepDraftsFor; `forget` is called when anyone else's went,
+ *   so the page forgets the ones it holds too). From then on, a sign-out or someone else opening Subcrew in another tab
+ *   of this browser starts this page again (`restart`).
+ * - Later, only someone else being signed in now starts it again. Later answers leave the kept messages alone: a late
+ *   answer for the previous person must not remove the new person's.
+ * Before starting again, the page stops keeping any and `forget` is called, so nothing it still shows is saved under
+ * someone else's name, even if the page stays open (its "Leave site?" question answered with Stay).
+ * `see` returns false when the page is starting again.
  */
-export function watchDraftsOwner(owner, onChange, target = globalThis) {
-  target.addEventListener?.('storage', (event) => {
-    if ((event.key === DRAFTS_OF || event.key === null) && event.newValue !== owner) onChange();
-  });
+export function watchDrafts({ restart, forget = () => {}, storage = browserStorage(), target = globalThis }) {
+  let owner = null;
+  const leave = () => {
+    left = true;
+    forget();
+    restart();
+  };
+  return (current) => {
+    if (owner === null) {
+      owner = current;
+      if (keepDraftsFor(current, storage)) forget();
+      target?.addEventListener?.('storage', (event) => {
+        if ((event.key === DRAFTS_OF || event.key === null) && event.newValue !== owner) leave();
+      });
+      return true;
+    }
+    if (current === owner) return true;
+    leave();
+    return false;
+  };
 }
