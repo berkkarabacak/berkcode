@@ -4,6 +4,7 @@
 import { $, $$, api, confirmModal, esc, icon, modal, timeAgo, toast } from './util.js';
 import { appearanceControl, commandBox, pageRow, settingRow, settingsSection, wireCopyButtons } from './settingsUi.js';
 import { openMenu } from './menu.js';
+import { clearDrafts } from './drafts.js';
 
 const ROLE_WORDS = { owner: 'Owner', member: 'Member' };
 const NOTE_KEY = 'subcrew-people-note-closed';
@@ -481,13 +482,17 @@ export function wirePassword(root, { request = api, url = '/api/me/password', do
   };
 }
 
-export function wireAccount(root, { me, request = api, onSaved, signOut = () => { location.href = '/login'; } } = {}) {
+export function wireAccount(root, {
+  me, request = api, onSaved, signOut = () => { location.href = '/login'; }, forgetDrafts = clearDrafts,
+} = {}) {
   if (!me) return;
   wireProfile($('#account-profile', root), me, { request, onSaved });
   if (me.has_password !== false) wirePassword(root, { request });
   const button = $('#account-sign-out', root);
   button.onclick = async () => {
     button.disabled = true;
+    // Signing out removes the unsent messages this browser keeps (drafts.js).
+    forgetDrafts();
     await request('POST', '/api/logout').catch(() => {});
     signOut();
   };

@@ -33,6 +33,7 @@ import { accountPromptNeeded, takeFinishAccountPrompt, accountFinishBannerHtml, 
 // Sign-in and accounts, part 3: what a Member is not offered (the server refuses it anyway).
 import { isMember } from './js/people.js';
 import { updateFuel } from './js/credits.js';
+import { clearDrafts, keepDraftsFor } from './js/drafts.js';
 
 const view = $('#view');
 const projectPanel = $('#project-panel');
@@ -130,6 +131,8 @@ async function refreshState() {
   state.guest = Boolean(s.guest);
   document.body.classList.toggle('guest-mode', state.guest);
   state.me = s.me ?? null;
+  // Unsent messages kept in this browser are only for the person signed in (js/drafts.js): another person's go now.
+  if (state.serverMode && keepDraftsFor(state.guest ? 'guest' : `person:${state.me?.id ?? 'owner'}`)) state.drafts = {};
   $('#side-version').textContent = [s.version && `v${s.version}`, state.serverMode ? 'web' : 'desktop'].filter(Boolean).join(' · ');
   state.counts = { all: s.project_count, claude: s.claude_projects, kimi: s.kimi_projects, codex: s.codex_projects ?? 0, antigravity: s.antigravity_projects ?? 0, openrouter: s.openrouter_projects ?? 0, openai: s.openai_projects ?? 0 };
   // feat/agent-stand-in: which agents are out of usage, credit or their monthly cap, and until when.
@@ -3013,6 +3016,7 @@ $('#side-account').addEventListener('click', (e) => {
     ...(settingsAvailable(SETTINGS_PAGES.help, state) ? [{ label: 'Help', icon: 'help', run: () => { location.hash = '#/settings/help'; } }] : []),
   ];
   if (state.serverMode) items.push({ label: 'Sign out', icon: 'sign-out', run: async () => {
+    clearDrafts();
     await fetch('/api/logout', { method: 'POST' }).catch(() => {});
     location.href = '/login';
   } });

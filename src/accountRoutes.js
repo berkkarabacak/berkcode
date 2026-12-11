@@ -390,9 +390,13 @@ export function mountAccountRoutes(app) {
     if (user.role === 'owner' && db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").get().n <= 1) {
       throw httpError(409, LAST_OWNER_ERROR);
     }
+    // Everything kept about the person goes with them (the Privacy page says so): their sign-ins, their links and the
+    // invite they joined with, which holds their email address. Their name stays on the work they started.
     transaction(() => {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM reset_links WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM sign_in_links WHERE user_id = ?').run(id);
+      db.prepare('DELETE FROM invites WHERE used_by = ?').run(id);
       db.prepare('DELETE FROM users WHERE id = ?').run(id);
     }, 'IMMEDIATE');
     res.json({ ok: true });
