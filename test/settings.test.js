@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { AGENTS } from '../public/js/agents.js';
 import { SETTINGS_GROUPS, SETTINGS_PAGES, searchSettings, settingsAvailable } from '../public/js/settingsCatalog.js';
 import { agentReadiness } from '../public/js/settingsNav.js';
-import { settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
+import { madeByText, settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
 import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
 import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
@@ -94,6 +94,16 @@ test('Access and Claude Code offer the browser origin when it differs from the w
   assert.match(claudeCode, /data-web-address-suggestion hidden/);
   assert.match(claudeCode, /agent-runner https:\/\/app\.example\.test:8443\/api\/mcp/);
   assert.match(claudeCode, /https:\/\/app\.example\.test:8443\/api\/v1/);
+});
+
+test('Claude Code’s lists say who made each access token and app connection, and when one does not work', () => {
+  const owner = { id: 2, name: 'Ayşe', role: 'owner' };
+  assert.equal(madeByText('Made', owner), ' by Ayşe');
+  assert.equal(madeByText('Connected', { ...owner, role: 'member' }), ' by Ayşe · Not working while Ayşe is a Member');
+  assert.equal(madeByText('Made', { id: 2, name: null, role: null }), ' by someone who was removed · Not working');
+  // Made before Subcrew kept who made them (src/db.js created_by): an owner removes any they do not know.
+  assert.equal(madeByText('Made', null), ' · Who made it was not kept then');
+  assert.equal(madeByText('Connected', null), ' · Who connected it was not kept then');
 });
 
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {

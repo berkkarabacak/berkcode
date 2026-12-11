@@ -162,7 +162,18 @@ function claudeCodePage({ serverMode, publicUrl, port, settings }) {
   return `<div id="claude-code">${settingsSection('Connection', connect)}${connected}${tokens}</div>`;
 }
 
-function wireConnectedApps(root) {
+/**
+ * Who made an access token or connected an app, in the web version (the desktop version has no people): an owner,
+ * someone who is a Member now (then it does not work until they are an owner again), someone removed since, or nobody
+ * known for the ones made before Subcrew kept it. made: "Made" or "Connected".
+ */
+export function madeByText(made, maker) {
+  if (!maker) return ` · Who ${made === 'Made' ? 'made' : 'connected'} it was not kept then`;
+  if (!maker.role) return ' by someone who was removed · Not working';
+  return maker.role === 'owner' ? ` by ${maker.name}` : ` by ${maker.name} · Not working while ${maker.name} is a Member`;
+}
+
+function wireConnectedApps(root, { serverMode = false } = {}) {
   const box = $('#connected-app-list', root);
   let latestRequest = 0;
   async function showApps() {
@@ -175,7 +186,7 @@ function wireConnectedApps(root) {
     }
     box.innerHTML = apps.length ? apps.map((app) => settingRow({
       name: app.name,
-      description: `${app.scope === 'read write' ? 'View and change' : 'View only'} · Connected ${fmtTime(app.created_at)} · ${app.last_used ? `Last used ${fmtTime(app.last_used)}` : 'Not used yet'}`,
+      description: `${app.scope === 'read write' ? 'View and change' : 'View only'} · Connected ${fmtTime(app.created_at)}${serverMode ? madeByText('Connected', app.made_by) : ''} · ${app.last_used ? `Last used ${fmtTime(app.last_used)}` : 'Not used yet'}`,
       control: `<button type="button" class="small danger" data-disconnect="${esc(app.id)}">Disconnect</button>`,
     })).join('') : '<p class="settings-note">No connected apps yet.</p>';
     for (const disconnect of $$('[data-disconnect]', box)) disconnect.onclick = async () => {
@@ -188,7 +199,7 @@ function wireConnectedApps(root) {
   return showApps;
 }
 
-function wireAccessTokens(root) {
+function wireAccessTokens(root, { serverMode = false } = {}) {
   const box = $('#token-list', root);
   const form = $('[data-token-create]', root);
   const name = $('#token-name', root);
@@ -203,7 +214,7 @@ function wireAccessTokens(root) {
     }
     box.innerHTML = tokens.length ? tokens.map((token) => settingRow({
       name: token.name,
-      description: `Made ${fmtTime(token.created_at)} · ${token.last_used ? `Last used ${timeAgo(token.last_used)}` : 'Not used yet'} · ${token.sessions ?? 0} sessions started`,
+      description: `Made ${fmtTime(token.created_at)}${serverMode ? madeByText('Made', token.made_by) : ''} · ${token.last_used ? `Last used ${timeAgo(token.last_used)}` : 'Not used yet'} · ${token.sessions ?? 0} sessions started`,
       control: `<button type="button" class="small danger" data-revoke="${token.id}">Remove</button>`,
     })).join('') : '<p class="settings-note">No access tokens yet.</p>';
     for (const remove of $$('[data-revoke]', box)) remove.onclick = async () => {
@@ -432,8 +443,8 @@ export function wireSettingsPage(root, page, context) {
   }
   if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
   if (page === 'claude-code') {
-    const refreshApps = wireConnectedApps(root);
-    wireAccessTokens(root);
+    const refreshApps = wireConnectedApps(root, { serverMode });
+    wireAccessTokens(root, { serverMode });
     if (serverMode) wireWebAddress(root, context, refreshApps);
   }
   // Sign-in and accounts, part 3: People (owners), Your account (everyone with an account) and the web address.

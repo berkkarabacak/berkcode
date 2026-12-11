@@ -316,7 +316,7 @@ test('the row menu removes after the confirmation, makes a reset link in a dialo
   assert.deepEqual(menuItems.map(({ label }) => label), ['Make owner', 'Make a reset link', 'Remove']);
   answer = false;
   await choose('Remove');
-  assert.deepEqual(confirms[0], ['Remove Sam Lee?', 'They are signed out at once. Their projects stay.', 'Remove', true]);
+  assert.deepEqual(confirms[0], ['Remove Sam Lee?', 'They are signed out at once, and any access tokens and app connections they made stop working. Their projects stay.', 'Remove', true]);
   assert.ok(!calls.some(([method]) => method === 'DELETE'), 'nothing removed without a yes');
   answer = true;
   await choose('Remove');
@@ -343,11 +343,12 @@ test('an owner who makes themselves a Member confirms first, then leaves the own
     return method === 'GET' ? data : { ok: true };
   };
   const confirms = [];
+  const texts = [];
   let menuItems;
   let selfChanged = 0;
   const root = peopleRoot();
   wirePeople(root, {
-    request, storage: null, confirm: async (title) => { confirms.push(title); return true; },
+    request, storage: null, confirm: async (title, text) => { confirms.push(title); texts.push(text); return true; },
     menu: (anchor, items) => { menuItems = items; }, onSelfChanged: () => { selfChanged++; },
   });
   await flush();
@@ -355,6 +356,8 @@ test('an owner who makes themselves a Member confirms first, then leaves the own
   assert.deepEqual(menuItems.map(({ label }) => label), ['Make member']);
   await menuItems[0].run();
   assert.deepEqual(confirms, ['Make yourself a Member?']);
+  // A Member's tokens and app connections do nothing (src/oauthStore.js makerMayUse), so the question says so.
+  assert.match(texts[0], /The access tokens and app connections you made stop working until another owner makes you an owner again\./);
   assert.deepEqual(calls.at(-1), ['PATCH', '/api/people/3', { role: 'member' }]);
   assert.equal(selfChanged, 1);
 });

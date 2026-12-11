@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -92,7 +93,9 @@ async function startServer(name, extraEnv = {}) {
 let addressNumber = 10;
 const nextAddress = () => `198.51.100.${addressNumber++}`;
 function call(server, method, urlPath, { body, cookie, headers = {}, host = PUBLIC } = {}) {
-  const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+  // A URLSearchParams body is sent as a form, as the OAuth consent page and token endpoint take it.
+  const form = body instanceof URLSearchParams;
+  const data = body === undefined ? null : Buffer.from(form ? body.toString() : JSON.stringify(body));
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1', port: server.port, method, path: urlPath,
@@ -100,7 +103,7 @@ function call(server, method, urlPath, { body, cookie, headers = {}, host = PUBL
         Host: host,
         'X-Forwarded-Proto': 'https',
         'X-Forwarded-For': nextAddress(),
-        ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length, Origin: ORIGIN } : {}),
+        ...(data ? { 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json', 'Content-Length': data.length, Origin: ORIGIN } : {}),
         ...(cookie ? { Cookie: cookie } : {}),
         ...headers,
       },
@@ -635,6 +638,158 @@ test('role changes and removal apply on the next request and never touch the mai
       db.prepare("DELETE FROM invites WHERE token_hash LIKE 'removal-check-%'").run();
     });
     await call(web, 'DELETE', `/api/invites/${madeByMember.json.id}`, { cookie: owner.cookie, body: {} });
+  }
+});
+
+// ---------- Access tokens and app connections belong to the owner who made them ----------
+
+const REDIRECT_URI = 'http://localhost:26000/callback';
+const MCP_RESOURCE = `${ORIGIN}/api/mcp`;
+const VERIFIER = 'v'.repeat(43);
+let oauthClientId;
+
+/** An app such as Claude Code or ChatGPT asks to connect and this browser's owner allows it: the code it gets back. */
+async function approveApp(cookie) {
+  if (!oauthClientId) {
+    const registered = await call(web, 'POST', '/oauth/register', {
+      body: { client_name: 'Fake Claude', redirect_uris: [REDIRECT_URI], token_endpoint_auth_method: 'none' },
+    });
+    assert.equal(registered.status, 201, registered.text);
+    oauthClientId = registered.json.client_id;
+  }
+  const query = new URLSearchParams({
+    client_id: oauthClientId, response_type: 'code', redirect_uri: REDIRECT_URI, resource: MCP_RESOURCE,
+    code_challenge_method: 'S256', code_challenge: crypto.createHash('sha256').update(VERIFIER).digest('base64url'), state: 'state',
+  });
+  const page = await call(web, 'GET', `/oauth/authorize?${query}`, { cookie });
+  assert.equal(page.status, 200, page.text);
+  const request = page.text.match(/name="request" value="([^"]+)"/)[1];
+  const allowed = await call(web, 'POST', '/oauth/consent', { cookie, body: new URLSearchParams({ request, decision: 'allow', write: 'yes' }) });
+  assert.equal(allowed.status, 303, allowed.text);
+  return new URL(allowed.headers.location).searchParams.get('code');
+}
+const exchangeCode = (code) => call(web, 'POST', '/oauth/token', { body: new URLSearchParams({
+  grant_type: 'authorization_code', client_id: oauthClientId, code, redirect_uri: REDIRECT_URI, code_verifier: VERIFIER, resource: MCP_RESOURCE,
+}) });
+const refreshApp = (tokens) => call(web, 'POST', '/oauth/token', { body: new URLSearchParams({
+  grant_type: 'refresh_token', client_id: oauthClientId, refresh_token: tokens.refresh_token, resource: MCP_RESOURCE,
+}) });
+/** Connects an app with this browser's owner's approval: its access and refresh tokens. */
+async function connectApp(cookie) {
+  const exchanged = await exchangeCode(await approveApp(cookie));
+  assert.equal(exchanged.status, 200, exchanged.text);
+  return exchanged.json;
+}
+async function makeToken(cookie, name) {
+  const made = await call(web, 'POST', '/api/access-tokens', { cookie, body: { name } });
+  assert.equal(made.status, 200, made.text);
+  return made.json;
+}
+/** /api/mcp's answer to a bearer token (an access token or an app's access token): 200 works, 401 does not. */
+const mcpStatus = async (token) => (await call(web, 'POST', '/api/mcp', {
+  headers: { Authorization: `Bearer ${token}`, Accept: 'application/json, text/event-stream' },
+  body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+})).status;
+/** Another owner, with a signed-in browser. */
+async function addOwner(name, email) {
+  const password = 'second owner password 2026';
+  const id = withDb(web, (db) => Number(db.prepare(`INSERT INTO users(email, name, role, password_hash, created_at)
+    VALUES (?, ?, 'owner', ?, ?)`).run(email, name, auth.hashPassword(password), now()).lastInsertRowid));
+  return { id, ...await signIn(web, password, { email }) };
+}
+const madeBy = (id) => withDb(web, (db) => Object.fromEntries(['access_tokens', 'oauth_grants', 'oauth_codes']
+  .map((table) => [table, db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE created_by = ?`).get(id).n])));
+const madeByOf = (list, id) => list.find((row) => row.id === id)?.made_by;
+
+test('removing an owner deletes the access tokens and app connections they made, and nobody else’s', async () => {
+  const main = await signIn(web, ownerPassword);
+  const leaving = await addOwner('Leaving Owner', 'leaving-owner@example.test');
+  const mainToken = await makeToken(main.cookie, 'Main owner script');
+  const mainApp = await connectApp(main.cookie);
+  const token = await makeToken(leaving.cookie, 'Their script');
+  const app = await connectApp(leaving.cookie);
+  const code = await approveApp(leaving.cookie); // allowed, but the app has not used it yet
+  try {
+    for (const bearer of [mainToken.token, mainApp.access_token, token.token, app.access_token]) assert.equal(await mcpStatus(bearer), 200);
+    // Settings shows who made each one.
+    const tokens = (await call(web, 'GET', '/api/access-tokens', { cookie: main.cookie })).json;
+    assert.deepEqual(madeByOf(tokens, token.id), { id: leaving.id, name: 'Leaving Owner', role: 'owner' });
+    assert.deepEqual(madeByOf(tokens, mainToken.id), { id: 1, name: 'Main Owner', role: 'owner' });
+    const apps = (await call(web, 'GET', '/api/connected-apps', { cookie: main.cookie })).json;
+    assert.deepEqual(apps.map(({ made_by: by }) => by.id).sort(), [1, leaving.id]);
+    assert.deepEqual(madeBy(leaving.id), { access_tokens: 1, oauth_grants: 1, oauth_codes: 1 });
+
+    assert.equal((await call(web, 'DELETE', `/api/people/${leaving.id}`, { cookie: main.cookie, body: {} })).status, 200);
+    // They went with the person, before anything tried them again.
+    assert.deepEqual(madeBy(leaving.id), { access_tokens: 0, oauth_grants: 0, oauth_codes: 0 });
+    assert.equal(await mcpStatus(token.token), 401);
+    assert.equal(await mcpStatus(app.access_token), 401);
+    assert.equal((await refreshApp(app)).json.error, 'invalid_grant');
+    assert.equal((await exchangeCode(code)).json.error, 'invalid_grant');
+    // The main owner's keep working.
+    assert.equal(await mcpStatus(mainToken.token), 200);
+    assert.equal(await mcpStatus(mainApp.access_token), 200);
+    assert.equal((await refreshApp(mainApp)).status, 200);
+    assert.deepEqual((await call(web, 'GET', '/api/access-tokens', { cookie: main.cookie })).json.map(({ id }) => id), [mainToken.id]);
+    assert.deepEqual((await call(web, 'GET', '/api/connected-apps', { cookie: main.cookie })).json.map(({ made_by: by }) => by.id), [1]);
+  } finally {
+    await call(web, 'DELETE', `/api/access-tokens/${mainToken.id}`, { cookie: main.cookie });
+    for (const { id } of (await call(web, 'GET', '/api/connected-apps', { cookie: main.cookie })).json) {
+      await call(web, 'DELETE', `/api/connected-apps/${id}`, { cookie: main.cookie });
+    }
+  }
+});
+
+test('a token or app connection works only while its maker is an owner; older ones with no maker keep working', async () => {
+  const main = await signIn(web, ownerPassword);
+  const owner = await addOwner('Second Owner', 'second-owner@example.test');
+  const token = await makeToken(owner.cookie, 'Second owner script');
+  let app = await connectApp(owner.cookie);
+  const code = await approveApp(owner.cookie);
+  const makeThem = async (role) => assert.equal((await call(web, 'PATCH', `/api/people/${owner.id}`, {
+    cookie: main.cookie, body: { role },
+  })).status, 200);
+  try {
+    // A Member may not use /api/mcp, so nothing they made as an owner does either. Settings still lists it.
+    await makeThem('member');
+    assert.equal(await mcpStatus(token.token), 401);
+    assert.equal(await mcpStatus(app.access_token), 401);
+    assert.equal((await refreshApp(app)).json.error, 'invalid_grant');
+    assert.equal((await exchangeCode(code)).json.error, 'invalid_grant');
+    const member = { id: owner.id, name: 'Second Owner', role: 'member' };
+    assert.deepEqual(madeByOf((await call(web, 'GET', '/api/access-tokens', { cookie: main.cookie })).json, token.id), member);
+    assert.deepEqual((await call(web, 'GET', '/api/connected-apps', { cookie: main.cookie })).json.map(({ made_by: by }) => by), [member]);
+    // As an owner again, they all work again.
+    await makeThem('owner');
+    assert.equal(await mcpStatus(token.token), 200);
+    assert.equal(await mcpStatus(app.access_token), 200);
+    const refreshed = await refreshApp(app);
+    assert.equal(refreshed.status, 200, refreshed.text);
+    app = refreshed.json;
+    assert.equal(await mcpStatus(app.access_token), 200);
+
+    // One made before Subcrew kept who made it: it keeps working, and Settings knows no maker for it.
+    withDb(web, (db) => db.prepare('UPDATE access_tokens SET created_by = NULL WHERE id = ?').run(token.id));
+    assert.equal(await mcpStatus(token.token), 200);
+    assert.equal(madeByOf((await call(web, 'GET', '/api/access-tokens', { cookie: main.cookie })).json, token.id), null);
+
+    // Its maker is gone but it is still here (an older version of Subcrew removed them): it stops and goes, on its
+    // next use or refresh.
+    const second = await connectApp(owner.cookie);
+    withDb(web, (db) => {
+      db.prepare('UPDATE access_tokens SET created_by = 999999 WHERE id = ?').run(token.id);
+      db.prepare('UPDATE oauth_grants SET created_by = 999999 WHERE created_by = ?').run(owner.id);
+    });
+    assert.equal(await mcpStatus(token.token), 401);
+    assert.equal(await mcpStatus(app.access_token), 401);
+    assert.equal((await refreshApp(second)).json.error, 'invalid_grant');
+    assert.deepEqual(madeBy(999999), { access_tokens: 0, oauth_grants: 0, oauth_codes: 0 });
+  } finally {
+    await call(web, 'DELETE', `/api/people/${owner.id}`, { cookie: main.cookie, body: {} });
+    withDb(web, (db) => {
+      db.prepare('DELETE FROM access_tokens WHERE id = ?').run(token.id);
+      db.prepare('DELETE FROM oauth_grants WHERE created_by = 999999').run();
+    });
   }
 });
 

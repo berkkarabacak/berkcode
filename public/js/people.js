@@ -224,7 +224,7 @@ export function wirePeople(root, {
   async function act(person, action) {
     const name = displayName(person);
     if (action === 'remove') {
-      if (!await confirm(`Remove ${name}?`, 'They are signed out at once. Their projects stay.', 'Remove', true)) return;
+      if (!await confirm(`Remove ${name}?`, 'They are signed out at once, and any access tokens and app connections they made stop working. Their projects stay.', 'Remove', true)) return;
       if (await change(() => request('DELETE', `/api/people/${person.id}`), `${name} was removed.`)) load();
     } else if (action === 'reset') {
       const link = await change(() => request('POST', `/api/people/${person.id}/reset-link`));
@@ -237,7 +237,7 @@ export function wirePeople(root, {
       });
     } else {
       const self = person.id === data.me;
-      if (self && !await confirm('Make yourself a Member?', 'You can no longer change settings or invite people. Another owner can make you an owner again.', 'Make me a Member', true)) return;
+      if (self && !await confirm('Make yourself a Member?', 'You can no longer change settings or invite people. The access tokens and app connections you made stop working until another owner makes you an owner again.', 'Make me a Member', true)) return;
       const role = action === 'owner' ? 'owner' : 'member';
       if (!await change(() => request('PATCH', `/api/people/${person.id}`, { role }), `${name} is now ${role === 'owner' ? 'an owner' : 'a Member'}.`)) return;
       if (self) onSelfChanged?.();

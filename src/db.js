@@ -234,13 +234,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 -- Access tokens with which Claude Code reaches the web version's MCP server at /api/mcp (src/auth.js). Only a hash of
--- each token is stored.
+-- each token is stored. created_by: who made it (the note at its addColumnIfMissing below says more).
 CREATE TABLE IF NOT EXISTS access_tokens (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL,
-  last_used TEXT
+  last_used TEXT,
+  created_by INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS oauth_clients (
@@ -268,7 +269,8 @@ CREATE TABLE IF NOT EXISTS oauth_codes (
   resource TEXT NOT NULL,
   challenge TEXT NOT NULL,
   scope TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  created_by INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS oauth_grants (
@@ -281,7 +283,8 @@ CREATE TABLE IF NOT EXISTS oauth_grants (
   access_hash TEXT NOT NULL UNIQUE,
   access_expires_at INTEGER NOT NULL,
   refresh_hash TEXT NOT NULL UNIQUE,
-  refresh_expires_at INTEGER NOT NULL
+  refresh_expires_at INTEGER NOT NULL,
+  created_by INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS oauth_spent_refresh (
@@ -347,6 +350,11 @@ if (addColumnIfMissing('users', 'email_proven_at', 'TEXT')) {
 }
 // 1 for a reset link the person asked for by email: it went to that email only, so using it proves the email.
 addColumnIfMissing('reset_links', 'emailed', 'INTEGER NOT NULL DEFAULT 0');
+// Who made each access token and app connection (the owner who approved it; the code carries it from the approval to
+// the connection): a person's id. Removing that person deletes them (src/accountRoutes.js), and they work only while
+// that person is an owner (src/auth.js, src/oauthStore.js). Empty for the ones made before this was kept, and in the
+// desktop version, which has no people: those keep working, and Settings says it is not known who made them.
+for (const table of ['access_tokens', 'oauth_codes', 'oauth_grants']) addColumnIfMissing(table, 'created_by', 'INTEGER');
 addColumnIfMissing('projects', 'created_by_user_id', 'INTEGER');
 addColumnIfMissing('projects', 'session_cost_total', 'REAL NOT NULL DEFAULT 0');
 addColumnIfMissing('runs', 'agent_note', 'TEXT');
