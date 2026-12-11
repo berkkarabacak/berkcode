@@ -16,6 +16,7 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { desktopScriptAuth } from './fixtures/mcp-auth.mjs';
 import { DEFAULT_TASK_LEVELS, MEANINGS } from '../public/js/taskLevels.js';
+import { untilText } from '../public/js/availability.js';
 import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -1812,7 +1813,9 @@ test('ChatGPT reports what it has left, status suggests it first, and create_pro
   // Weekly window 36% used (refills in 2 hours), 5-hour window 12% used: the weekly one limits the work.
   const reply = await tool('send_message', { project: made.id, message: 'Check. [fake:rate-limits=36,10080,7200;12,300,600] [fake:echo] checked', wait_seconds: 60 });
   assert.equal(reply.status, 'done', JSON.stringify(reply));
+  const beforeStatus = Date.now();
   const status = await tool('status');
+  const afterStatus = Date.now();
   const { credits } = status.codex;
   assert.equal(credits.kind, 'subscription');
   assert.equal(credits.confidence, 'reported');
@@ -1824,7 +1827,10 @@ test('ChatGPT reports what it has left, status suggests it first, and create_pro
 
   const top = status.task_levels.medium.suggested_order[0];
   assert.equal(top.agent, 'codex', JSON.stringify(status.task_levels.medium));
-  assert.match(top.why, /^Subscription \(no per-use cost\): 64% left \(reported \d+ min ago\), refills today .+; use it before it refills\. The owner's choice for medium work\.$/);
+  // The server formats the refill while the request is in flight, which can span local midnight.
+  const refill = top.why.match(/^Subscription \(no per-use cost\): 64% left \(reported \d+ min ago\), refills (.+); use it before it refills\. The owner's choice for medium work\.$/)?.[1];
+  const expectedRefills = [beforeStatus, afterStatus].map((now) => untilText(credits.resets_at, null, now));
+  assert.ok(expectedRefills.includes(refill), top.why);
   const paid = status.task_levels.medium.suggested_order.findIndex((entry) => ['openai', 'claude', 'openrouter'].includes(entry.agent));
   const subscription = status.task_levels.medium.suggested_order.findLastIndex((entry) => ['codex', 'kimi', 'antigravity'].includes(entry.agent));
   assert.ok(paid === -1 || paid > subscription, 'subscriptions come before paid agents');
