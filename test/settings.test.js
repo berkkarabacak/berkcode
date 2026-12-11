@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { AGENTS } from '../public/js/agents.js';
 import { SETTINGS_GROUPS, SETTINGS_PAGES, searchSettings, settingsAvailable } from '../public/js/settingsCatalog.js';
 import { agentReadiness } from '../public/js/settingsNav.js';
-import { settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
+import { madeByText, settingsPageHtml, wireSettingsPage } from '../public/js/settingsPages.js';
 import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
 import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
@@ -94,6 +94,49 @@ test('Access and Claude Code offer the browser origin when it differs from the w
   assert.match(claudeCode, /data-web-address-suggestion hidden/);
   assert.match(claudeCode, /agent-runner https:\/\/app\.example\.test:8443\/api\/mcp/);
   assert.match(claudeCode, /https:\/\/app\.example\.test:8443\/api\/v1/);
+});
+
+test('Claude Code’s lists say who made each access token and app connection, and when one does not work', () => {
+  const owner = { id: 2, name: 'Ayşe', role: 'owner' };
+  assert.equal(madeByText('Made', owner), ' by Ayşe');
+  assert.equal(madeByText('Connected', { ...owner, role: 'member' }), ' by Ayşe · Not working while Ayşe is a Member');
+  assert.equal(madeByText('Made', { id: 2, name: null, role: null }), ' by someone who was removed · Not working');
+  // Made before Subcrew kept who made them (src/db.js created_by): an owner removes any they do not know.
+  assert.equal(madeByText('Made', null), ' · Who made it is not known');
+  assert.equal(madeByText('Connected', null), ' · Who connected it is not known');
+});
+
+test('Claude Code’s lists show who made each one in the web version only (the desktop version has no people)', async (t) => {
+  const lists = {
+    '/api/connected-apps': [{
+      id: 'grant-1', name: 'Claude', scope: 'read write', created_at: '2026-12-01T10:00:00.000Z', last_used: null,
+      made_by: { id: 2, name: 'Ayşe', role: 'member' },
+    }],
+    '/api/access-tokens': [
+      { id: 1, name: 'Old script', created_at: '2026-11-01T10:00:00.000Z', last_used: null, sessions: 0, made_by: null },
+      { id: 2, name: 'New script', created_at: '2026-12-01T10:00:00.000Z', last_used: null, sessions: 3, made_by: { id: 1, name: 'Alex Morgan', role: 'owner' } },
+    ],
+  };
+  t.mock.method(globalThis, 'fetch', async (url) => Response.json(lists[url] ?? {}));
+  const show = (context) => {
+    const parts = {
+      '#connected-app-list': { innerHTML: '', querySelectorAll: () => [] },
+      '#token-list': { innerHTML: '', querySelectorAll: () => [] },
+      '[data-token-create]': {}, '#token-name': {}, '#token-make': {}, '#token-result': {},
+    };
+    wireSettingsPage({ isConnected: true, querySelector: (selector) => parts[selector], querySelectorAll: () => [], addEventListener() {} }, 'claude-code', context);
+    return parts;
+  };
+  const inWeb = show(owner);
+  const onDesktop = show(desktop);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(inWeb['#connected-app-list'].innerHTML, /View and change · Connected [^<]+ by Ayşe · Not working while Ayşe is a Member · Not used yet/);
+  assert.match(inWeb['#token-list'].innerHTML, /Old script[\s\S]*?Made [^<]+ · Who made it is not known · Not used yet · 0 sessions started/);
+  assert.match(inWeb['#token-list'].innerHTML, /New script[\s\S]*?Made [^<]+ by Alex Morgan · Not used yet · 3 sessions started/);
+  for (const list of ['#connected-app-list', '#token-list']) {
+    assert.match(onDesktop[list].innerHTML, /Not used yet/);
+    assert.doesNotMatch(onDesktop[list].innerHTML, / by |not kept|Not working/);
+  }
 });
 
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {

@@ -11,7 +11,7 @@ import { getSetting, setSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR } from './paths.js';
 import { PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
 import { acceptsOrigin, webOrigin } from './webAddress.js';
-import { oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
+import { makerMayUse, makerOf, oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
 import { redact } from './redact.js';
 import { LINK_COOKIE, clearedLinkCookie, finishLink } from './signinLinking.js';
 
@@ -324,27 +324,32 @@ const clearedCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax;
 // ---------- Access tokens for Claude Code and scripts ----------
 // Claude Code reaches /api/mcp with the header "Authorization: Bearer <token>". The same header opens GET /api/v1.
 // A token is shown once when it is made; only its SHA-256 is kept. It opens no other routes, and changing the password
-// removes every token.
+// removes every token. Each token keeps who made it (createdBy, a person's id): removing that person removes it, and it
+// works only while they are an owner (makerMayUse).
 
-export function createAccessToken(name) {
+export function createAccessToken(name, createdBy = null) {
   if (db.prepare('SELECT COUNT(*) AS n FROM access_tokens').get().n >= MAX_ACCESS_TOKENS) {
     throw new Error(`There are already ${MAX_ACCESS_TOKENS} access tokens. Remove one that is no longer used first.`);
   }
   const label = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Claude Code';
   const token = `arc_${crypto.randomBytes(32).toString('base64url')}`;
   const at = now();
-  const res = db.prepare('INSERT INTO access_tokens(name, token_hash, created_at) VALUES (?, ?, ?)').run(label, tokenHash(token), at);
+  const res = db.prepare('INSERT INTO access_tokens(name, token_hash, created_at, created_by) VALUES (?, ?, ?, ?)')
+    .run(label, tokenHash(token), at, createdBy ?? null);
   return { id: Number(res.lastInsertRowid), name: label, created_at: at, last_used: null, sessions: 0, token };
 }
 
 export function listAccessTokens() {
   return db.prepare(`
-    SELECT t.id, t.name, t.created_at, t.last_used,
+    SELECT t.id, t.name, t.created_at, t.last_used, t.created_by, u.name AS maker_name, u.role AS maker_role,
            COUNT(CASE WHEN r.status != 'skipped' THEN r.id END) AS sessions
     FROM access_tokens t
+    LEFT JOIN users u ON u.id = t.created_by
     LEFT JOIN runs r ON r.started_by_kind = 'mcp' AND r.started_by_id = CAST(t.id AS TEXT)
     GROUP BY t.id ORDER BY t.id
-  `).all().map((r) => ({ ...r, sessions: Number(r.sessions) }));
+  `).all().map(({ created_by: makerId, maker_name: makerName, maker_role: makerRole, ...r }) => ({
+    ...r, sessions: Number(r.sessions), made_by: makerOf(makerId, makerName, makerRole),
+  }));
 }
 
 export function revokeAccessToken(id) {
@@ -353,10 +358,17 @@ export function revokeAccessToken(id) {
 
 /** The access token a request brings: undefined when it brings none, null when the one it brings is not valid. */
 function accessTokenOf(token) {
-  const row = db.prepare('SELECT id, name, created_at, last_used FROM access_tokens WHERE token_hash = ?').get(tokenHash(token));
+  const row = db.prepare(`SELECT t.id, t.name, t.created_at, t.last_used, t.created_by, u.role AS maker_role
+    FROM access_tokens t LEFT JOIN users u ON u.id = t.created_by WHERE t.token_hash = ?`).get(tokenHash(token));
   if (!row) return null;
-  if (!row.last_used || Date.now() - Date.parse(row.last_used) > 60_000) db.prepare('UPDATE access_tokens SET last_used = ? WHERE id = ?').run(now(), row.id);
-  return { ...row };
+  const { created_by: maker, maker_role: makerRole, ...found } = row;
+  if (!makerMayUse(maker, makerRole)) {
+    // Its maker is gone (removed by a version from before created_by, say): it goes too, as their sign-ins do.
+    if (makerRole == null) db.prepare('DELETE FROM access_tokens WHERE id = ?').run(found.id);
+    return null;
+  }
+  if (!found.last_used || Date.now() - Date.parse(found.last_used) > 60_000) db.prepare('UPDATE access_tokens SET last_used = ? WHERE id = ?').run(now(), found.id);
+  return found;
 }
 
 // ---------- Wrong passwords and tokens ----------
@@ -641,8 +653,10 @@ export function mountAuth(app) {
 export function mountAccessTokenSettings(app) {
   app.get('/api/access-tokens', requireBrowser, requireOwner, (req, res) => res.json(listAccessTokens()));
   app.post('/api/access-tokens', requireBrowser, requireOwner, (req, res) => {
+    // The web version keeps who made every token, so one nobody could remove later is refused.
+    if (SERVER_MODE && req.session.user_id == null) return res.status(403).json({ error: 'Sign in again to make an access token.' });
     try {
-      res.set('Cache-Control', 'no-store').json(createAccessToken(req.body?.name));
+      res.set('Cache-Control', 'no-store').json(createAccessToken(req.body?.name, req.session.user_id));
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

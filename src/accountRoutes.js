@@ -390,12 +390,16 @@ export function mountAccountRoutes(app) {
     if (user.role === 'owner' && db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner'").get().n <= 1) {
       throw httpError(409, LAST_OWNER_ERROR);
     }
-    // Everything kept about the person goes with them (the Privacy page says so): their sign-ins, their links and the
-    // invites to their email address. Those are the one they joined with, unused or expired ones to the address they
-    // use now (while they hold it nobody can be invited to it), and ones from before they joined to the address they
-    // joined with, if they have moved on from it (a later one is for whoever uses that address now). Invites and links
-    // they made for other people stay. Their name stays on the work they started.
+    // Everything kept about the person goes with them (the Privacy page says so): their sign-ins, their links, the
+    // access tokens and app connections they made (and codes they approved that no app has used yet), and the invites
+    // to their email address. Those are the one they joined with, unused or expired ones to the address they use now
+    // (while they hold it nobody can be invited to it), and ones from before they joined to the address they joined
+    // with, if they have moved on from it (a later one is for whoever uses that address now). Invites and links they
+    // made for other people stay. Their name stays on the work they started.
     transaction(() => {
+      db.prepare('DELETE FROM access_tokens WHERE created_by = ?').run(id);
+      db.prepare('DELETE FROM oauth_grants WHERE created_by = ?').run(id);
+      db.prepare('DELETE FROM oauth_codes WHERE created_by = ?').run(id);
       const unused = 'DELETE FROM invites WHERE used_by IS NULL AND email = ? COLLATE NOCASE';
       if (user.email) db.prepare(unused).run(user.email);
       for (const { email } of db.prepare('SELECT email FROM invites WHERE used_by = ?').all(id)) {

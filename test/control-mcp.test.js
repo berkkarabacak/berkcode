@@ -1307,7 +1307,10 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.equal(apps.length, 3);
   assert.deepEqual(apps.find((app) => app.id === grant.id), {
     id: grant.id, name: 'Fake <Claude>', scope: 'read', created_at: grant.created_at, last_used: grant.last_used,
+    // The owner who approved it (the main owner here, signed in with the password).
+    made_by: { id: 1, name: 'Owner', role: 'owner' },
   });
+  assert.equal(grant.created_by, 1);
   assert.ok(grant.last_used >= grant.created_at);
   assert.equal((await call(web, 'DELETE', '/api/connected-apps/' + grant.id, { cookie })).status, 200);
   assert.equal((await rpc(bearer(rotated))).status, 401);

@@ -38,7 +38,10 @@ Complete the same browser approval. Anthropic's cloud needs to reach the address
 [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 
 To change an app's grant, disconnect it under Settings → **Claude Code → Connected apps** and connect again.
-Changing the main Owner's password disconnects all apps and removes script tokens.
+Changing the main Owner's password disconnects all apps and removes script tokens. In the web version a grant or
+script token belongs to the Owner who made it: removing that person removes it, and it stops working while that person
+is a Member (the app may then have to connect again). Older ones, made before this was kept, stay until an Owner
+removes them.
 
 **Permissions.** Each tool asks for permission at its first use. To allow all of them, add `"mcp__agent-runner"` to
 `permissions.allow` in `~/.claude/settings.json`. Ask the user before doing that.

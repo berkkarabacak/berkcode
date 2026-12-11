@@ -186,7 +186,8 @@ test('a sign-out or someone else signing in starts the page again, and it keeps 
 test('the Privacy page says what signing out and removing a person do', () => {
   const privacy = read('public/privacy.html');
   assert.match(privacy, /The unsent messages are only for you: signing out removes them, and so does someone else opening Subcrew on that browser\./);
-  assert.match(privacy, /That deletes your account, your sign-ins, the invites sent to your email address and any sign-in or password links made for you\./);
+  assert.match(privacy, /That deletes your account, your sign-ins, the access tokens and app connections recorded as yours, the invites sent to your email address and any sign-in or password links made for you\./);
+  assert.match(privacy, /who made each one, when, and when it was last used\. Older ones, made before Subcrew kept this, do not say who made them\./);
   assert.doesNotMatch(privacy, /does not remove those unsent messages|stays on record/);
 });
 
