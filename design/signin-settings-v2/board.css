@@ -1,0 +1,148 @@
+/* Subcrew Settings → Sign-in and email, design V2 (simpler). The screens use the app's own style.css; this file adds
+   the board around them and the few new pieces the page needs (marked NEW). */
+
+html, body { height: auto; overflow: visible; }
+body { margin: 0; background: #161513; color: #f3efe7; font-family: var(--font); -webkit-font-smoothing: antialiased; color-scheme: dark; }
+#board { width: 2962px; padding: 90px 80px 100px; }
+
+/* ---------- board ---------- */
+.b-head { margin-bottom: 64px; max-width: 2700px; }
+.b-title { font: 500 64px/1.1 var(--serif); margin: 0 0 16px; letter-spacing: -0.5px; color: #f3efe7; }
+.b-sub { font-size: 24px; color: #c4bfb4; margin: 0 0 20px; line-height: 1.45; max-width: 2300px; }
+.b-refs { font-size: 19px; color: #b7b1a6; line-height: 1.5; margin: 0; }
+.b-refs b { color: #f3efe7; font-weight: 600; }
+.b-section { font: 600 30px var(--font); margin: 10px 0 30px; color: #f3efe7; display: flex; align-items: baseline; gap: 16px; }
+.b-section span { font-weight: 400; color: #b7b1a6; font-size: 22px; }
+.b-row { display: flex; gap: 70px; margin-bottom: 76px; align-items: flex-start; }
+.shot { display: flex; flex-direction: column; gap: 16px; }
+.cap { font: 600 24px var(--font); color: #f3efe7; display: flex; align-items: baseline; gap: 14px; }
+.cap .id { color: #e89a7e; }
+.cap small { color: #b7b1a6; font-weight: 400; font-size: 19px; }
+.note { font-size: 19px; color: #c4bfb4; line-height: 1.5; margin: 0; }
+.shot.laptop .note { width: 1366px; }
+.shot.phone .note { width: 390px; }
+.b-notes { display: flex; gap: 40px; margin-top: 10px; }
+.b-card { flex: 1; background: #22211f; border: 1px solid #3a3833; border-radius: 20px; padding: 34px 38px; }
+.b-card h3 { font: 600 26px var(--font); margin: 0 0 18px; color: #f3efe7; }
+.b-card ul { margin: 0; padding: 0 0 0 24px; display: flex; flex-direction: column; gap: 12px; }
+.b-card li { font-size: 20px; line-height: 1.5; color: #d9d4ca; }
+.b-card li b { color: #f3efe7; }
+
+/* ---------- a screen ---------- */
+.frame {
+  position: relative; overflow: hidden; color-scheme: dark; background: var(--bg); color: var(--text);
+  font-family: var(--font); font-size: 15px; line-height: 1.5; border-radius: 14px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / .09), 0 24px 70px rgb(0 0 0 / .5);
+}
+.frame.laptop { width: 1366px; height: 768px; }
+.frame.phone { width: 390px; height: 844px; border-radius: 40px; }
+.frame h1, .frame h2, .frame h3 { color: var(--text); }
+.shell { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100%; }
+.shell .settings-view { height: 100%; }
+.frame .settings-sidebar nav { overflow: hidden; }
+.frame.phone .settings-view { padding: 18px 18px 40px; }
+.frame.phone .settings-index-link.btn { display: inline-flex; margin: 0 0 14px -8px; padding: 5px 8px; }
+.frame.phone .settings-page-header { margin-bottom: 20px; }
+.frame.phone .settings-page-header h1 { font-size: 24px; }
+
+/* NEW: the one-time task at the top ("One last step: confirm your email") */
+.todo-card { display: flex; align-items: center; gap: 14px; padding: 15px 16px 15px 15px; margin: 0 0 30px; border-radius: 12px; background: var(--hint-bg); border: 1px solid var(--hint-border); }
+.todo-ic { width: 40px; height: 40px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-dark); display: flex; align-items: center; justify-content: center; flex: none; }
+.todo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.todo-text b { font-size: 15px; font-weight: 650; }
+.todo-text span { font-size: 13.5px; color: var(--muted); }
+.todo-card > button { flex: none; }
+.phone .todo-card { flex-wrap: wrap; }
+.phone .todo-card > button { width: 100%; justify-content: center; }
+.phone .todo-text { flex-basis: calc(100% - 54px); }
+
+/* NEW: a way in or a service, as one row: icon, name, one plain line, how it is doing */
+.method .method-text { display: flex; align-items: flex-start; gap: 13px; }
+.method-ic { width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel); color: var(--text); display: flex; align-items: center; justify-content: center; flex: none; }
+.method-ic svg { width: 19px; height: 19px; }
+.method .setting-name { font-size: 14.5px; }
+.method-state { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; font-size: 13px; color: var(--muted); }
+.state-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.state-dot.ok { background: var(--green); }
+.state-dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.method-state .ok-words { color: var(--green); font-weight: 600; }
+.method-state .sep { color: var(--faint); }
+.method-state .linklike { font-size: 13px; font-weight: 600; }
+.always { font-size: 13px; color: var(--muted); font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--bubble); }
+.settings-page .settings-section > .settings-note.tip { margin-top: 12px; }
+
+/* dialogs inside a picture */
+.frame .modal-backdrop { position: absolute; padding-top: 70px; animation: none; }
+.frame .modal { animation: none; padding: 22px 26px 22px; }
+.modal-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.modal-top h2 { margin: 0; font-size: 19px; display: flex; align-items: center; gap: 10px; }
+.modal-top .icon-btn svg { width: 18px; height: 18px; }
+.modal-lead { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+.modal-lead b { color: var(--text); font-weight: 600; }
+.m-field { display: flex; flex-direction: column; gap: 7px; margin-bottom: 18px; }
+.m-label { font-size: 13.5px; font-weight: 650; }
+.m-input { min-height: 42px; border-radius: 9px; border: 1px solid var(--control-border); background: light-dark(#fff, #1f1e1c); display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 14.5px; }
+.m-input.focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.m-input .ph { color: var(--faint); }
+.m-input .dots { flex: 1; letter-spacing: 3px; font-size: 16px; }
+.m-input .end { margin-left: auto; color: var(--muted); display: flex; }
+.m-input .end svg { width: 18px; height: 18px; }
+.m-input.mono-val { font-family: var(--mono); font-size: 13.5px; }
+.m-hint { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; color: var(--muted); }
+.m-hint svg { width: 15px; height: 15px; flex: none; }
+.m-hint b { color: var(--text); font-weight: 600; }
+.m-small { font-size: 13px; color: var(--faint); margin: 0 0 18px; }
+.modal-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+.modal-actions.spread { justify-content: space-between; }
+.modal-actions .right { display: flex; gap: 8px; }
+.danger-link { border: 0; background: transparent; padding: 6px 2px; color: var(--red); font-weight: 600; font-size: 14px; }
+.bigmark { width: 56px; height: 56px; border-radius: 15px; background: var(--accent-soft); color: var(--accent-dark); display: flex; align-items: center; justify-content: center; margin: 4px 0 16px; }
+.bigmark svg { width: 26px; height: 26px; }
+.big-title { font-size: 21px; font-weight: 650; margin: 0 0 8px; }
+
+/* NEW: setup as numbered steps (behind "Change setup" and "Set up") */
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 18px; counter-reset: step; }
+.steps > li { position: relative; padding-left: 38px; counter-increment: step; }
+.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-dark); font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.step-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 26px; }
+.step-head b { font-size: 14.5px; font-weight: 650; }
+.step-head button svg { width: 15px; height: 15px; }
+.steps p { margin: 4px 0 8px; font-size: 13.5px; color: var(--muted); }
+.kv { display: grid; grid-template-columns: 118px minmax(0, 1fr); align-items: center; gap: 10px; margin-top: 8px; }
+.kv > span { font-size: 13px; font-weight: 600; color: var(--muted); }
+.kv .command-box { margin: 0; padding: 6px 8px 6px 10px; }
+.kv .command-box code { font-size: 12.5px; }
+.kv .command-box button { margin-left: auto; }
+.saved-line { display: flex; align-items: center; gap: 10px; }
+.saved { font-family: var(--mono); font-size: 12.5px; color: var(--green); background: var(--green-soft); border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
+.saved-line .m-input { flex: 1; }
+.disclose { display: flex; align-items: center; gap: 7px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.disclose svg { width: 16px; height: 16px; transform: rotate(-90deg); }
+
+/* the page an emailed link opens (real sign-in classes) */
+.frame .signin-shell, .frame .signin-left { min-height: 100%; height: 100%; }
+.frame .signin-art { min-height: auto; }
+.frame .signin-input.mock { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.frame .signin-input .dots { flex: 1; letter-spacing: 3px; font-size: 17px; }
+.frame .signin-where { margin-top: auto; }
+.art-mock { flex: 1; display: flex; align-items: center; justify-content: center; }
+.art-tile { width: 360px; padding: 26px 28px; border-radius: 18px; background: var(--panel); border: 1px solid var(--border); box-shadow: 0 26px 60px var(--shadow); display: flex; flex-direction: column; gap: 12px; }
+.art-tile .row1 { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; }
+.art-tile .row1 .state-dot { width: 9px; height: 9px; }
+.art-tile .row2 { font-size: 13px; color: var(--muted); padding-left: 21px; }
+
+/* a short message at the bottom of the screen */
+.toast-mock { position: absolute; right: 22px; bottom: 22px; display: flex; align-items: center; gap: 10px; background: var(--toast); color: var(--toast-ink); padding: 11px 16px; border-radius: 10px; box-shadow: 0 4px 16px var(--shadow); font-size: 14px; max-width: 460px; }
+.toast-mock svg { width: 17px; height: 17px; flex: none; }
+
+/* V2 review round */
+.kv { grid-template-columns: 150px minmax(0, 1fr); }
+.kv code, .steps .command-box code { overflow-wrap: normal; word-break: normal; white-space: normal; }
+.steps p.faint { color: var(--faint); font-size: 12.5px; margin-top: -2px; }
+.steps.tight { gap: 14px; }
+.steps .command-box { margin: 6px 0 0; padding: 6px 8px 6px 10px; }
+.who-box { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 10px 12px; border-radius: 10px; background: var(--hint-bg); border: 1px solid var(--hint-border); font-size: 13px; color: var(--muted); }
+.who-box > svg { width: 16px; height: 16px; flex: none; color: var(--amber); }
+.who-box b { color: var(--text); }
+.who-box button { flex: none; margin-left: auto; white-space: nowrap; }
+.modal-top h2 > svg { flex: none; }
