@@ -32,8 +32,8 @@ const passwordRow = `<div class="setting-row signin-method">
 </div>`;
 
 function serviceRow({ key, id, name, description, hint }, info) {
-  const change = `<button class="linklike" type="button" data-signin-setup="${key}">Change setup</button>`;
-  const test = '<button class="linklike" type="button" data-signin-test>Send me a test</button>';
+  const change = `<span class="signin-state-action">${divider}<button class="linklike" type="button" data-signin-setup="${key}">Change setup</button></span>`;
+  const test = `<span class="signin-state-action">${divider}<button class="linklike" type="button" data-signin-test>Send me a test</button></span>`;
   const from = key === 'mail' && info?.ready ? `<b>${esc(info.from || info.user)}</b>` : '';
   const problem = key === 'mail' && info?.on && info.last_problem?.reason;
   const stateClass = problem ? 'failed' : info?.on ? 'ready' : 'off';
@@ -44,15 +44,13 @@ function serviceRow({ key, id, name, description, hint }, info) {
     links = `${divider}<span>${hint}</span>`;
   } else if (info && !info.on) {
     words = 'Off';
-    links = divider + change;
+    links = change;
   } else if (problem) {
     words = `<span class="signin-failed-label">${dot}<b>Last email failed:</b></span> ${esc(problem)}`;
-    links = divider + test + divider + change;
+    links = test + change;
   } else if (info?.on) {
     words = 'Ready';
-    if (key === 'mail') links = divider + test;
-    if (key === 'google') links = `${divider}<span>only for Google accounts you add</span>`;
-    links += divider + change;
+    links = key === 'mail' ? test + change : change;
   }
   const state = `<div class="signin-method-state ${stateClass}" id="${id}-state">
     ${problem ? '' : dot}<span class="signin-state-words">${words}</span>${links}</div>
@@ -122,7 +120,7 @@ function sentHtml(email) {
     <p class="signin-dialog-lead">We sent a link to <b>${esc(email)}</b>.
       <span class="signin-open-desktop">${openEmail}</span>
       <span class="signin-open-phone">Open your email in a new tab of this browser, not in the Gmail app, and tap the link within 15 minutes.</span></p>
-    <p class="signin-sent-note"><span class="signin-open-desktop">It won’t work from your phone or another browser. </span><span class="signin-open-phone">It won’t work in the Gmail app or another browser. </span>Nothing came? Look in Spam, or send a new link in 45 seconds.</p>
+    <p class="signin-sent-note"><span class="signin-open-desktop">It won’t work from your phone or another browser. </span>Nothing came? Look in Spam, or send a new link in 45 seconds.</p>
     <div class="signin-dialog-actions"><button type="button" class="primary" data-signin-close autofocus>OK</button></div>`;
 }
 

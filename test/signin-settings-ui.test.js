@@ -126,8 +126,7 @@ test('confirmation keeps the sent card and countdown through a reload, expires i
     [['POST', confirmUrl, { current_password: 'fixture password' }]]);
   assert.match(view.content.innerHTML, /Check your email/);
   assert.match(view.content.innerHTML, /not in the Gmail app, and tap the link within 15 minutes\./);
-  assert.match(view.content.innerHTML, /class="signin-open-phone">It won’t work in the Gmail app or another browser\. <\/span>Nothing came\? Look in Spam, or send a new link in 45 seconds\./);
-  assert.match(view.content.innerHTML, /class="signin-open-desktop">It won’t work from your phone or another browser\./);
+  assert.match(view.content.innerHTML, /<p class="signin-sent-note"><span class="signin-open-desktop">It won’t work from your phone or another browser\. <\/span>Nothing came\? Look in Spam, or send a new link in 45 seconds\.<\/p>/);
   assert.match(view.card.innerHTML, /Link sent to alex@example.com/);
   assert.match(view.resendLabel.textContent, /^Send a new link in \d+ s$/);
   assert.equal(view.resend.disabled, true);
@@ -256,7 +255,7 @@ test('the settings rows show the right states, controls and descriptions', async
   assert.match(configured.rows.github.innerHTML, />Off<\/span>/);
   assert.match(configured.rows.github.innerHTML, /role="switch"[^>]+aria-label="Sign in with GitHub"[^>]+aria-describedby="setting-github-signin-description github-signin-state"/);
   assert.doesNotMatch(configured.rows.github.innerHTML, /checked/);
-  assert.match(configured.rows.google.innerHTML, />Ready<\/span>.*only for Google accounts you add/s);
+  assert.match(configured.rows.google.innerHTML, />Ready<\/span><span class="signin-state-action"><span class="signin-state-divider" aria-hidden="true">·<\/span><button[^>]*>Change setup<\/button>/);
   assert.match(configured.rows.google.innerHTML, /role="switch"[^>]+ checked/);
   assert.match(configured.rows.mail.innerHTML, /links go out from <b>mailer@example.com<\/b>\./);
   assert.match(configured.rows.mail.innerHTML, />Ready<\/span>.*Send me a test.*Change setup/s);
@@ -269,7 +268,8 @@ test('the settings rows show the right states, controls and descriptions', async
   assert.match(failed.rows.mail.innerHTML, /signin-method-state failed/);
   assert.match(failed.rows.mail.innerHTML, /class="signin-failed-label"><i class="signin-state-dot"[^>]*><\/i><b>Last email failed:<\/b><\/span> The mail server could not be reached\./);
   assert.match(failed.rows.mail.innerHTML, /role="switch"[^>]+ checked/);
-  assert.match(failed.rows.mail.innerHTML, /Send me a test<\/button>.*·.*Change setup/s);
+  const actions = [...failed.rows.mail.innerHTML.matchAll(/<span class="signin-state-action"><span class="signin-state-divider" aria-hidden="true">·<\/span><button[^>]*>([^<]+)<\/button><\/span>/g)];
+  assert.deepEqual(actions.map(([, label]) => label), ['Send me a test', 'Change setup']);
   await failed.click('[data-signin-test]');
   assert.deepEqual(failed.calls.find(([method]) => method === 'POST'), ['POST', '/api/settings/mail/test', { to: person.email }]);
 
