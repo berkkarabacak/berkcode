@@ -386,7 +386,14 @@ test('Your account saves the name and email, sends the current password for a se
   const root = fakeElement('account');
   let signedOut = 0;
   const saved = [];
-  wireAccount(root, { me: alex, request, onSaved: (me) => saved.push(me), signOut: () => { signedOut++; } });
+  wireAccount(root, {
+    me: alex, request, onSaved: (me) => saved.push(me), signOut: () => { signedOut++; },
+    endSignIn: async (logout) => {
+      calls.push(['forget unsent messages']);
+      await logout();
+      calls.push(['mark this browser signed out']);
+    },
+  });
   const box = root.querySelector('#account-profile');
 
   box.querySelector('#account-name-edit').onclick();
@@ -405,8 +412,10 @@ test('Your account saves the name and email, sends the current password for a se
   await emailForm.onsubmit({ preventDefault() {} });
   assert.deepEqual(calls[1], ['PATCH', '/api/me', { email: 'new@example.com', current_password: 'current secret' }]);
 
+  // Signing out removes the unsent messages this browser keeps around ending the sign-in (public/js/drafts.js), then
+  // leaves for the sign-in page.
   await root.querySelector('#account-sign-out').onclick();
-  assert.deepEqual(calls[2], ['POST', '/api/logout', undefined]);
+  assert.deepEqual(calls.slice(2), [['forget unsent messages'], ['POST', '/api/logout', undefined], ['mark this browser signed out']]);
   assert.equal(signedOut, 1);
 });
 
