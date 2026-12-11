@@ -61,26 +61,9 @@ jobs:
         run: sudo bash deploy/smoke-test.sh
       - name: HTTPS in front of it with deploy/https.sh (a test certificate)
         run: |
-          # On the hosted runner, give transient listeners up to 10 seconds to release the test ports.
-          for attempt in {1..6}; do
-            listeners="$(sudo ss -H -ltnp '( sport = :80 or sport = :443 )')"
-            if [ -z "$listeners" ]; then
-              exec sudo TLS=internal bash deploy/https.sh
-            fi
-            echo "Listeners on ports 80 or 443 (attempt $attempt of 6):"
-            printf '%s\n' "$listeners"
-            if [ "$attempt" -eq 6 ]; then
-              echo '::error::Ports 80 and 443 must be free for the HTTPS test.'
-              exit 1
-            fi
-            # Stop only runner web services seen listening on the test ports.
-            for service in apache2 nginx caddy; do
-              if grep -Fq "\"$service\"" <<<"$listeners"; then
-                sudo systemctl stop "$service.service" || true
-              fi
-            done
-            sleep 2
-          done
+          # The hosted runner's outbound proxy can listen on 127.0.0.2:443.
+          sudo ss -ltnp '( sport = :80 or sport = :443 )'
+          sudo TLS=internal BIND=127.0.0.1 bash deploy/https.sh
       - name: The same checks through HTTPS
         run: sudo BASE=https://agents.example.test RESOLVE=127.0.0.1 INSECURE=1 bash deploy/smoke-test.sh
       - name: How the container runs, and a whole chat inside it

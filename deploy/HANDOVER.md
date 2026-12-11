@@ -490,6 +490,8 @@ the saved one.
 
 - `deploy/https.sh`: `EMAIL` (optional, for expiry notices); `TLS=internal` gives a self-signed test certificate, for
   tests only.
+  `BIND=127.0.0.1` limits HTTPS and its port 80 redirect to that IPv4 address and is mainly for test machines.
+  Leave it unset to listen on all addresses.
 - `deploy/smoke-test.sh`: `BASE` (default: the app on this server) and `PASSWORD_FILE`; for tests `RESOLVE` and
   `INSECURE`.
 - GitHub checks every change with these same scripts, on an x86-64 and on an ARM64 machine: the "CI" workflow.
