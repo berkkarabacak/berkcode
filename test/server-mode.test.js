@@ -186,6 +186,28 @@ async function signIn(ip = '203.0.113.4', userAgent = '') {
   }));
 }
 
+test('the About and Privacy pages are open to everyone, signed in or not, and the sign-in page links to them', async () => {
+  // Google's sign-in screen links to the app's home page and privacy policy: Google's checks need them public.
+  const cookie = await signIn('203.0.113.30');
+  for (const [page, title, says] of [['/about', 'About', /Hand off the work/], ['/privacy', 'Privacy', /Google API Services User Data Policy/]]) {
+    for (const who of [{}, { cookie }]) {
+      const response = await call(web, 'GET', page, who);
+      assert.equal(response.status, 200, `${page} ${who.cookie ? 'signed in' : 'signed out'}`);
+      assert.match(response.text, new RegExp(`<title>${title} · Subcrew</title>`));
+      assert.match(response.text, says);
+      assert.match(response.text, /href="\/privacy"/, `${page} links to the privacy page`);
+    }
+    assert.equal((await call(web, 'GET', `${page}/`)).status, 200, `${page}/ too`);
+    assert.equal((await call(web, 'HEAD', page)).status, 200, `HEAD ${page}`);
+  }
+  const login = await call(web, 'GET', '/login');
+  assert.match(login.text, /<a href="\/about">About Subcrew<\/a><a href="\/privacy">Privacy<\/a>/);
+  // Only these two pages are opened: what is under them, and the app itself, stay behind the sign-in.
+  assert.equal((await call(web, 'GET', '/privacy/more')).status, 302);
+  assert.equal((await call(web, 'GET', '/about.html')).status, 302);
+  assert.equal((await call(web, 'GET', '/')).status, 302);
+});
+
 test('only a signed-in web browser can save a valid web address', async () => {
   const endpoint = '/api/settings/web-address';
   const address = 'https://app.example.test:8443';

@@ -415,6 +415,8 @@ const OPEN_PATHS = new Set([
   '/js/login.js', '/js/signinPages.js', '/js/agentIcons.js', '/js/theme.js',
   // Part 4: GitHub and Google sign-in (src/signinProviders.js) and asking for a reset or sign-in link by email.
   '/api/login/github', '/api/login/google', '/api/login/github/callback', '/api/login/google/callback', '/api/login/email-link',
+  // The public About and Privacy pages (src/signinPages.js): Google's sign-in screen links to them.
+  '/about', '/privacy',
 ].map((openPath) => openPath.toLowerCase())); // isOpenPath compares lower-case paths.
 /** The invite and reset links: their pages and their own API routes, each open only for the method it has. */
 const OPEN_TOKEN_ROUTES = [
