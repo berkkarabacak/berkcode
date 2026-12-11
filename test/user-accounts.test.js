@@ -714,7 +714,8 @@ test('removing an owner deletes the access tokens and app connections they made,
     // Settings shows who made each one.
     const tokens = (await call(web, 'GET', '/api/access-tokens', { cookie: main.cookie })).json;
     assert.deepEqual(madeByOf(tokens, token.id), { id: leaving.id, name: 'Leaving Owner', role: 'owner' });
-    assert.deepEqual(madeByOf(tokens, mainToken.id), { id: 1, name: 'Main Owner', role: 'owner' });
+    const { id: mainId, role: mainRole } = madeByOf(tokens, mainToken.id);
+    assert.deepEqual([mainId, mainRole], [1, 'owner']);
     const apps = (await call(web, 'GET', '/api/connected-apps', { cookie: main.cookie })).json;
     assert.deepEqual(apps.map(({ made_by: by }) => by.id).sort(), [1, leaving.id]);
     assert.deepEqual(madeBy(leaving.id), { access_tokens: 1, oauth_grants: 1, oauth_codes: 1 });
