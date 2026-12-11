@@ -439,7 +439,7 @@ export function wireSettingsPage(root, page, context) {
   // Sign-in and accounts, part 3: People (owners), Your account (everyone with an account) and the web address.
   if (page === 'people') wirePeople(root, { onSelfChanged: context.onRoleChanged });
   if (page === 'account') wireAccount(root, { me: context.me, onSaved: () => refresh?.() });
-  if (page === 'sign-in') wireSignInSettings(root, { me: context.me });
+  if (page === 'sign-in') wireSignInSettings(root, { me: context.me, onAccountSaved: refresh });
   if (page === 'web-address') wireWebAddress(root, context);
   if (page === 'share' && !serverMode) wireShare(root);
   if (page === 'backup') wireBackup(root, context);

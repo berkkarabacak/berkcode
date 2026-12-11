@@ -1,3 +1,5 @@
+import { settingsIcon } from './icons.js';
+
 export const DEFAULT_LOGIN_OPTIONS = Object.freeze({
   main_owner_needs_email: false,
   demo: false,
@@ -142,6 +144,7 @@ const icons = {
   user: lineIcon('<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>'),
   mail: lineIcon('<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m3.5 7 8.5 6 8.5-6"/>'),
 };
+export const signInIcon = (name) => icons[name];
 
 const or = '<div class="signin-or"><i></i><span>or</span><i></i></div>';
 const back = (label = 'Other ways to sign in', id = 'back-signin') =>
@@ -194,11 +197,11 @@ function emailField(email = '', { locked = false, edit = false, focus = true } =
   </div>`;
 }
 
-function passwordField({ id = 'password', label = 'Password', autocomplete = 'current-password', bad = false, forgot = false, focus = true } = {}) {
+function passwordField({ id = 'password', label = 'Password', autocomplete = 'current-password', bad = false, forgot = false, focus = true, describedBy } = {}) {
   return `<div class="signin-field">
     <div class="signin-label"><label for="${id}">${esc(label)}</label>${forgot ? '<button class="signin-link" id="forgot-password" type="button">Forgot password?</button>' : ''}</div>
     <div class="signin-input${bad ? ' bad' : ''}">
-      <input id="${id}" name="password" type="password" autocomplete="${autocomplete}" ${autocomplete === 'new-password' ? 'minlength="8"' : ''} required ${focus ? 'autofocus' : ''} ${bad ? 'aria-invalid="true"' : ''} />
+      <input id="${id}" name="password" type="password" autocomplete="${autocomplete}" ${autocomplete === 'new-password' ? 'minlength="8"' : ''} required ${focus ? 'autofocus' : ''} ${bad ? 'aria-invalid="true"' : ''}${describedBy ? ` aria-describedby="${describedBy}"` : ''} />
       <button class="signin-eye" type="button" data-password-target="${id}" aria-label="Show password" aria-controls="${id}" aria-pressed="false">${icons.eye}</button>
     </div>
   </div>`;
@@ -296,12 +299,28 @@ export function checkEmailHtml({ options = DEFAULT_LOGIN_OPTIONS, email, purpose
  * The page an emailed sign-in link opens: signing in needs this button, so a mail scanner can't use the link up. The
  * link that proves the main owner's email asks for their password too (`linkNeedsPassword`).
  */
-export function signInLinkHtml({ email, error = null, linkNeedsPassword = false }) {
+export function signInLinkHtml({ email, error = null, linkNeedsPassword = false, linkOpenElsewhere = false }) {
+  if (linkOpenElsewhere) {
+    return `<span class="signin-bigmark">${settingsIcon('laptop')}</span>
+      <h1 class="signin-title">Open this link on your computer</h1>
+      <p class="signin-lead">This link works only in the browser where you use Subcrew. Open your email there and click the link again. It still works for 15 minutes.</p>
+      <p class="signin-hint">${settingsIcon('info')}Nothing was changed.</p>`;
+  }
+  if (linkNeedsPassword) {
+    return `<span class="signin-bigmark">${settingsIcon('mail-check')}</span>
+      <h1 class="signin-title">Confirm your email</h1>
+      <p class="signin-lead">Type your Subcrew password once more to confirm <b>${esc(email)}</b>. We ask twice to keep your account safe.</p>
+      <form id="link-form">
+        ${errorAlert(error)}
+        ${passwordField({ label: 'Your Subcrew password', bad: error?.status === 400 || error?.status === 429, describedBy: 'confirm-link-hint' })}
+        <p class="signin-hint" id="confirm-link-hint">${settingsIcon('info')}Not a Gmail, Google or app password.</p>
+        <button class="signin-btn primary" type="submit">Confirm my email</button>
+      </form>`;
+  }
   return `<h1 class="signin-title">Sign in to Subcrew</h1>
-    <p class="signin-lead">Sign in as <b>${esc(email)}</b> on this browser.${linkNeedsPassword ? ' This link proves your email, so type your password too.' : ''}</p>
+    <p class="signin-lead">Sign in as <b>${esc(email)}</b> on this browser.</p>
     <form id="link-form">
       ${errorAlert(error)}
-      ${linkNeedsPassword ? passwordField({ label: 'Your password', bad: error?.status === 400 || error?.status === 429 }) : ''}
       <button class="signin-btn primary" type="submit">Sign in</button>
     </form>
     <p class="signin-switch">Not you? <a href="/login">Back to sign in</a></p>`;

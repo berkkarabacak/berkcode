@@ -154,6 +154,7 @@ const isMainOwner = (user) => Number(user?.id) === Number(mainOwner()?.id);
  * goes out, sent with their password, and it works only in a browser where they are signed in, with their password.
  */
 const mainOwnerUnproven = (user) => isMainOwner(user) && !emailProven(user);
+const signedInAs = (req, user) => Number(sessionOf(req)?.user_id) === Number(user.id);
 
 /** The signed-in person's own password, typed again (src/auth.js): a wrong or missing one is refused. */
 function checkOwnPassword(req, user, password, wrong) {
@@ -181,7 +182,8 @@ function emailLink(user, purpose) {
   const message = purpose === 'reset'
     ? resetMail({ link: webOrigin() + link.path, works: `${EMAIL_LINK_MINUTES} minutes` })
     : signInLinkMail({ link: webOrigin() + link.path });
-  return trySendMail(user.email, message, purpose === 'reset' ? 'reset link' : 'sign-in link');
+  return trySendMail(user.email, message, purpose === 'reset' ? 'reset link' : 'sign-in link')
+    .then((result) => ({ ...result, expiresAt }));
 }
 
 function refuseWhenClosed() {
@@ -245,8 +247,11 @@ export function mountAccountRoutes(app) {
     checkOwnPassword(req, user, req.body?.current_password);
     lastTestLink.set(user.id, at);
     res.set('Cache-Control', 'no-store');
-    return emailLink(user, 'signin').then(({ sent, error }) => (sent
-      ? res.json({ ok: true, message: `Sent to ${user.email}. Open the link in this browser within ${EMAIL_LINK_MINUTES} minutes.` })
+    return emailLink(user, 'signin').then(({ sent, error, expiresAt }) => (sent
+      ? res.json({
+        ok: true, message: `Sent to ${user.email}. Open the link in this browser within ${EMAIL_LINK_MINUTES} minutes.`,
+        wait: linkWait(lastTestLink, user.id, Date.now()), expires_at: expiresAt,
+      })
       : res.status(502).json({ error })));
   }));
 
@@ -255,8 +260,11 @@ export function mountAccountRoutes(app) {
     if (!link) return;
     const user = userById(link.user_id);
     if (!user) throw httpError(404, SIGN_IN_LINK_ERROR);
-    // The link that proves the main owner's email asks for their password too (see below).
-    res.set('Cache-Control', 'no-store').json({ email: user.email, ...(mainOwnerUnproven(user) && { needs_password: true }) });
+    const needsPassword = mainOwnerUnproven(user);
+    res.set('Cache-Control', 'no-store').json({
+      email: user.email,
+      ...(needsPassword && { needs_password: true, ...(!signedInAs(req, user) && { open_elsewhere: true }) }),
+    });
   }));
 
   // The link opens a page with a button, so a mail scanner that only opens links can't use it up.
@@ -269,7 +277,7 @@ export function mountAccountRoutes(app) {
     // password, and proves it there. Whoever else reads that mailbox, or has only their browser, gets nowhere, and the
     // link stays for the right browser.
     if (mainOwnerUnproven(user)) {
-      if (Number(sessionOf(req)?.user_id) !== Number(user.id)) throw httpError(403, MAIN_OWNER_LINK_ERROR);
+      if (!signedInAs(req, user)) throw httpError(403, MAIN_OWNER_LINK_ERROR);
       checkOwnPassword(req, user, req.body?.current_password, LINK_PASSWORD_ERROR);
     }
     const used = db.prepare('UPDATE sign_in_links SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?').run(now(), link.id, now());

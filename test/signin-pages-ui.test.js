@@ -234,16 +234,25 @@ test('the reset page shows its email and new-password rules and uses the token o
   assert.match(invalidLinkHtml('reset', 'This link has expired or was already used.'), /This link has expired or was already used\./);
 });
 
-test('an emailed sign-in link signs in with its button; the link that proves the main owner’s email asks for the password', async () => {
+test('an emailed sign-in link shows the confirmation form only in the main owner’s signed-in browser', async () => {
   const plain = signInLinkHtml({ email: 'kim@example.com' });
   assert.match(plain, /Sign in as <b>kim@example\.com<\/b> on this browser\.<\/p>/);
   assert.doesNotMatch(plain, /type="password"/);
   const proving = signInLinkHtml({ email: 'owner@example.com', linkNeedsPassword: true, error: error(400, 'That password is not right.') });
-  assert.match(proving, /This link proves your email, so type your password too\./);
-  assert.match(proving, /<label for="password">Your password<\/label>/);
+  assert.match(proving, /<h1 class="signin-title">Confirm your email<\/h1>/);
+  assert.match(proving, /Type your Subcrew password once more to confirm <b>owner@example\.com<\/b>\. We ask twice to keep your account safe\./);
+  assert.match(proving, /<label for="password">Your Subcrew password<\/label>/);
+  assert.match(proving, /Not a Gmail, Google or app password\./);
+  assert.match(proving, />Confirm my email<\/button>/);
   assert.match(proving, /name="password" type="password" autocomplete="current-password"/);
   assert.match(proving, /aria-invalid="true"/);
   assert.match(proving, /That password is not right\./);
+  assert.doesNotMatch(proving, /Not you\?|Back to sign in/);
+  const elsewhere = signInLinkHtml({ email: 'owner@example.com', linkNeedsPassword: true, linkOpenElsewhere: true });
+  assert.match(elsewhere, /Open this link on your computer/);
+  assert.match(elsewhere, /This link works only in the browser where you use Subcrew\./);
+  assert.match(elsewhere, /Nothing was changed\./);
+  assert.doesNotMatch(elsewhere, /<form|<input|owner@example\.com/);
 
   const token = 't'.repeat(43);
   const calls = [];
@@ -258,6 +267,7 @@ test('an emailed sign-in link signs in with its button; the link that proves the
   const controller = readFileSync(new URL('../public/js/login.js', import.meta.url), 'utf8');
   assert.match(controller, /if \(form\.id === 'link-form'\) submit\(form, \(\) => useSignInLink\(route\.token, value\('password'\)\)/);
   assert.match(controller, /state\.linkNeedsPassword = link\.needs_password === true;/);
+  assert.match(controller, /state\.linkOpenElsewhere = link\.open_elsewhere === true;/);
 });
 
 test('page parsing never puts a token in markup', () => {

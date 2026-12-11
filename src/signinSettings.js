@@ -10,6 +10,15 @@ import { MailError, sendMail, validMailAddress } from './mail.js';
 
 export const SIGN_IN_PROVIDERS = { github: 'GitHub', google: 'Google' };
 const MAIL_DEFAULTS = { smtp_host: 'smtp.gmail.com', smtp_port: '587' };
+const MAIL_PROBLEMS = {
+  gmail: 'Gmail refused the app password.',
+  password: 'The mail server refused the user name or app password.',
+  connection: 'The mail server could not be reached.',
+  secure: 'A secure connection to the mail server could not be made.',
+  sender: 'The mail server refused the sender.',
+  recipient: 'The mail server refused the recipient.',
+  other: 'The mail server could not send the email.',
+};
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const printable = (value, max) => typeof value === 'string' && value.length >= 1 && value.length <= max && /^[\x21-\x7e]+$/.test(value);
@@ -56,9 +65,59 @@ export const siteHost = () => {
   }
 };
 
-/** Sends one email with the saved mail settings. Rejects with a MailError in plain words. */
-export function sendAppMail(message, config = mailConfig()) {
-  return sendMail(config, message, { ehloName: PUBLIC_HOST ?? 'localhost' });
+let lastMailAttempt;
+
+function lastMailProblem() {
+  if (lastMailAttempt === undefined) {
+    try {
+      lastMailAttempt = JSON.parse(getSetting('mail_last_attempt') || 'null');
+    } catch {
+      lastMailAttempt = null;
+    }
+  }
+  if (lastMailAttempt?.ok === false && Number.isFinite(Date.parse(lastMailAttempt.at))
+      && Object.values(MAIL_PROBLEMS).includes(lastMailAttempt.reason)) {
+    return { ok: false, at: lastMailAttempt.at, reason: lastMailAttempt.reason };
+  }
+  return null;
+}
+
+function mailProblem(error, host) {
+  // The SMTP client redacts its detailed error. Only our own fixed wording is kept in settings.
+  const words = error instanceof MailError ? error.message : '';
+  if (/^(The mail server did not accept the user name and password|Signing in failed)/.test(words)) {
+    return host === 'smtp.gmail.com' ? MAIL_PROBLEMS.gmail : MAIL_PROBLEMS.password;
+  }
+  if (/^Giving the (sender|recipient) failed/.test(words)) {
+    return words.startsWith('Giving the sender') ? MAIL_PROBLEMS.sender : MAIL_PROBLEMS.recipient;
+  }
+  if (/^Starting a secure connection failed|^The certificate of the mail server|^The mail server .*secure connection/.test(words)) {
+    return MAIL_PROBLEMS.secure;
+  }
+  if (/^Connecting failed|^The mail server .*(connection|not found|not be reached|not answer|took too long)/.test(words)) {
+    return MAIL_PROBLEMS.connection;
+  }
+  return MAIL_PROBLEMS.other;
+}
+
+function rememberMailAttempt(ok, reason = '') {
+  lastMailAttempt = { ok, at: new Date().toISOString(), reason };
+  try {
+    setSetting('mail_last_attempt', JSON.stringify(lastMailAttempt));
+  } catch {
+    console.error('Could not save the last email result.');
+  }
+}
+
+/** Sends one email with the saved settings and records the last completed attempt. */
+export async function sendAppMail(message, config = mailConfig()) {
+  try {
+    await sendMail(config, message, { ehloName: PUBLIC_HOST ?? 'localhost' });
+  } catch (error) {
+    rememberMailAttempt(false, mailProblem(error, config.host));
+    throw error;
+  }
+  rememberMailAttempt(true);
 }
 
 function settingsView() {
@@ -74,6 +133,7 @@ function settingsView() {
     };
   };
   const config = mailConfig();
+  const lastProblem = lastMailProblem();
   return {
     web_address: webOrigin(),
     github: provider('github'),
@@ -87,6 +147,7 @@ function settingsView() {
       from: getSetting('smtp_from'),
       ready: mailReady(),
       on: mailOn(),
+      ...(lastProblem && { last_problem: lastProblem }),
     },
   };
 }

@@ -1181,8 +1181,6 @@ body.oauth-consent-page { overflow: auto; padding: 24px 16px; }
 .setting-control .setting-actions { justify-content: flex-end; }
 .setting-actions > input { flex: 1 1 148px; width: auto; min-width: 0; }
 .setting-actions > input[type=file] { min-width: min(180px, 100%); }
-.setting-actions > input.mail-port { flex: 0 0 6.5em; }
-.signin-callback .command-box { margin: 0; text-align: left; }
 .setting-actions > button { white-space: normal; text-align: left; }
 .setting-detail .setting-actions { margin-top: 8px; }
 .setting-detail .command-box { margin: 5px 0; }
@@ -1302,6 +1300,99 @@ button.person-menu { padding: 4px 6px; display: inline-flex; align-items: center
 }
 @media (max-width: 600px) {
   .settings-page[data-settings-page="task-levels"] .setting-control { max-width: none; }
+}
+
+/* Sign-in and email settings and the email confirmation link */
+.signin-email-card { display: flex; align-items: center; gap: 14px; padding: 15px 16px 15px 15px; margin-bottom: 30px; border-radius: 12px; background: var(--hint-bg); border: 1px solid var(--hint-border); }
+.signin-card-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-dark); }
+.signin-card-icon svg { width: 20px; height: 20px; }
+.signin-card-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.signin-card-text b { font-size: 15px; font-weight: 650; }
+.signin-card-text span { font-size: 13.5px; color: var(--muted); }
+.signin-email-card > button { flex: none; }
+.signin-method-text { display: flex; align-items: flex-start; gap: 13px; }
+.signin-method-text > div { min-width: 0; }
+.signin-method-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
+.signin-method-icon svg { width: 19px; height: 19px; }
+.signin-method .setting-name { font-size: 14.5px; }
+.signin-method-state { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin-top: 5px; font-size: 13px; color: var(--muted); }
+.signin-state-dot { align-self: center; width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--green); }
+.signin-method-state.off .signin-state-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.signin-method-state.failed .signin-state-dot { background: var(--red); }
+.signin-method-state.ready .signin-state-words { color: var(--green); font-weight: 600; }
+.signin-method-state.failed b { color: var(--red); font-weight: 600; }
+.signin-method-state .linklike { font-size: 13px; font-weight: 600; }
+.signin-state-divider { color: var(--faint); }
+.signin-always { display: inline-block; font-size: 13px; color: var(--muted); font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--bubble); white-space: nowrap; }
+#signin-setup-tip { margin-top: 12px; }
+#signin-settings .field-msg:empty { margin: 0; }
+
+.signin-settings-dialog { inset: 0; width: min(470px, calc(100% - 40px)); max-width: none; max-height: calc(100dvh - 84px); margin: min(70px, 9dvh) auto auto; border: 0; color: var(--text); overflow-y: auto; }
+.signin-settings-dialog-wide { width: min(640px, calc(100% - 40px)); }
+.signin-settings-dialog::backdrop { background: var(--scrim); }
+.signin-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.signin-dialog-head h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 19px; }
+.signin-dialog-head h2 svg { width: 18px; height: 18px; flex: none; }
+.signin-dialog-lead { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+.signin-dialog-lead b, .signin-dialog-hint b, .signin-google-testing b { color: var(--text); }
+.signin-dialog-field { display: flex; flex-direction: column; gap: 7px; margin-top: 18px; font-size: 13.5px; font-weight: 650; }
+.signin-dialog-field .signin-input { min-height: 42px; padding-right: 5px; background: var(--bg); }
+.signin-dialog-field .signin-input input { height: 40px; }
+.signin-dialog-field .signin-eye { height: 38px; margin-right: 0; }
+.signin-dialog-hint { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
+.signin-dialog-hint svg { width: 15px; height: 15px; flex: none; }
+.signin-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+.signin-dialog-actions > div { display: flex; gap: 8px; }
+.signin-dialog-actions .signin-remove { margin-right: auto; padding: 6px 2px; color: var(--red); font-size: 14px; font-weight: 600; }
+.signin-sent-head .signin-dialog-head { position: relative; align-items: start; margin-bottom: 8px; padding-top: 38px; }
+.signin-sent-head h2 { flex-direction: column; align-items: start; gap: 16px; font-size: 21px; }
+.signin-sent-head h2 svg { width: 56px; height: 56px; padding: 15px; border-radius: 15px; background: var(--accent-soft); color: var(--accent-dark); }
+.signin-sent-head .icon-btn { position: absolute; top: 0; right: 0; }
+.signin-sent-note { color: var(--faint); font-size: 13px; margin: 0; }
+.signin-open-phone { display: none; }
+
+.signin-steps { list-style: none; margin: 24px 0; padding: 0 0 0 22px; display: flex; flex-direction: column; gap: 30px; counter-reset: step; }
+.signin-steps-tight { gap: 24px; }
+.signin-steps > li { position: relative; padding-left: 38px; counter-increment: step; }
+.signin-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-dark); font-size: 13px; font-weight: 700; }
+.signin-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 26px; font-size: 14.5px; }
+.signin-step-head > label { font-weight: 650; }
+.signin-external svg { width: 15px; height: 15px; }
+.signin-external { white-space: nowrap; }
+.signin-steps p { margin: 4px 0 8px; font-size: 13.5px; color: var(--muted); }
+.signin-steps .signin-step-note { color: var(--faint); font-size: 12.5px; margin-top: -2px; }
+.signin-steps > li > input { margin-top: 8px; }
+.signin-setup-field { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 10px; margin-top: 8px; }
+.signin-setup-field > label, .signin-setup-field > span { font-size: 13px; font-weight: 600; color: var(--muted); }
+.signin-settings-dialog input:not(.signin-input input) { min-height: 42px; padding-inline: 12px; background: var(--bg); }
+.signin-settings-dialog .command-box { margin: 0; padding: 6px 8px 6px 10px; }
+.signin-settings-dialog .command-box code { font-size: 12.5px; white-space: normal; word-break: normal; overflow-wrap: normal; overflow-x: auto; }
+.signin-settings-dialog .command-box code span { white-space: nowrap; }
+.signin-settings-dialog .command-box button { flex: none; }
+.signin-saved-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.signin-saved-line input { flex: 1 1 155px; min-width: 0; }
+.signin-saved { font: 12.5px var(--mono); color: var(--green); background: var(--green-soft); border-radius: 999px; padding: 4px 10px; white-space: nowrap; }
+.signin-other-mail { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.signin-other-mail summary { cursor: pointer; font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.signin-google-testing { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding: 10px 12px; border: 1px solid var(--hint-border); border-radius: 10px; background: var(--hint-bg); font-size: 13px; color: var(--muted); }
+.signin-google-testing > svg { width: 16px; height: 16px; flex: none; color: var(--amber); }
+.signin-google-testing > span { flex: 1 1 180px; }
+.signin-google-testing .signin-external { margin-left: auto; }
+.signin-confirm-link .signin-stage, .signin-confirm-link .signin-crew { display: none; }
+
+@media (max-width: 760px) {
+  .settings-page[data-settings-page="sign-in"] .settings-page-header { margin-bottom: 20px; }
+  .settings-page[data-settings-page="sign-in"] .settings-page-header h1 { font-size: 24px; }
+  .signin-email-card { flex-wrap: wrap; }
+  .signin-card-text { flex-basis: calc(100% - 54px); }
+  .signin-email-card > button { width: 100%; justify-content: center; }
+  .signin-method { grid-template-columns: minmax(0, 1fr) max-content; column-gap: 12px; }
+  .signin-method .setting-control { justify-self: end; margin: 0; text-align: right; max-width: none; }
+  .signin-settings-dialog { width: calc(100% - 24px); max-height: calc(100dvh - 40px); margin-top: 20px; }
+  .signin-steps { padding-left: 0; }
+  .signin-setup-field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .signin-open-desktop { display: none; }
+  .signin-open-phone { display: inline; }
 }
 
 /* Project panel */
