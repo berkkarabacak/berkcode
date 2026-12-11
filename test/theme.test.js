@@ -65,7 +65,7 @@ test('General offers System, Light and Dark and saves through the browser theme'
 });
 
 test('the app, sign-in and consent load the theme before their stylesheet', () => {
-  for (const entry of ['../public/index.html', '../public/login.html', '../src/oauth.js']) {
+  for (const entry of ['../public/index.html', '../public/login.html', '../public/about.html', '../public/privacy.html', '../src/oauth.js']) {
     const html = readFileSync(new URL(entry, import.meta.url), 'utf8');
     assert.match(html, /<script src="\/js\/theme\.js"><\/script>[\s\S]*<link rel="stylesheet" href="\/style\.css"/);
   }

@@ -428,6 +428,8 @@ const OPEN_TOKEN_ROUTES = [
   ['GET', /^\/login\/link\/[^/]+$/],
   ['GET', /^\/api\/login\/link\/[^/]+$/],
   ['POST', /^\/api\/login\/link\/[^/]+$/],
+  // The public About and Privacy pages (src/signinPages.js), only to read: Google's sign-in screen links to them.
+  ['GET', /^\/(?:about|privacy)$/],
 ];
 export function isOpenPath(method, requestPath) {
   const p = String(requestPath).replace(/\/+$/, '').toLowerCase() || '/';
