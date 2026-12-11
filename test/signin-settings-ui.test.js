@@ -42,7 +42,7 @@ function liveRegion() {
   return region;
 }
 
-function fixture({ me = person, data = settings, record, sendError } = {}) {
+function fixture({ me = person, data = settings, record, sendError, wait = 45 } = {}) {
   const calls = [];
   const notices = [];
   const store = new Map(record ? [['subcrew-confirm-email-sent', JSON.stringify(record)]] : []);
@@ -93,7 +93,7 @@ function fixture({ me = person, data = settings, record, sendError } = {}) {
     if (method === 'GET' && url === '/api/me') return me;
     if (method === 'PATCH' && url === '/api/me') return { ...me, email: body.email.toLowerCase() };
     if (url === confirmUrl && sendError) throw sendError;
-    return { ok: true, message: 'Test sent.', wait: 45 };
+    return { ok: true, message: 'Test sent.', wait };
   }
   const { load } = wireSignInSettings(root, { me, request, storage, notify: (...args) => notices.push(args) });
   const click = (match) => page.fire('click', { target: { closest: (selector) => selector === match ? testButton : null } });
@@ -171,6 +171,18 @@ test('the countdown changes visually and announces only when the link is sent an
   assert.equal(view.resend.disabled, false);
   await view.load();
   assert.deepEqual(view.live.announcements, ['You can send a new link now']);
+});
+
+test('a link that arrives after the wait still gets two distinct announcements', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const view = fixture({ wait: 0 });
+  await view.load();
+  await view.click('[data-signin-confirm]');
+  await view.form.fire('submit');
+  assert.equal(view.resend.disabled, false);
+  assert.deepEqual(view.modalLive.announcements, ['Link sent to alex@example.com.']);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(view.modalLive.announcements, ['Link sent to alex@example.com.', 'You can send a new link now']);
 });
 
 test('confirming without a Subcrew password sends no request', async () => {

@@ -180,7 +180,7 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
   let sending = false;
   let closeSentDialog;
   let confirmationStatus;
-  let waitingToResend = false;
+  let readyNoticeAt = sent?.resendAt > Date.now() ? sent.resendAt : null;
 
   function announceResend(text) {
     // The settings page is inert while the native dialog is open.
@@ -196,7 +196,8 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
   function renderCard() {
     clearTimeout(timer);
     if (!page.isConnected) return;
-    if (sent && sent.expiresAt <= Date.now()) setSent(null);
+    const now = Date.now();
+    if (sent && sent.expiresAt <= now) setSent(null);
     const visible = Boolean(me?.main_owner && !me.email_proven && data?.mail.ready);
     const current = sent?.id === me?.id && sent?.email === me?.email ? sent : null;
     const html = visible ? cardHtml(current) : '';
@@ -205,18 +206,21 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
       cardMarkup = html;
     }
     if (!visible || !current) {
-      waitingToResend = false;
+      readyNoticeAt = null;
+      if (resendStatus.textContent) resendStatus.textContent = '';
       return;
     }
     const button = $('[data-signin-confirm]', card);
-    const wait = Math.max(0, Math.ceil((current.resendAt - Date.now()) / 1000));
+    const wait = Math.max(0, Math.ceil((current.resendAt - now) / 1000));
     const label = wait ? `Send a new link in ${wait} s` : 'Send a new link';
     button.disabled = Boolean(wait);
     if (button.textContent !== label) button.textContent = label;
-    if (waitingToResend && !wait) announceResend('You can send a new link now');
-    waitingToResend = Boolean(wait);
-    const next = Math.max(0, current.expiresAt - Date.now());
-    timer = setTimeout(renderCard, wait ? Math.min(next, 1000) : next);
+    if (readyNoticeAt !== null && now >= readyNoticeAt) {
+      announceResend('You can send a new link now');
+      readyNoticeAt = null;
+    }
+    const next = Math.min(current.expiresAt, wait ? now + 1000 : readyNoticeAt ?? Infinity);
+    timer = setTimeout(renderCard, next - now);
     timer.unref?.();
   }
 
@@ -328,9 +332,9 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
   }
 
   function showConfirmation() {
-    const { dialog, close } = showDialog(page, `<div data-signin-confirm-content>${confirmHtml(me.email)}</div>
-      <span data-signin-confirm-status class="sr-only" role="status" aria-live="polite"></span>`,
-    () => $('[data-signin-confirm]', card) ?? $('h1', root));
+    const html = `<div data-signin-confirm-content>${confirmHtml(me.email)}</div>
+      <span data-signin-confirm-status class="sr-only" role="status" aria-live="polite"></span>`;
+    const { dialog, close } = showDialog(page, html, () => $('[data-signin-confirm]', card) ?? $('h1', root));
     confirmationStatus = $('[data-signin-confirm-status]', dialog);
     const content = $('[data-signin-confirm-content]', dialog);
     const form = $('form', dialog);
@@ -367,8 +371,12 @@ export function wireSignInSettings(root, { request = api, notify = toast, me = n
         const at = Date.now();
         const answer = await request('POST', '/api/settings/mail/test-link', { current_password });
         if (me.email_proven) return close();
-        setSent({ id: me.id, email: me.email, at, expiresAt: Date.parse(answer.expires_at) || at + LINK_DURATION,
-          resendAt: Date.now() + (answer.wait ?? RESEND_SECONDS) * 1000 });
+        const receivedAt = Date.now();
+        const resendAt = receivedAt + (answer.wait ?? RESEND_SECONDS) * 1000;
+        // Keep the two announcements distinct if the wait passed while the mail was being sent.
+        readyNoticeAt = Math.max(resendAt, receivedAt + 1000);
+        if (resendStatus.textContent) resendStatus.textContent = '';
+        setSent({ id: me.id, email: me.email, at, expiresAt: Date.parse(answer.expires_at) || at + LINK_DURATION, resendAt });
         renderCard();
         if (dialog.isConnected) {
           closeSentDialog = close;
