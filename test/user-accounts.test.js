@@ -53,7 +53,8 @@ async function startServer(name, extraEnv = {}) {
   const dir = path.join(tmp, name);
   fs.mkdirSync(dir, { recursive: true });
   for (let attempt = 0; attempt < 4; attempt++) {
-    const port = 30000 + Math.floor(Math.random() * 25000);
+    // Keep the entire 20-port desktop search below Windows' default dynamic range, where ports can be reserved.
+    const port = crypto.randomInt(20000, 39981);
     const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), `--port=${port}`], {
       env: environment(dir, extraEnv), stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -74,7 +75,7 @@ async function startServer(name, extraEnv = {}) {
       };
       child.stdout.on('data', onData);
       child.stderr.on('data', (data) => { output += data; });
-      child.once('exit', () => finish(null));
+      child.once('close', () => finish(null));
       const timer = setTimeout(() => finish(null), 30_000);
       timer.unref();
     });
@@ -84,8 +85,10 @@ async function startServer(name, extraEnv = {}) {
       child.kill();
       await exited;
     }
-    // A port in use (on a server), or one another test file's app already runs on ("already running"): another port.
-    if (attempt === 3 || !/already (running|in use)/.test(output)) throw new Error(`The server did not start:\n${output}`);
+    // Retry from a new starting port after either a single clash or an exhausted desktop search.
+    if (attempt === 3 || !/already (running|in use)|No free port found between/.test(output)) {
+      throw new Error(`The server did not start:\n${output}`);
+    }
   }
   throw new Error('No free port was found.');
 }

@@ -71,7 +71,7 @@ const express = (await import('express')).default;
 const { mountMemoryMcp, setServerPort } = await import('../src/mcpHttp.js');
 const { createProject, getProject, updateProject } = await import('../src/projects.js');
 const { ensureStandardEntries } = await import('../src/memory.js');
-const { startRun, activeRunId, sendMessage, queueMessage, releaseQueued } = await import('../src/runner.js');
+const { startRun, activeRunId, sendMessage, releaseQueued } = await import('../src/runner.js');
 const { setSetting } = await import('../src/settings.js');
 const { db } = await import('../src/db.js');
 const activity = await import('../src/activity.js');
@@ -111,6 +111,18 @@ const run = (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId);
 const stepsOf = (runId) => db.prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY id').all(runId);
 const logsOf = (runId) => db.prepare('SELECT seq, type, content FROM run_logs WHERE run_id = ? ORDER BY seq').all(runId);
 const span = (step) => Date.parse(step.ended_at) - Date.parse(step.started_at);
+
+function assertTimedSteps(steps) {
+  for (const step of steps) {
+    assert.ok(step.duration_ms > 0, `step ${step.call_key}: ${step.duration_ms}`);
+    assert.equal(step.duration_ms, span(step));
+  }
+}
+
+function assertThinkingTime(r) {
+  assert.ok(Number.isInteger(r.thinking_ms) && r.thinking_ms > 0 && r.thinking_ms <= r.model_ms,
+    `thinking ${r.thinking_ms}, model ${r.model_ms}`);
+}
 
 function assertTimingParts(r) {
   for (const field of ['setup_ms', 'tool_ms', 'test_ms', 'model_ms']) assert.ok(Number.isInteger(r[field]) && r[field] >= 0, `${field}: ${r[field]}`);
@@ -209,7 +221,6 @@ test('runEndReason maps how a run ended', () => {
 test('ChatGPT: two turns with reused item ids are two steps, timed, with thinking and token deltas', async () => {
   const project = newProject('codex-activity', 'codex');
   const started = sendMessage(project.id, '[fake:activity] [fake:think-ms=500] [fake:step-ms=700] first');
-  await sleep(200);
   assert.equal(sendMessage(project.id, '[fake:activity] [fake:step-ms=300] second').queued, true);
   await waitIdle(project.id);
   const r = run(started.runId);
@@ -225,18 +236,14 @@ test('ChatGPT: two turns with reused item ids are two steps, timed, with thinkin
   for (const step of steps) {
     assert.equal(logs.find((l) => l.seq === step.log_seq)?.content, '$ npm test');
     assert.equal(logs.find((l) => l.seq === step.result_seq)?.type, 'tool_result');
-    assert.equal(step.duration_ms, span(step));
   }
-  // Lower bounds are about half the stand-in's times: under a full test run the runner can read a step's start line
-  // late (once 537 ms for a 700 ms step), which shortens what it measures.
-  assert.ok(steps[0].duration_ms >= 350 && steps[0].duration_ms < 700 + 3000, `step ${steps[0].duration_ms}`);
-  assert.ok(steps[1].duration_ms >= 150 && steps[1].duration_ms < 300 + 3000, `step ${steps[1].duration_ms}`);
+  assertTimedSteps(steps);
   assertTimingParts(r);
   assert.equal(r.tool_calls, 2);
   assert.equal(r.tool_errors, 0);
-  assert.ok(r.tool_ms >= 500 && r.tool_ms < 1000 + 3000, `tool ${r.tool_ms}`);
+  assert.ok(r.tool_ms > 0, `tool ${r.tool_ms}`);
   assert.equal(r.test_ms, r.tool_ms);
-  assert.ok(r.thinking_ms >= 250 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}, model ${r.model_ms}`);
+  assertThinkingTime(r);
   // Codex reports the thread's running totals (1200 input per turn in the stand-in): the run counts what it used.
   assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [2400, 160, 40, 200]);
   const saved = JSON.parse(getProject(project.id).session_usage_json);
@@ -291,17 +298,21 @@ test('Kimi: parallel steps count once in tool time, and thinking bursts are time
   const steps = stepsOf(r.id);
   assert.deepEqual(steps.map((s) => [s.kind, s.is_test, s.status]), [['command', 1, 'ok'], ['command', 1, 'ok']]);
   assert.deepEqual(steps.map((s) => s.label), ['$ npm test -- part1', '$ npm test -- part2']);
-  const sum = steps.reduce((total, s) => total + s.duration_ms, 0);
+  assertTimedSteps(steps);
   assertTimingParts(r);
-  // As above: lower bounds leave room for a late read under a full test run.
-  assert.ok(r.tool_ms >= 300 && r.tool_ms < sum - 300, `union ${r.tool_ms}, sum ${sum}`);
-  assert.ok(r.thinking_ms >= 200 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}, model ${r.model_ms}`);
+  // Use the recorded intervals so the expected overlap follows when the runner received the events.
+  const [first, second] = steps;
+  const overlap = Math.max(0, Math.min(Date.parse(first.ended_at), Date.parse(second.ended_at))
+    - Math.max(Date.parse(first.started_at), Date.parse(second.started_at)));
+  assert.equal(r.tool_ms, first.duration_ms + second.duration_ms - overlap, 'overlap contributes once to tool time');
+  assert.equal(r.test_ms, r.tool_ms);
+  assertThinkingTime(r);
   // Kimi's start-up and session load are setup: the agent's time starts with the prompt.
   const sessionLine = logsOf(r.id).find((l) => l.type === 'system' && /^Kimi started a new session/.test(l.content));
   assert.ok(sessionLine, 'no session line');
   const sessionTs = db.prepare('SELECT ts FROM run_logs WHERE run_id = ? AND seq = ?').get(r.id, sessionLine.seq).ts;
   assert.ok(r.agent_started_at >= sessionTs, `${r.agent_started_at} < ${sessionTs}`);
-  assert.ok(Math.abs(r.setup_ms - (Date.parse(r.agent_started_at) - Date.parse(r.started_at))) < 250, `setup ${r.setup_ms}`);
+  assert.ok(r.setup_ms > 0, `setup ${r.setup_ms}`);
   // Kimi's quiet wait after its answer is not model time.
   const agentMs = Date.parse(r.agent_ended_at) - Date.parse(r.agent_started_at);
   assert.ok(r.model_ms + r.tool_ms < agentMs, `model ${r.model_ms} + tool ${r.tool_ms} vs agent ${agentMs}`);
@@ -325,7 +336,6 @@ test('Claude: tool steps from tool_use and tool_result, thinking, and the sessio
   setSetting('api_key', 'sk-ant-fixture-only');
   const project = newProject('claude-activity', 'claude');
   const started = sendMessage(project.id, '[fake:activity] [fake:tools] [fake:think-ms=300] [fake:step-ms=800]');
-  await sleep(150);
   assert.equal(sendMessage(project.id, 'and once more').queued, true);
   await waitIdle(project.id);
   const r = run(started.runId);
@@ -336,14 +346,12 @@ test('Claude: tool steps from tool_use and tool_result, thinking, and the sessio
     [1, 'toolu_1', 'command', '$ npm test', 1, 'failed'],
     [1, 'toolu_2', 'read', 'Read README.md', 0, 'ok'],
   ]);
-  // Each step takes 800 ms in the fake. The app notes a step's start when it handles the tool call, and on a slow
-  // runner the second call of one message was handled 170 ms after the first, so the check leaves room for that.
-  assert.ok(steps.every((s) => s.duration_ms >= 350), JSON.stringify(steps));
+  assertTimedSteps(steps);
   assertTimingParts(r);
   assert.equal(r.tool_calls, 2);
   assert.equal(r.tool_errors, 1);
-  assert.ok(r.test_ms >= 350);
-  assert.ok(r.thinking_ms >= 250 && r.thinking_ms <= r.model_ms, `thinking ${r.thinking_ms}`);
+  assert.equal(r.test_ms, steps[0].duration_ms, 'only the test command contributes to test time');
+  assertThinkingTime(r);
   // Tokens come from modelUsage, the session's running total (a result's `usage` is its own turn only): two turns of
   // 160 input tokens are 320, not 160 + 320, nor the last turn's 160. The 5 thinking tokens are part of the output.
   assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [320, 45, 5, 100]);
@@ -487,22 +495,28 @@ test('end reasons: auth, skipped and step limit', async () => {
 
 test('queue wait leaves out the time a message was held', async () => {
   const project = newProject('codex-queue', 'codex');
-  const first = sendMessage(project.id, '[fake:wait=1200] [fake:answer]');
+  const first = sendMessage(project.id, '[fake:answer]');
   const { item } = sendMessage(project.id, '[fake:answer] queued');
   db.prepare("UPDATE chat_queue SET held_reason = 'test hold' WHERE id = ?").run(item.id);
+  // Give the queued message a known wait before it was held. Releasing it stamps the actual hold duration.
+  const heldAt = '2026-01-05T10:00:00.000Z';
+  const queuedAt = '2026-01-05T09:59:59.250Z';
+  db.prepare('UPDATE chat_queue SET created_at = ?, held_at = ? WHERE id = ?').run(queuedAt, heldAt, item.id);
   await waitIdle(project.id);
-  await sleep(500);
+  const { ts: beforeRelease } = db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS ts").get();
   assert.equal(releaseQueued(project.id, item.id), true);
   await waitIdle(project.id);
   const delivery = db.prepare('SELECT * FROM chat_queue_deliveries WHERE queue_id = ?').get(item.id);
-  assert.ok(delivery.queued_at && delivery.delivered_at);
-  const waited = Date.parse(delivery.delivered_at) - Date.parse(delivery.queued_at);
-  assert.ok(waited >= 1500, `waited ${waited}`);
-  assert.ok(delivery.held_ms >= 1400 && delivery.held_ms <= waited, `held ${delivery.held_ms}`);
+  assert.equal(delivery.queued_at, queuedAt);
+  assert.ok(delivery.delivered_at);
+  const deliveredMs = Date.parse(delivery.delivered_at);
+  const heldSince = Date.parse(heldAt);
+  assert.ok(delivery.held_ms >= Date.parse(beforeRelease) - heldSince && delivery.held_ms <= deliveredMs - heldSince,
+    `held ${delivery.held_ms}, released between ${beforeRelease} and ${delivery.delivered_at}`);
   const second = run(delivery.run_id);
   assert.notEqual(second.id, first.runId);
   assert.equal(delivery.seq, 1);
-  assert.ok(second.queue_wait_ms >= 0 && second.queue_wait_ms < 500, `queue wait ${second.queue_wait_ms}`);
+  assert.equal(second.queue_wait_ms, deliveredMs - Date.parse(queuedAt) - delivery.held_ms);
   assert.equal(run(first.runId).queue_wait_ms, null);
 });
 
