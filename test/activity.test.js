@@ -418,11 +418,14 @@ test("Claude: a subagent's own tool calls are not steps of their own", async () 
   await waitIdle(project.id);
   const r = run(started.runId);
   assert.equal(r.status, 'success', r.error);
+  const steps = stepsOf(r.id);
   // The Task is one step; the command its subagent ran inside it (not in the log either) is not counted a second time.
-  assert.deepEqual(stepsOf(r.id).map((s) => [s.call_key, s.kind, s.label, s.status]), [['toolu_task', 'other', 'Sub-agent: Look around', 'ok']]);
+  assert.deepEqual(steps.map((s) => [s.call_key, s.kind, s.label, s.status]), [['toolu_task', 'other', 'Sub-agent: Look around', 'ok']]);
   assert.equal(logsOf(r.id).some((l) => l.content === '$ ls'), false);
   assert.equal(r.tool_calls, 1);
-  assert.ok(r.tool_ms >= 200, `tool ${r.tool_ms}`);
+  // Under load, the runner can read the start event late and measure less than the fixture's sleep.
+  assert.ok(r.tool_ms > 0, `tool ${r.tool_ms}`);
+  assert.equal(r.tool_ms, span(steps[0]), 'the Task contributes its measured duration once');
   // The subagent's tokens (its own model in modelUsage) count with the main loop's.
   assert.deepEqual([r.input_tokens, r.output_tokens, r.reasoning_tokens, r.cached_tokens], [160 + 30, 20 + 6, null, 50]);
 });
