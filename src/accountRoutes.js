@@ -391,12 +391,16 @@ export function mountAccountRoutes(app) {
       throw httpError(409, LAST_OWNER_ERROR);
     }
     // Everything kept about the person goes with them (the Privacy page says so): their sign-ins, their links and the
-    // invite they joined with, which holds their email address. Their name stays on the work they started.
+    // invites to their email address (the one they joined with, and unused or expired ones to that address or their
+    // current one). Invites and links they made for other people stay. Their name stays on the work they started.
     transaction(() => {
+      const joinedWith = db.prepare('SELECT email FROM invites WHERE used_by = ?').all(id).map((row) => row.email);
+      const emails = new Set([user.email, ...joinedWith].filter(Boolean).map((email) => email.toLowerCase()));
+      for (const email of emails) db.prepare('DELETE FROM invites WHERE used_by IS NULL AND email = ? COLLATE NOCASE').run(email);
+      db.prepare('DELETE FROM invites WHERE used_by = ?').run(id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM reset_links WHERE user_id = ?').run(id);
       db.prepare('DELETE FROM sign_in_links WHERE user_id = ?').run(id);
-      db.prepare('DELETE FROM invites WHERE used_by = ?').run(id);
       db.prepare('DELETE FROM users WHERE id = ?').run(id);
     }, 'IMMEDIATE');
     res.json({ ok: true });

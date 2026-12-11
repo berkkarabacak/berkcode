@@ -9,7 +9,7 @@ import { answeredNote, onStandIn, ownAgent, waitsForAgent } from './availability
 import { CONTINUE_PLAN_MESSAGE } from './idle.js';
 // feat/activity-log: step durations, a group's tool time and the live working line.
 import { logStepKind, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, workingStepText } from './activity.js';
-import { DRAFT_PREFIX } from './drafts.js';
+import { DRAFT_PREFIX, draftsChecked } from './drafts.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
 const STEP_TYPES = new Set(['tool', 'tool_result', 'tool_error', 'memory']);
@@ -793,6 +793,8 @@ async function loadComposerChoices() {
 // web version only for the person signed in (drafts.js): signing out removes it.
 function loadDraft(key) {
   if (key in state.drafts) return state.drafts[key];
+  // The web version shows kept text only once this page knows it is this person's (not when /api/state failed).
+  if (state.serverMode !== false && !draftsChecked()) return '';
   try {
     return localStorage.getItem(DRAFT_PREFIX + key) ?? '';
   } catch {

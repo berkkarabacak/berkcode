@@ -491,9 +491,10 @@ export function wireAccount(root, {
   const button = $('#account-sign-out', root);
   button.onclick = async () => {
     button.disabled = true;
-    // Signing out removes the unsent messages this browser keeps (drafts.js).
-    forgetDrafts();
     await request('POST', '/api/logout').catch(() => {});
+    // Signing out removes the unsent messages this browser keeps (drafts.js). After the sign-in has ended, so this
+    // browser's other tabs start again at the sign-in page.
+    forgetDrafts();
     signOut();
   };
 }

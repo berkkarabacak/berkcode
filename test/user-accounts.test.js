@@ -556,6 +556,11 @@ test('role changes and removal apply on the next request and never touch the mai
     cookie: owner.cookie, body: { role: 'owner' },
   })).status, 200);
   assert.equal((await call(web, 'GET', '/api/people', { cookie: memberCookie })).status, 200);
+  // As an owner they invite someone else: that invite is not theirs to take when they are removed (checked below).
+  const madeByMember = await call(web, 'POST', '/api/invites', {
+    cookie: memberCookie, body: { email: 'invited-by-second-owner@example.test', role: 'member' },
+  });
+  assert.equal(madeByMember.status, 200);
   // Settings → People and Your account mark the main owner: only the lowest-id owner, never the second owner.
   const people = (await call(web, 'GET', '/api/people', { cookie: owner.cookie })).json.people;
   assert.deepEqual(people.filter(({ main_owner: main }) => main).map(({ id }) => id), [1]);
@@ -572,33 +577,52 @@ test('role changes and removal apply on the next request and never touch the mai
   assert.equal((await call(web, 'GET', '/api/people', { cookie: memberCookie })).status, 403);
 
   // Removal takes what is kept about the person (the Privacy page says so): their sign-ins, their sign-in and reset links,
-  // and the invite they joined with, which holds their email address. Other people's stay.
+  // and the invites to their email address: the one they joined with, and unused or expired ones to that address or their
+  // current one. Other people's stay, and so do the invites the person made for someone else.
   const later = new Date(Date.now() + 900_000).toISOString();
+  const earlier = new Date(Date.now() - 86_400_000).toISOString();
+  const { current, joinedWith } = withDb(web, (db) => ({
+    current: db.prepare('SELECT email FROM users WHERE id = ?').get(memberId).email,
+    joinedWith: db.prepare('SELECT email FROM invites WHERE used_by = ?').get(memberId).email,
+  }));
   withDb(web, (db) => {
     const link = db.prepare('INSERT INTO sign_in_links(token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)');
     link.run('removal-check-member-link', memberId, now(), later);
     link.run('removal-check-main-owner-link', 1, now(), later);
     db.prepare(`INSERT INTO reset_links(token_hash, user_id, created_by, created_at, expires_at)
       VALUES ('removal-check-member-reset', ?, 1, ?, ?)`).run(memberId, now(), later);
+    const invite = db.prepare(`INSERT INTO invites(token_hash, email, role, created_by, created_at, expires_at)
+      VALUES (?, ?, 'member', 1, ?, ?)`);
+    invite.run('removal-check-expired-invite', joinedWith.toUpperCase(), earlier, earlier);
+    invite.run('removal-check-unused-invite', current, now(), later);
   });
   const kept = (db) => ({
-    member_invites: db.prepare('SELECT COUNT(*) AS n FROM invites WHERE used_by = ?').get(memberId).n,
-    other_invites: db.prepare('SELECT COUNT(*) AS n FROM invites WHERE used_by IS NULL OR used_by != ?').get(memberId).n,
+    joined_with: db.prepare('SELECT COUNT(*) AS n FROM invites WHERE used_by = ?').get(memberId).n,
+    to_their_email: db.prepare('SELECT COUNT(*) AS n FROM invites WHERE used_by IS NULL AND email IN (?, ?)').get(current, joinedWith).n,
+    made_by_them: db.prepare('SELECT COUNT(*) AS n FROM invites WHERE created_by = ?').get(memberId).n,
+    other_invites: db.prepare(`SELECT COUNT(*) AS n FROM invites WHERE (used_by IS NULL OR used_by != ?) AND email NOT IN (?, ?)`)
+      .get(memberId, current, joinedWith).n,
     member_links: db.prepare('SELECT COUNT(*) AS n FROM sign_in_links WHERE user_id = ?').get(memberId).n,
     member_resets: db.prepare('SELECT COUNT(*) AS n FROM reset_links WHERE user_id = ?').get(memberId).n,
     main_owner_links: db.prepare('SELECT COUNT(*) AS n FROM sign_in_links WHERE user_id = 1').get().n,
     member_sessions: db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(memberId).n,
   });
-  const before = withDb(web, kept);
-  assert.equal(before.member_invites, 1);
-  assert.ok(before.other_invites > 0 && before.member_links >= 1 && before.member_resets >= 1 && before.member_sessions > 0, JSON.stringify(before));
-  assert.equal((await call(web, 'DELETE', `/api/people/${memberId}`, { cookie: owner.cookie, body: {} })).status, 200);
-  assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).status, 401);
-  assert.deepEqual(withDb(web, kept), {
-    member_invites: 0, other_invites: before.other_invites, member_links: 0, member_resets: 0,
-    main_owner_links: before.main_owner_links, member_sessions: 0,
-  });
-  withDb(web, (db) => db.prepare("DELETE FROM sign_in_links WHERE token_hash = 'removal-check-main-owner-link'").run());
+  try {
+    const before = withDb(web, kept);
+    assert.equal(before.joined_with, 1);
+    assert.equal(before.to_their_email, 2);
+    assert.equal(before.made_by_them, 1);
+    assert.ok(before.other_invites > 1 && before.member_links >= 1 && before.member_resets >= 1 && before.member_sessions > 0, JSON.stringify(before));
+    assert.equal((await call(web, 'DELETE', `/api/people/${memberId}`, { cookie: owner.cookie, body: {} })).status, 200);
+    assert.equal((await call(web, 'GET', '/api/me', { cookie: memberCookie })).status, 401);
+    assert.deepEqual(withDb(web, kept), {
+      joined_with: 0, to_their_email: 0, made_by_them: 1, other_invites: before.other_invites, member_links: 0, member_resets: 0,
+      main_owner_links: before.main_owner_links, member_sessions: 0,
+    });
+  } finally {
+    withDb(web, (db) => db.prepare("DELETE FROM sign_in_links WHERE token_hash = 'removal-check-main-owner-link'").run());
+    await call(web, 'DELETE', `/api/invites/${madeByMember.json.id}`, { cookie: owner.cookie, body: {} });
+  }
 });
 
 test('sign-up modes open only on purpose and limit five new accounts per address per hour', async () => {

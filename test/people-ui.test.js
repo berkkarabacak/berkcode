@@ -408,9 +408,9 @@ test('Your account saves the name and email, sends the current password for a se
   await emailForm.onsubmit({ preventDefault() {} });
   assert.deepEqual(calls[1], ['PATCH', '/api/me', { email: 'new@example.com', current_password: 'current secret' }]);
 
-  // Signing out removes the unsent messages this browser keeps (public/js/drafts.js), then ends the sign-in.
+  // Signing out ends the sign-in, then removes the unsent messages this browser keeps (public/js/drafts.js).
   await root.querySelector('#account-sign-out').onclick();
-  assert.deepEqual(calls.slice(2), [['forget unsent messages'], ['POST', '/api/logout', undefined]]);
+  assert.deepEqual(calls.slice(2), [['POST', '/api/logout', undefined], ['forget unsent messages']]);
   assert.equal(signedOut, 1);
 });
 
