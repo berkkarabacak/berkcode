@@ -5,7 +5,7 @@ import {
   inviteHtml, resetHtml, invalidLinkHtml, loadingHtml,
   // Part 4: GitHub and Google, links by email, and "Last used".
   checkEmailHtml, signInLinkHtml, resendLine, requestEmailLink, getSignInLink, useSignInLink, providerErrorText,
-  lastUsedFrom, lastUsedCookie, oauthHref,
+  lastUsedFrom, lastUsedCookie, oauthHref, EMAIL_CONFIRMED_NOTICE,
 } from './signinPages.js';
 
 const center = document.querySelector('#signin-center');
@@ -73,10 +73,14 @@ function draw({ preservePassword = false, focus = false } = {}) {
     if (password) password.value = oldPassword;
   }
   shell.classList.toggle('compact', state.view === 'signup' || (state.view === 'invite' && state.showInviteForm));
-  const [label, title] = TITLES[route.page] ?? TITLES.login;
+  const confirming = state.view === 'link' && (state.linkNeedsPassword || state.linkOpenElsewhere);
+  shell.classList.toggle('signin-confirm-link', Boolean(confirming));
+  const confirmationTitle = state.linkOpenElsewhere ? 'Open this link on your computer' : 'Confirm your email';
+  const [label, title] = confirming ? [confirmationTitle, `${confirmationTitle} · Subcrew`] : TITLES[route.page] ?? TITLES.login;
   document.querySelector('.signin-left').setAttribute('aria-label', label);
   document.title = title;
-  document.querySelector('#signin-host').textContent = `${['login', 'link'].includes(route.page) ? 'Signing in to' : 'Joining'} ${location.host}`;
+  document.querySelector('#signin-host').textContent = confirming
+    ? location.host : `${['login', 'link'].includes(route.page) ? 'Signing in to' : 'Joining'} ${location.host}`;
   if (focus) center.querySelector('[autofocus]')?.focus({ preventScroll: true });
 }
 
@@ -124,12 +128,20 @@ async function submit(form, action, { way = '' } = {}) {
   try {
     const data = await action();
     if (way) rememberWay(way);
+    if (route.page === 'link' && state.linkNeedsPassword) {
+      try { sessionStorage.setItem(EMAIL_CONFIRMED_NOTICE, '1'); } catch {}
+      location.replace('/#/settings/sign-in');
+      return;
+    }
     if (route.page === 'login' && data.needs_email === true) {
       try { sessionStorage.setItem('subcrew-finish-account', '1'); } catch {}
     }
     location.replace(destination(data));
   } catch (error) {
     state.error = error;
+    if (error.status === 403 && state.view === 'link' && state.linkNeedsPassword) {
+      state.linkOpenElsewhere = true;
+    }
     if (error.status === 404 && ['invite', 'reset', 'link'].includes(state.view)) {
       state.error = new Error(state.view === 'invite'
         ? 'This invite has expired or was already used. Ask the owner for a new one.'
@@ -308,6 +320,7 @@ async function init() {
       const link = await getSignInLink(route.token);
       state.email = link.email;
       state.linkNeedsPassword = link.needs_password === true;
+      state.linkOpenElsewhere = link.open_elsewhere === true;
       state.view = 'link';
     } else {
       state.reset = await getReset(route.token);

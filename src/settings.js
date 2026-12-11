@@ -75,13 +75,14 @@ export const DEFAULTS = {
   smtp_password: '',
   smtp_from: '',
   mail_on: false,
+  mail_last_attempt: '',
 };
 
 const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
 // Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
-  'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on'];
+  'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on', 'mail_last_attempt'];
 const PRIVATE = new Set(['api_key', 'github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'key_file_hash', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash',
   ...SIGN_IN_SETTINGS]);
 

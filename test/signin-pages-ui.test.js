@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   DEFAULT_LOGIN_OPTIONS, normalizeLoginOptions, pageRoute, getLoginOptions, signIn, getInvite, acceptInvite, getReset,
   resetPassword, createAccount, providerStartHtml, emailOnlyHtml, passwordStepHtml, sharedPasswordHtml, demoHtml,
-  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref, signInLinkHtml, useSignInLink,
+  signupHtml, signupClosedHtml, inviteHtml, resetHtml, invalidLinkHtml, passwordHint, oauthHref, signInLinkHtml, useSignInLink, EMAIL_CONFIRMED_NOTICE,
 } from '../public/js/signinPages.js';
 
 const page = readFileSync(new URL('../public/login.html', import.meta.url), 'utf8');
@@ -234,16 +234,25 @@ test('the reset page shows its email and new-password rules and uses the token o
   assert.match(invalidLinkHtml('reset', 'This link has expired or was already used.'), /This link has expired or was already used\./);
 });
 
-test('an emailed sign-in link signs in with its button; the link that proves the main owner’s email asks for the password', async () => {
+test('an emailed sign-in link shows the confirmation form only in the main owner’s signed-in browser', async () => {
   const plain = signInLinkHtml({ email: 'kim@example.com' });
   assert.match(plain, /Sign in as <b>kim@example\.com<\/b> on this browser\.<\/p>/);
   assert.doesNotMatch(plain, /type="password"/);
   const proving = signInLinkHtml({ email: 'owner@example.com', linkNeedsPassword: true, error: error(400, 'That password is not right.') });
-  assert.match(proving, /This link proves your email, so type your password too\./);
-  assert.match(proving, /<label for="password">Your password<\/label>/);
+  assert.match(proving, /<h1 class="signin-title">Confirm your email<\/h1>/);
+  assert.match(proving, /Type your Subcrew password once more to confirm <b>owner@example\.com<\/b>\. We ask twice to keep your account safe\./);
+  assert.match(proving, /<label for="password">Your Subcrew password<\/label>/);
+  assert.match(proving, /Not a Gmail, Google or app password\./);
+  assert.match(proving, />Confirm my email<\/button>/);
   assert.match(proving, /name="password" type="password" autocomplete="current-password"/);
   assert.match(proving, /aria-invalid="true"/);
   assert.match(proving, /That password is not right\./);
+  assert.doesNotMatch(proving, /Not you\?|Back to sign in/);
+  const elsewhere = signInLinkHtml({ email: 'owner@example.com', linkNeedsPassword: true, linkOpenElsewhere: true });
+  assert.match(elsewhere, /Open this link on your computer/);
+  assert.match(elsewhere, /This link works only in the browser where you use Subcrew\./);
+  assert.match(elsewhere, /Nothing was changed\./);
+  assert.doesNotMatch(elsewhere, /<form|<input|owner@example\.com/);
 
   const token = 't'.repeat(43);
   const calls = [];
@@ -258,6 +267,53 @@ test('an emailed sign-in link signs in with its button; the link that proves the
   const controller = readFileSync(new URL('../public/js/login.js', import.meta.url), 'utf8');
   assert.match(controller, /if \(form\.id === 'link-form'\) submit\(form, \(\) => useSignInLink\(route\.token, value\('password'\)\)/);
   assert.match(controller, /state\.linkNeedsPassword = link\.needs_password === true;/);
+  assert.match(controller, /state\.linkOpenElsewhere = link\.open_elsewhere === true;/);
+});
+
+test('only a successful email confirmation opens Sign-in and email with a pending success toast', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.location;
+    delete globalThis.sessionStorage;
+    globalThis.fetch = realFetch;
+  });
+  for (const needsPassword of [true, false]) {
+    const listeners = {};
+    const center = { innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }, querySelector: () => null };
+    const element = () => ({ textContent: '', classList: { toggle() {} }, setAttribute() {} });
+    const redirects = [];
+    const stored = new Map();
+    globalThis.document = { title: '', querySelector: (selector) => selector === '#signin-center' ? center : element(), querySelectorAll: () => [] };
+    globalThis.location = { pathname: '/login/link/fixture-token', search: '', host: 'subcrew.example', protocol: 'https:',
+      replace: (target) => redirects.push(target) };
+    globalThis.sessionStorage = { setItem: (key, value) => stored.set(key, value) };
+    let refuse = needsPassword;
+    globalThis.fetch = async (url, init) => {
+      assert.equal(url, '/api/login/link/fixture-token');
+      if (init.method === 'GET') return jsonResponse({ email: 'alex@example.com', needs_password: needsPassword });
+      if (refuse) return jsonResponse({ error: 'That password is not right.' }, 400);
+      return jsonResponse({ ok: true });
+    };
+    await import(`../public/js/login.js?confirm-link-${needsPassword}`);
+    const nextTask = () => new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 50 && !center.innerHTML.includes('link-form'); i++) await nextTask();
+    assert.match(center.innerHTML, /id="link-form"/);
+    const form = { id: 'link-form', querySelector: (selector) => selector.startsWith('[name=') ? { value: 'fixture password' } : {} };
+    const submit = () => listeners.submit({ target: form, preventDefault() {} });
+    if (needsPassword) {
+      submit();
+      await nextTask();
+      assert.match(center.innerHTML, /That password is not right\./);
+      assert.deepEqual(redirects, []);
+      assert.equal(stored.size, 0);
+      refuse = false;
+    }
+    submit();
+    await nextTask();
+    assert.deepEqual(redirects, [needsPassword ? '/#/settings/sign-in' : '/']);
+    assert.equal(stored.get(EMAIL_CONFIRMED_NOTICE), needsPassword ? '1' : undefined);
+  }
 });
 
 test('page parsing never puts a token in markup', () => {

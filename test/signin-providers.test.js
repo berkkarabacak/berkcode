@@ -499,12 +499,22 @@ test('email: the owner sets it up and sends a test email; it is used only once i
   const failed = await call(web, 'POST', '/api/settings/mail/test', { cookie: owner, body: { to: 'owner@example.test' } });
   assert.equal(failed.status, 502);
   assert.equal(failed.json.error, 'The mail server did not accept the user name and password (535 5.7.8 Username and Password not accepted for AUTH PLAIN [hidden]).');
+  const problem = (await settings()).mail.last_problem;
+  assert.deepEqual(problem, { ok: false, at: problem.at, reason: 'The mail server refused the user name or app password.' });
+  assert.ok(Number.isFinite(Date.parse(problem.at)));
+  assert.deepEqual(withDb((db) => JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'mail_last_attempt'").get().value)), problem);
+  assert.doesNotMatch(JSON.stringify(problem), /@|https?:\/\/|zzzzzzzzzzzzzzzz/);
   const unsent = await invite('noah@example.com', 'member');
   assert.equal(unsent.emailed, false);
   assert.match(unsent.email_error, /did not accept the user name and password/);
   assert.ok(!unsent.email_error.includes(wrongAuth));
   assert.match(unsent.link, /^https:\/\/agents\.example\.test\/invite\/[A-Za-z0-9_-]{43}$/);
+  assert.equal((await settings()).mail.last_problem.reason, problem.reason);
   await call(web, 'PUT', '/api/settings/mail', { cookie: owner, body: { password: SMTP_PASSWORD } });
+  assert.ok((await settings()).mail.last_problem, 'saving settings does not change the last result');
+  assert.equal((await call(web, 'POST', '/api/settings/mail/test', { cookie: owner, body: { to: 'owner@example.test' } })).status, 200);
+  assert.equal((await settings()).mail.last_problem, undefined);
+  assert.equal(withDb((db) => JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'mail_last_attempt'").get().value)).ok, true);
 });
 
 test('"Forgot password?" and "Email me a sign-in link": 15 minutes, once, 45 seconds apart, and the same answer for every email', async () => {
@@ -728,6 +738,8 @@ test('the main owner is emailed no link until their own email is proven: their t
   const testLink = await call(web, 'POST', '/api/settings/mail/test-link', { cookie: owner, body: { current_password: ownerPassword } });
   assert.equal(testLink.status, 200, testLink.text);
   assert.equal(testLink.json.message, 'Sent to boss@example.test. Open the link in this browser within 15 minutes.');
+  assert.ok(testLink.json.wait > 0 && testLink.json.wait <= 45);
+  assert.ok(Math.abs(Date.parse(testLink.json.expires_at) - Date.now() - 15 * 60_000) < 60_000);
   const linkMail = await smtp.waitFor(sent + 2);
   assert.deepEqual(linkMail.to, ['boss@example.test']);
   assert.equal(linkMail.subject, 'Your Subcrew sign-in link');
@@ -739,8 +751,12 @@ test('the main owner is emailed no link until their own email is proven: their t
 
   // Whoever else reads that mailbox gets nowhere: not signed in, or signed in as someone else, even with the password.
   // The link stays.
-  assert.deepEqual((await call(web, 'GET', `/api/login/link/${token}`)).json, { email: 'boss@example.test', needs_password: true });
+  assert.deepEqual((await call(web, 'GET', `/api/login/link/${token}`, { cookie: owner })).json, { email: 'boss@example.test', needs_password: true });
   for (const cookie of [undefined, kimNow]) {
+    const opened = await call(web, 'GET', `/api/login/link/${token}`, { cookie });
+    assert.equal(opened.status, 200);
+    assert.deepEqual(opened.json, { needs_password: true, open_elsewhere: true });
+    assert.equal(cookieNamed(opened, 'ar_session'), '');
     const refused = await call(web, 'POST', `/api/login/link/${token}`, { cookie, body: { current_password: ownerPassword } });
     assert.equal(refused.status, 403, refused.text);
     assert.equal(refused.json.error, 'This link proves your email. Open it in the browser where you are already signed in to Subcrew.');
@@ -759,6 +775,7 @@ test('the main owner is emailed no link until their own email is proven: their t
   assert.equal(proved.status, 200, proved.text);
   assert.equal((await me(cookieNamed(proved, 'ar_session'))).email_proven, true);
   assert.equal((await me(owner)).email_proven, true);
+  assert.equal((await call(web, 'GET', `/api/login/link/${token}`, { cookie: owner })).status, 404);
 
   // From then on "Forgot password?" reaches the main owner like anyone else.
   assert.equal((await call(web, 'POST', '/api/login/email-link', { body: { email: 'boss@example.test', purpose: 'reset' } })).status, 200);
@@ -770,7 +787,7 @@ test('the main owner is emailed no link until their own email is proven: their t
 
 test('the voice assistant neither shows nor changes the sign-in and email settings', async () => {
   const keys = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
-    'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on'];
+    'smtp_host', 'smtp_port', 'smtp_user', 'smtp_password', 'smtp_from', 'mail_on', 'mail_last_attempt'];
   const voice = (name, args = {}) => call(web, 'POST', '/api/voice/tool', { cookie: owner, body: { name, arguments: args, session_id: 'signin-settings' } });
   const read = await voice('get_settings');
   assert.equal(read.status, 200, read.text);
@@ -821,7 +838,12 @@ test('no secret, code, token or link is in the logs, the backup or the database;
   assert.equal(fs.existsSync(path.join(data, 'github-client-secret.key')), false);
   assert.equal((await call(web, 'GET', '/api/login/options')).json.github, false);
   assert.equal((await call(web, 'GET', '/api/login/github')).headers.location, refused('off'));
+  const failedMail = await call(web, 'POST', '/api/settings/mail/test', { cookie: owner, body: { to: 'gone@example.com' } });
+  assert.equal(failedMail.status, 502);
+  assert.equal((await settings()).mail.last_problem?.ok, false);
   const mailRemoved = await call(web, 'DELETE', '/api/settings/mail', { cookie: owner, body: {} });
   assert.deepEqual(mailRemoved.json.mail, { host: 'smtp.gmail.com', port: 587, user: '', password_saved: false, password_ends: '', from: '', ready: false, on: false });
   assert.equal(fs.existsSync(path.join(data, 'smtp-password.key')), false);
+  assert.equal((await settings()).mail.last_problem, undefined);
+  assert.equal(withDb((db) => db.prepare("SELECT value FROM settings WHERE key = 'mail_last_attempt'").get().value), '');
 });

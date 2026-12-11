@@ -8,7 +8,6 @@ import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
 import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
 import { wireCredential } from '../public/js/credentialSettings.js';
-import { wireSignInSettings } from '../public/js/signinSettings.js';
 import { wireTaskLevelSettings } from '../public/js/taskLevelSettings.js';
 import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
 
@@ -55,9 +54,7 @@ test('existing controls and check targets are on the page that uses them', () =>
     'claude-code': ['claude-code', 'token-name', 'token-make', 'token-result', 'token-list'],
     account: ['password-form', 'password-msg', 'account-profile', 'account-sign-out'],
     people: ['people-list', 'invite-form', 'invite-email', 'invite-role', 'invite-make', 'invite-list', 'signup-msg', 'guest-make', 'guest-off', 'guest-result'],
-    'sign-in': ['github-signin-form', 'github-client-id', 'github-client-secret', 'github-signin-on', 'github-callback', 'google-signin-form',
-      'google-client-id', 'google-client-secret', 'google-signin-on', 'google-callback', 'mail-form', 'mail-host', 'mail-port', 'mail-user',
-      'mail-password', 'mail-from', 'mail-on', 'mail-test-form', 'mail-test-to', 'mail-test-send'],
+    'sign-in': ['signin-settings', 'setting-github-signin', 'setting-google-signin', 'setting-mail', 'signin-email-card'],
     'web-address': ['web-address-form', 'web-address'],
     share: ['share-key', 'share-cap', 'share-make', 'share-result'],
     backup: ['backup', 'backup-files', 'backup-download', 'backup-msg', 'restore-folder', 'restore-browse', 'restore-file', 'restore-start', 'restore-report'],
@@ -70,6 +67,7 @@ test('existing controls and check targets are on the page that uses them', () =>
     const rendered = ids(html);
     for (const id of expected) assert.ok(rendered.includes(id), `${page} renders #${id}`);
   }
+  assert.match(settingsPageHtml('sign-in', owner), /id="setting-mail" tabindex="-1" role="group"\s+aria-labelledby="setting-mail-name" aria-describedby="setting-mail-description mail-state"/);
   const antigravity = settingsPageHtml('antigravity', web);
   assert.match(antigravity, /Use it for your own work only: Google does not allow sharing one plan with other people\./);
   assert.equal(antigravity.match(/Uses your Google AI plan through/g)?.length, 1);
@@ -96,49 +94,6 @@ test('Access and Claude Code offer the browser origin when it differs from the w
   assert.match(claudeCode, /data-web-address-suggestion hidden/);
   assert.match(claudeCode, /agent-runner https:\/\/app\.example\.test:8443\/api\/mcp/);
   assert.match(claudeCode, /https:\/\/app\.example\.test:8443\/api\/v1/);
-});
-
-test('Sign-in and email asks the main owner to prove an email that is not proven, with a test sign-in link', async () => {
-  const unproven = { ...owner.me, email_proven: false };
-  const html = settingsPageHtml('sign-in', { ...owner, me: unproven });
-  assert.match(html, /Prove your own email first: send yourself a test sign-in link\./);
-  assert.ok(ids(html).includes('mail-prove-send'));
-  assert.ok(ids(html).includes('mail-prove-password'));
-  assert.match(html, /Type your password here, and again when you open the link in this browser\./);
-  for (const me of [{ ...owner.me, email_proven: true }, { ...owner.me, main_owner: false, email_proven: false }]) {
-    assert.doesNotMatch(settingsPageHtml('sign-in', { ...owner, me }), /Prove your own email|mail-prove/);
-  }
-
-  const nodes = new Map();
-  const node = (selector) => {
-    if (!nodes.has(selector)) {
-      const listeners = {};
-      nodes.set(selector, { listeners, value: '', elements: {}, addEventListener: (type, listener) => { listeners[type] = listener; }, querySelectorAll: () => [] });
-    }
-    return nodes.get(selector);
-  };
-  const keys = { client_id: '', secret_saved: false, secret_ends: '', ready: false, on: false, callback: 'https://runner.example/api/login/github/callback' };
-  const mail = { host: 'smtp.gmail.com', port: 587, user: 'alex@example.com', password_saved: true, password_ends: 'mnop', from: '', ready: true, on: true };
-  const sentWords = 'Sent to alex@example.com. Open the link in this browser within 15 minutes.';
-  const calls = [];
-  const request = async (method, url, body) => {
-    calls.push([method, url, body]);
-    return url === '/api/settings/mail/test-link' ? { ok: true, message: sentWords } : { github: keys, google: keys, mail };
-  };
-  const { load } = wireSignInSettings({ isConnected: true, querySelector: node }, { request, me: unproven });
-  await load();
-  assert.equal(node('#mail-prove-send').disabled, false, 'ready to send once the mail server is saved');
-  // Nothing goes out without the password.
-  await node('#mail-prove-form').listeners.submit({ preventDefault() {} });
-  assert.ok(!calls.some(([, url]) => url === '/api/settings/mail/test-link'));
-  assert.equal(node('#mail-prove-msg').textContent, 'Type your password first.');
-  assert.equal(node('#mail-prove-msg').className, 'field-msg bad');
-  node('#mail-prove-password').value = 'owner secret';
-  await node('#mail-prove-form').listeners.submit({ preventDefault() {} });
-  assert.deepEqual(calls.at(-1), ['POST', '/api/settings/mail/test-link', { current_password: 'owner secret' }]);
-  assert.equal(node('#mail-prove-msg').textContent, sentWords);
-  assert.equal(node('#mail-prove-msg').className, 'field-msg ok');
-  assert.equal(node('#mail-prove-password').value, '', 'the password does not stay on the page');
 });
 
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {
@@ -260,6 +215,13 @@ test('search finds row names, descriptions and keywords and skips unavailable co
   assert.ok(searchSettings('invite', owner).some(({ page, row }) => page === 'people' && row === 'invite'));
   assert.ok(searchSettings('demo login', owner).some(({ page, row }) => page === 'people' && row === 'guest-login'));
   assert.deepEqual(searchSettings('sign-in password', owner)[0], { page: 'account', row: 'password', title: 'Sign-in password' });
+  assert.deepEqual(searchSettings('test email', owner), [{ page: 'sign-in', row: 'mail', title: 'Send emails' }]);
+  assert.deepEqual(searchSettings('client id secret callback', owner).map(({ row }) => row), ['github-signin', 'google-signin']);
+  assert.ok(searchSettings('smtp app password', owner).some(({ row }) => row === 'mail'));
+  for (const context of [member, { ...web, me: { role: 'guest' } }]) {
+    assert.equal(settingsAvailable(SETTINGS_PAGES['sign-in'], context), false);
+    assert.deepEqual(searchSettings('test email', context), []);
+  }
   assert.deepEqual(searchSettings('unknown_setting_xyz', web), []);
   assert.deepEqual(searchSettings('Gemini', web), []);
 });

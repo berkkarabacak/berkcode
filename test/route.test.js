@@ -32,6 +32,14 @@ test('links to the old Access page open where its rows are now', () => {
   assert.deepEqual(parseRoute('#/settings/toString'), { name: 'settings', page: 'general', index: false });
 });
 
+test('sign-in settings links keep their target rows and the old test link goes to Send emails', () => {
+  for (const row of ['github-signin', 'google-signin', 'mail', 'test-mail']) {
+    assert.deepEqual(parseRoute(`#/settings/sign-in/${row}`), {
+      name: 'settings', page: 'sign-in', index: false, row: row === 'test-mail' ? 'mail' : row,
+    });
+  }
+});
+
 test("a project's chat, its conversations and its sessions", () => {
   const chat = (extra) => ({ name: 'project', id: 7, tab: 'chat', chat: null, run: null, ...extra });
   assert.deepEqual(parseRoute('#/project/7'), chat());

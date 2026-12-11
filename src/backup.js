@@ -78,7 +78,7 @@ export const LOCAL_SETTINGS = [
   'api_key_source', 'port', 'web_address', 'start_with_windows', 'tray_icon', 'autostart_prompted', 'budget_paused_month', 'heartbeat',
   'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit', 'signup_mode',
   // Sign-in and email belong to this server's address and hold people's email addresses: they stay on the server.
-  'github_client_id', 'github_signin', 'google_client_id', 'google_signin', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from', 'mail_on',
+  'github_client_id', 'github_signin', 'google_client_id', 'google_signin', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from', 'mail_on', 'mail_last_attempt',
 ];
 /** Other secrets that are never in a backup (they are not settings). */
 const OTHER_SECRETS = {

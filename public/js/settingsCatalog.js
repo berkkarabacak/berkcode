@@ -137,12 +137,12 @@ export const SETTINGS_PAGES = {
   // Sign-in and accounts, part 4: GitHub and Google sign-in and the mail server (owners only).
   'sign-in': {
     title: 'Sign-in and email', icon: 'mail', mode: 'web', owner: true,
-    subtitle: 'Let people sign in with GitHub or Google, and let Subcrew send email.',
+    subtitle: 'How people get into Subcrew, and the emails it sends.',
     rows: [
-      row('github-signin', 'GitHub sign-in', 'Show “Continue with GitHub” on the sign-in page.', { keywords: 'github oauth login client id secret callback url' }),
-      row('google-signin', 'Google sign-in', 'Show “Continue with Google” on the sign-in page.', { keywords: 'google oauth login client id secret callback url gmail' }),
-      row('mail', 'Send email', 'Invites, reset links and sign-in links by email.', { keywords: 'email mail smtp gmail app password from address forgot password' }),
-      row('test-mail', 'Send a test email', 'Check that email arrives before you turn it on.', { keywords: 'email mail smtp test' }),
+      row('github-signin', 'Sign in with GitHub', 'Adds a “Continue with GitHub” button to the sign-in page.', { keywords: 'github oauth login client id secret callback url' }),
+      row('google-signin', 'Sign in with Google', 'Adds a “Continue with Google” button to the sign-in page.', { keywords: 'google oauth login client id secret callback url gmail' }),
+      row('mail', 'Send emails', 'Sends invites and “Forgot password?” links by email. Until you set this up, you copy each link and send it yourself.',
+        { keywords: 'email mail smtp gmail app password from address forgot password test' }),
     ],
   },
   'web-address': {
@@ -214,6 +214,7 @@ export const MOVED_SETTINGS = {
   'password/web-address': ['web-address', 'web-address'],
   'password/password': ['account', 'password'],
   'password/guest-login': ['people', 'guest-login'],
+  'sign-in/test-mail': ['sign-in', 'mail'],
 };
 
 // The web version's roles (state.me.role): People needs an owner, Your account a person (not a guest), and a Member

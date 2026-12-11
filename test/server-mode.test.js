@@ -156,6 +156,30 @@ test('the web version lets nobody in without the password', async () => {
   assert.equal((await call(web, 'GET', '/', { host: 'evil.example' })).status, 403, 'other host names are refused');
 });
 
+test('signed-out account pages can load every sign-in script and its imports', async () => {
+  for (const page of ['/login', '/signup', '/invite/fixture-token', '/reset/fixture-token', '/login/link/fixture-token']) {
+    const response = await call(web, 'GET', page);
+    assert.equal(response.status, 200, page);
+    assert.match(response.text, /<form id="login-form" method="post">/);
+    const visited = new Set();
+    const visit = async (path) => {
+      if (visited.has(path)) return;
+      visited.add(path);
+      const script = await call(web, 'GET', path);
+      assert.equal(script.status, 200, `${page} needs ${path} while signed out`);
+      assert.match(script.headers['content-type'], /javascript/, path);
+      const dependencies = script.text.matchAll(/^\s*(?:import|export)\s+(?:[^'";]*?\bfrom\s+)?['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]\s*\)/gm);
+      for (const [, imported, dynamic] of dependencies) {
+        await visit(new URL(imported ?? dynamic, ORIGIN + path).pathname);
+      }
+    };
+    for (const [, src] of response.text.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)) {
+      await visit(new URL(src, ORIGIN + page).pathname);
+    }
+    assert.ok(visited.has('/js/login.js'), page);
+  }
+});
+
 test('signing in: wrong passwords are refused and held back; the right one gives a safe cookie', async () => {
   const wrong = await call(web, 'POST', '/api/login', { body: { password: 'not it' }, headers: { 'X-Forwarded-For': '203.0.113.1' } });
   assert.equal(wrong.status, 401);
