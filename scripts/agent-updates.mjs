@@ -1,6 +1,7 @@
 // Run from the repository root. --check only reads metadata. --apply also verifies
 // the two Linux archives and lets npm update the SDK and its platform packages.
 import { execFileSync } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -14,14 +15,17 @@ const architectures = ['x64', 'arm64'];
 const stable = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/;
 const sha256 = /^[\da-f]{64}$/i;
 
-function numericVersion(value, program) {
-  // The Dockerfile uses the literal GitHub tag in its download URL.
-  return program === 'Antigravity' ? value?.replace(/^v/, '') : value;
+export const programs = {
+  codex: 'Codex', kimi: 'Kimi', antigravity: 'Antigravity', 'claude-sdk': 'Claude Agent SDK',
+};
+
+export function heldPrograms(value = '') {
+  return new Set(value.toLowerCase().split(',').map(s => s.trim()).filter(Boolean));
 }
 
-function isNewer(candidate, pin, program) {
-  const next = numericVersion(candidate, program).split('.');
-  const current = numericVersion(pin, program).split('.');
+function isNewer(candidate, pin) {
+  const next = candidate.split('.');
+  const current = pin.split('.');
   for (let i = 0; i < 3; i++) {
     if (next[i] !== current[i]) return BigInt(next[i]) > BigInt(current[i]);
   }
@@ -30,44 +34,6 @@ function isNewer(candidate, pin, program) {
 
 function argLine(name) {
   return new RegExp(`^([ \\t]*ARG[ \\t]+${name}=)([^ \\t\\r\\n#]+)`, 'gm');
-}
-
-function readPins(dockerfile, lock) {
-  function readArg(name) {
-    const matches = [...dockerfile.matchAll(argLine(name))];
-    if (matches.length !== 1) throw new Error(`Expected one Dockerfile ARG ${name}`);
-    return matches[0][2];
-  }
-  for (const arch of architectures) {
-    const name = `AGY_SHA256_${arch.toUpperCase()}`;
-    if (!sha256.test(readArg(name))) throw new Error(`Invalid ${name}`);
-  }
-  const current = {};
-  for (const [program, name] of Object.entries(args)) current[program] = readArg(name);
-  current['Claude Agent SDK'] = lock.packages?.[`node_modules/${sdk}`]?.version;
-  for (const [program, pin] of Object.entries(current)) {
-    if (typeof pin !== 'string' || !stable.test(numericVersion(pin, program))) {
-      throw new Error(`Invalid or missing ${program} pin`);
-    }
-  }
-  return current;
-}
-
-async function kimiLatest(get, warn) {
-  try {
-    // Recognize the installer's actual lookup, not an example in its comments.
-    // Never run shell code or follow an arbitrary URL supplied by the installer.
-    const script = await (await get(`${kimiBase}/install.sh`)).text();
-    const base = script.match(/^KIMI_DOWNLOAD_BASE="([^"]+)"/m)?.[1];
-    const lookup = 'version="$(_download "${KIMI_DOWNLOAD_BASE}/latest"';
-    if (base !== kimiBase || !script.split('\n').some(line => line.trimStart().startsWith(lookup))) {
-      throw new Error('unrecognized latest version source in install.sh');
-    }
-    return (await (await get(`${base}/latest`)).text()).trim();
-  } catch (error) {
-    warn(`Kimi unchanged: ${error.message}`);
-    return null;
-  }
 }
 
 async function agyChecksums(release, get) {
@@ -110,65 +76,178 @@ async function agyChecksums(release, get) {
   }));
 }
 
-export async function updateAgents({
-  apply = false, expected, root = process.cwd(), fetchImpl = fetch, warn = console.error, run = execFileSync,
-} = {}) {
-  const dockerPath = join(root, 'Dockerfile');
-  const dockerfile = readFileSync(dockerPath, 'utf8');
-  const lock = () => JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
-  const current = readPins(dockerfile, lock());
+function readPin(root, id) {
+  const docker = readFileSync(join(root, 'Dockerfile'), 'utf8');
+  function arg(name) {
+    const matches = [...docker.matchAll(argLine(name))];
+    if (matches.length !== 1) throw new Error(`Expected one Dockerfile ARG ${name}`);
+    return matches[0][2];
+  }
+  const pin = id === 'claude-sdk'
+    ? JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).packages?.[`node_modules/${sdk}`]?.version
+    : arg(args[programs[id]]);
+  if (typeof pin !== 'string' || !stable.test(pin)) throw new Error(`Invalid or missing ${programs[id]} pin`);
+  if (id === 'antigravity') {
+    if (![pin, 'v' + pin].includes(arg('AGY_TAG'))) throw new Error('Invalid AGY_TAG');
+    for (const arch of architectures) {
+      const key = 'AGY_SHA256_' + arch.toUpperCase();
+      if (!sha256.test(arg(key))) throw new Error(`Invalid ${key}`);
+    }
+  }
+  return pin;
+}
 
-  async function get(url, timeout = 15_000) {
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeout) });
+function request(fetchImpl, token) {
+  return async (url, timeout = 30_000) => {
+    const options = { signal: AbortSignal.timeout(timeout) };
+    if (token && new URL(url).origin === 'https://api.github.com') {
+      options.headers = { Authorization: 'Bearer ' + token };
+      options.redirect = 'error';
+    }
+    const response = await fetchImpl(url, options);
     if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
     return response;
+  };
+}
+
+async function lookup(id, get) {
+  if (id === 'kimi') {
+    const version = (await (await get(`${kimiBase}/latest`)).text()).trim();
+    if (!stable.test(version)) throw new Error('Invalid Kimi latest version');
+    return { version };
   }
-  async function npmLatest(name) {
-    const result = await (await get(`https://registry.npmjs.org/${name.replace('/', '%2f')}/latest`)).json();
-    return result.version;
+  if (id === 'antigravity') {
+    const release = await (await get(`https://api.github.com/repos/${agyRepo}/releases/latest`)).json();
+    if (release.draft || release.prerelease) return null;
+    return { version: release.tag_name?.replace(/^v/, ''), published: release.published_at, release };
+  }
+  const name = id === 'codex' ? '@openai/codex' : sdk;
+  const data = await (await get(`https://registry.npmjs.org/${name.replace('/', '%2f')}`)).json();
+  const version = data['dist-tags']?.latest;
+  return { version, published: data.time?.[version] };
+}
+
+export async function checkUpdates({
+  root = process.cwd(), fetchImpl = fetch, token, now = Date.now(), ageHours = '6', hold = '',
+  blocked = () => false, firstSeen = () => now, log = console.error,
+  onFailure = (id, version, step, error) => { throw error; },
+} = {}) {
+  const hours = String(ageHours || '6').trim();
+  if (!/^\d+(?:\.\d+)?$/.test(hours) || !Number.isFinite(Number(hours))) {
+    throw new Error('Invalid AGENT_UPDATES_MIN_AGE_HOURS');
+  }
+  const get = request(fetchImpl, token);
+  const held = heldPrograms(hold);
+  const ids = Object.keys(programs).filter(id => !held.has(id));
+  // Fetch concurrently but evaluate in priority order, isolating lookup failures.
+  const results = await Promise.allSettled(ids.map(id => lookup(id, get)));
+  const current = {}, latest = {}, newer = [];
+  let target;
+  for (const [index, id] of ids.entries()) {
+    const name = programs[id];
+    let version = 'unknown';
+    let step = 'release lookup';
+    latest[name] = null;
+    try {
+      const result = results[index];
+      if (result.status === 'rejected') throw result.reason;
+      const info = result.value;
+      const pin = current[name] = readPin(root, id);
+      if (!info) continue;
+      if (typeof info.version !== 'string' || !stable.test(info.version)) {
+        if (/^\d+\.\d+\.\d+-/.test(info.version)) continue;
+        throw new Error('Invalid release version');
+      }
+      version = latest[name] = info.version;
+      if (!isNewer(version, pin) || blocked(id, version)) continue;
+      step = 'release age';
+      const published = id === 'kimi' ? await firstSeen(version) : Date.parse(info.published);
+      if (!Number.isFinite(published)) throw new Error('Missing publication time');
+      if (now - published < Number(hours) * 3_600_000) {
+        log(`Skipping ${name} ${version} until it is ${hours} hours old`);
+        continue;
+      }
+      newer.push(name);
+      target ??= { id, pin, version, published, tag: info.release?.tag_name };
+    } catch (error) {
+      await onFailure(id, version, step, error);
+    }
+  }
+  return { report: { current, latest, newer }, target };
+}
+
+function checkSdkFiles(before, after, version) {
+  const expected = before.pkg.replace(/("@anthropic-ai\/claude-agent-sdk"\s*:\s*")[^"]+"/,
+    (_, prefix) => prefix + '^' + version + '"');
+  if (after.pkg !== expected || JSON.parse(after.pkg).dependencies[sdk] !== '^' + version) {
+    throw new Error('Unexpected package.json change');
+  }
+  const key = 'node_modules/' + sdk;
+  if (after.lock.packages[key]?.version !== version || after.lock.packages[''].dependencies[sdk] !== '^' + version) {
+    throw new Error('npm did not lock the requested SDK');
+  }
+  // Remove only the SDK and its declared, platform-specific optional packages.
+  for (const { lock } of [before, after]) {
+    const packages = lock.packages;
+    delete packages[''].dependencies[sdk];
+    for (const name of Object.keys(packages[key].optionalDependencies ?? {})) {
+      if (/^@anthropic-ai\/claude-agent-sdk-(linux|darwin|win32)-(x64|arm64)(-musl)?$/.test(name)) {
+        delete packages['node_modules/' + name];
+      }
+    }
+    delete packages[key];
+  }
+  if (!isDeepStrictEqual(before.lock, after.lock)) throw new Error('Unexpected package-lock.json change');
+}
+
+export async function applyUpdate(target, {
+  root = process.cwd(), fetchImpl = fetch, token, run = execFileSync, stage = () => {},
+} = {}) {
+  const { id, pin, version, published, tag } = target;
+  const get = request(fetchImpl, token);
+  stage('release recheck');
+  const info = await lookup(id, get);
+  stage('changed since check');
+  if (!Object.hasOwn(programs, id) || !stable.test(version) || info?.version !== version ||
+      readPin(root, id) !== pin || !isNewer(version, pin) || info.release?.tag_name !== tag ||
+      (id !== 'kimi' && Date.parse(info.published) !== published)) {
+    throw new Error('Release information changed since check');
   }
 
-  const [codex, kimi, release, claude] = await Promise.all([
-    npmLatest('@openai/codex'), kimiLatest(get, warn),
-    get(`https://api.github.com/repos/${agyRepo}/releases/latest`).then(r => r.json()),
-    npmLatest(sdk),
-  ]);
-  const latest = {
-    Codex: codex, Kimi: kimi, Antigravity: release.draft || release.prerelease ? null : release.tag_name,
-    'Claude Agent SDK': claude,
-  };
-  for (const [program, value] of Object.entries(latest)) {
-    if (typeof value !== 'string' || !stable.test(numericVersion(value, program))) latest[program] = null;
+  if (id === 'claude-sdk') {
+    const files = () => ({
+      pkg: readFileSync(join(root, 'package.json'), 'utf8'),
+      lock: JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')),
+    });
+    stage('npm install');
+    const before = files();
+    run('npm', ['install', `${sdk}@${version}`, '--save', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
+    stage('SDK package and lockfile guard');
+    checkSdkFiles(before, files(), version);
+    return;
   }
-  const newer = Object.keys(current).filter(name => latest[name] && isNewer(latest[name], current[name], name));
-  const report = { current, latest, newer };
-  if (!apply) return report;
-  // Do not ship a different batch from the one checked against open issues.
-  if (expected && JSON.stringify(report) !== expected) throw new Error('Release information changed since --check');
-  const changes = {};
-  for (const name of newer) {
-    if (args[name]) changes[args[name]] = latest[name];
-  }
-  if (newer.includes('Antigravity')) {
-    const hashes = await agyChecksums(release, get);
+  const changes = { [args[programs[id]]]: version };
+  if (id === 'antigravity') {
+    stage('Antigravity download and checksum verification');
+    changes.AGY_TAG = tag;
+    const hashes = await agyChecksums(info.release, get);
     architectures.forEach((arch, i) => { changes[`AGY_SHA256_${arch.toUpperCase()}`] = hashes[i]; });
   }
-  if (newer.includes('Claude Agent SDK')) {
-    const target = latest['Claude Agent SDK'];
-    run('npm', ['install', `${sdk}@${target}`, '--save', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
-    if (readPins(dockerfile, lock())['Claude Agent SDK'] !== target) throw new Error('npm did not lock the requested SDK');
-  }
-  let edited = dockerfile;
+  stage('Dockerfile edit');
+  const dockerPath = join(root, 'Dockerfile');
+  let edited = readFileSync(dockerPath, 'utf8');
   for (const [name, value] of Object.entries(changes)) {
     edited = edited.replace(argLine(name), (_, prefix) => prefix + value);
   }
-  if (edited !== dockerfile) writeFileSync(dockerPath, edited);
-  return report;
+  writeFileSync(dockerPath, edited);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const mode = process.argv[2];
   if (!['--check', '--apply'].includes(mode)) throw new Error('Use --check or --apply');
-  const report = await updateAgents({ apply: mode === '--apply', expected: process.env.AGENT_UPDATE_CHECK });
+  const { report, target } = await checkUpdates({
+    token: process.env.GH_TOKEN, hold: process.env.AGENT_UPDATES_HOLD, ageHours: process.env.AGENT_UPDATES_MIN_AGE_HOURS,
+  });
+  if (mode === '--apply' && target) await applyUpdate(target, { token: process.env.GH_TOKEN });
   console.log(JSON.stringify(report));
 }
