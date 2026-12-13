@@ -52,6 +52,29 @@ test('Claude migrates the former default once and keeps later explicit selection
   setSetting('default_model', 'newest-sonnet');
 });
 
+test('the Anthropic catalog resolves the same Sonnet for task levels and sessions', async (t) => {
+  const { listModels } = await import('../src/anthropicApi.js');
+  const { effectiveLimits } = await import('../src/projects.js');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [
+      { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', created_at: '2026-03-01' },
+      { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6', created_at: '2026-04-01' },
+      { id: 'claude-fable-8', created_at: '2026-05-01' },
+    ], has_more: false,
+  }));
+  setSetting('api_key', 'fixture');
+  try {
+    assert.equal((await listModels()).source, 'api');
+    assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-6');
+    assert.equal(effectiveLimits({ agent: 'claude' }).model, 'claude-sonnet-5-6');
+    assert.equal(effectiveLimits({ agent: 'claude', model: 'claude-sonnet-5-5' }).model, 'claude-sonnet-5-5');
+    assert.equal(getSetting('default_model'), 'newest-sonnet');
+  } finally {
+    setSetting('api_key', '');
+  }
+  assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-5');
+});
+
 test('Task levels defaults are public and a broken setting falls back to them', () => {
   assert.deepEqual(getTaskLevels(), defaults);
   assert.equal(getSetting('task_levels'), JSON.stringify(defaults));

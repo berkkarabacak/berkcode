@@ -360,6 +360,14 @@ test("ChatGPT's installed version does not include the program path", () => {
   assert.doesNotMatch(html, /C:\\Tools\\codex\.exe/);
 });
 
+test('subscription pages explain how the newest model follows program updates', () => {
+  for (const [page, program] of Object.entries({ chatgpt: 'Codex CLI', kimi: 'Kimi Code CLI', antigravity: 'Antigravity CLI' })) {
+    const html = statusRows(page, { installed: true, loggedIn: true, preferredModel: 'latest-model' });
+    assert.ok(html.includes('latest-model'));
+    assert.ok(html.includes(`Always the newest model. Subcrew updates the ${program} soon after a new release.`));
+  }
+});
+
 test('uninstalled CLIs show installation without sign-in controls in status or account rows', async (t) => {
   for (const page of ['chatgpt', 'kimi', 'antigravity']) {
     const info = { installed: false, loggedIn: false, path: '/missing/cli', install_command: 'install the CLI' };
