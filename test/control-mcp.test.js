@@ -41,6 +41,9 @@ function startServer(name, extraEnv = {}) {
     KIMI_CODE_HOME: path.join(dir, 'main-kimi'),
     FAKE_KIMI_STATE: dir,
     RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
+    // The stand-in treats a pre-existing auth file as a paid login. Always use this test's homes.
+    RUNNER_CODEX_HOME: path.join(dir, 'data', 'codex'),
+    RUNNER_CODEX_API_HOME: path.join(dir, 'data', 'codex-api'),
     FAKE_CODEX_STATE: dir,
     RUNNER_ANTIGRAVITY_HOME: agyHome,
     RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs')]),
