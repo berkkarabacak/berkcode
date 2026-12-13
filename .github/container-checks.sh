@@ -46,6 +46,54 @@ check "Docker's health check reports healthy" healthy "$(docker inspect -f '{{.S
 inside="$(docker exec agent-runner node -e "fetch('http://127.0.0.1:4280/mcp/x', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then(async (r) => console.log(r.status, await r.text()))")"
 check "the memory service answers agents inside the container" yes "$(case "$inside" in *'not valid'*) echo yes ;; *) echo no ;; esac)"
 
+echo "== Real CLI compatibility without credentials or network access"
+if ! docker run --rm -i --network none --tmpfs /data:uid=10001,gid=10001,mode=700 \
+  claude-agent-runner:latest node --input-type=module - <<'JS'
+import fs from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { codexExecArgs } from './src/agents/codex.js';
+import { JsonRpcConnection } from './src/agents/jsonrpc.js';
+import { ACP_CLIENT_CAPABILITIES } from './src/agents/kimiInfo.js';
+import { openAntigravity, initializeAntigravity, closeAntigravity } from './src/agents/antigravityInfo.js';
+
+const folder = process.env.RUNNER_PROJECTS_DIR;
+for (const dir of [process.env.HOME, process.env.CODEX_HOME, process.env.RUNNER_ANTIGRAVITY_HOME]) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+assert.deepEqual(fs.readdirSync(process.env.CODEX_HOME), []);
+// Includes codexBaseArgs, the memory server settings and the optional reasoning setting.
+const args = codexExecArgs({ folder, effort: 'high', instructions: 'Reply directly.', memoryUrl: 'http://127.0.0.1:1/mcp/check' });
+const run = spawnSync('codex', args, { cwd: folder, input: 'Reply with exactly: OK', encoding: 'utf8', timeout: 60_000 });
+const output = run.stdout + run.stderr;
+assert.ok(!run.error && run.status > 0, 'Expected exec to exit with an error');
+assert.doesNotMatch(output, /unknown|--config|legacy|unrecognized|unexpected argument|invalid (?:value|config)|config(?:uration)? error|failed to (?:load|parse).*config/i);
+assert.match(output, /not logged in|codex login|missing (?:bearer|authentication|api key)|401 Unauthorized|network is unreachable|error sending request|connection (?:refused|failed)|dns error/i);
+console.log('OK    codex exec accepted the application settings');
+
+const kimi = spawn('kimi', ['acp'], { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] });
+try {
+  const rpc = new JsonRpcConnection(kimi);
+  const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 30_000);
+  assert.equal(init.protocolVersion, 1);
+  console.log('OK    kimi acp initialized');
+} finally {
+  kimi.stdin.end();
+  kimi.kill();
+}
+const agy = openAntigravity({ command: 'agy', args: [] }, process.env.RUNNER_ANTIGRAVITY_HOME, folder);
+try {
+  await initializeAntigravity(agy.rpc, 30_000);
+  console.log('OK    agy acp initialized');
+} finally {
+  await closeAntigravity(agy, null, null, { quick: true });
+}
+JS
+then
+  echo "FAIL  real agent CLI compatibility"
+  failed=$((failed + 1))
+fi
+
 echo "== A whole chat inside the image (stand-in for Kimi)"
 data="$(mktemp -d)"
 mkdir -p "$data/fake"

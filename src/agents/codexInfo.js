@@ -31,8 +31,7 @@ const MESSAGES = {
  * Settings for every start of Codex. The login is kept as a file in the app's Codex home (data/codex/auth.json), so it
  * moves along with the app folder. The apps connected to the ChatGPT account (for example Gmail or Google Drive),
  * plugins, and control of the desktop or a browser are off: everybody who uses the app shares the owner's ChatGPT
- * account, and an agent only works on its project folder. Codex ignores settings it does not know, so older and newer
- * versions accept these.
+ * account, and an agent only works on its project folder. CI verifies these keys with the pinned CLI's exec parser.
  */
 export const CODEX_BASE_CONFIG = [
   'cli_auth_credentials_store="file"',
