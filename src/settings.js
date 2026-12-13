@@ -174,6 +174,7 @@ export function migrateSonnetDefault() {
 
 // Shared with the deploy CLI. Keep this out of editable/exported settings.
 export function pauseNewWork(since = Date.now(), waitMinutes = 60) {
+  if (since > Date.now() + 60_000) return;
   const minutes = Number.isSafeInteger(waitMinutes) ? Math.max(90, waitMinutes + 15) : 90;
   transaction(() => {
     setStmt.run('update_pause', String(Math.min(Date.now(), since)));
