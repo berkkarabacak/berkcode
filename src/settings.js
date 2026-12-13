@@ -13,7 +13,8 @@ export const DEFAULTS = {
   openai_key: '',
   api_key_source: '',
   key_file_hash: '',
-  default_model: 'newest-sonnet',
+  default_model: 'claude-sonnet-5-5',
+  claude_default_choice: 'newest-sonnet',
   task_levels: JSON.stringify(DEFAULT_TASK_LEVELS),
   default_turn_limit: 50,
   default_budget_usd: 5,
@@ -141,13 +142,23 @@ export function setSetting(key, value) {
   setStmt.run(key, String(normalize(key, value)));
 }
 
-// An explicit choice of 5.5 after the upgrade must survive subsequent restarts.
-export function migrateSonnetDefault() {
+export function legacyClaudeChoice(id) {
+  return !id || id === DEFAULTS.default_model ? 'newest-sonnet' : id;
+}
+
+// Older versions read only default_model. Never put the automatic choice in that key.
+export function saveClaudeChoice(choice, resolved) {
+  const id = choice === 'newest-sonnet' ? resolved : choice;
   transaction(() => {
-    if (getStmt.get('migrated_newest_sonnet')) return;
-    if (getSetting('default_model') === 'claude-sonnet-5-5') setSetting('default_model', DEFAULTS.default_model);
-    setStmt.run('migrated_newest_sonnet', '1');
+    setStmt.run('claude_default_choice', choice || 'newest-sonnet');
+    setStmt.run('default_model', id && id !== 'newest-sonnet' ? id : DEFAULTS.default_model);
   }, 'IMMEDIATE');
+}
+
+export function migrateSonnetDefault() {
+  const saved = getStmt.get('default_model')?.value;
+  const choice = getStmt.get('claude_default_choice')?.value;
+  if (!choice || !saved || saved === 'newest-sonnet') saveClaudeChoice(choice || legacyClaudeChoice(saved), saved);
 }
 
 // Shared with the deploy CLI. Keep this out of editable/exported settings.

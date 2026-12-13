@@ -22,7 +22,7 @@ import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIB
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
-import { getSetting, setSetting, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
+import { getSetting, setSetting, saveClaudeChoice, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -482,6 +482,13 @@ async function updateSettingsFromBody(input) {
   // The web version has no Windows start-up, no icon next to the clock and a fixed port.
   if (SERVER_MODE) for (const key of ['start_with_windows', 'tray_icon', 'port']) delete body[key];
   for (const [key, value] of Object.entries(body)) {
+    if (key === 'claude_default_choice' || key === 'default_model') {
+      if (key === 'default_model' && Object.hasOwn(body, 'claude_default_choice')) continue;
+      const choice = String(value ?? '').trim() || 'newest-sonnet';
+      const resolved = choice === 'newest-sonnet' ? newestSonnet((await listModels()).models) : choice;
+      saveClaudeChoice(choice, resolved);
+      continue;
+    }
     if (key === 'api_key') {
       const v = String(value ?? '').trim();
       if (v) {

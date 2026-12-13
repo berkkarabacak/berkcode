@@ -2680,6 +2680,7 @@ function saveSetting(method, url, body) {
     const updated = await api(method, url, body);
     stateRequest++;
     state.settings[key] = updated[key];
+    if (key === 'claude_default_choice') state.settings.default_model = updated.default_model;
     return updated;
   };
   const write = settingsWrites ? settingsWrites.then(save, save) : save();
@@ -2707,7 +2708,7 @@ async function renderSettings(route, focus) {
   const context = {
     ...state,
     port: location.port || 4280,
-    modelOptions: modelOptions(state.models?.models ?? [], state.settings.default_model, false),
+    modelOptions: modelOptions(state.models?.models ?? [], state.settings.claude_default_choice, false),
     loadAgent, loadTaskAgents: () => loadAgents(false, { recheck: true }), browseFolder, refreshSidebar, refresh, saveSetting,
     // feat/agent-stand-in: the latest availability, for parts of the page that redraw after /api/state changes.
     getAvailability: () => state.agentsAvailability,

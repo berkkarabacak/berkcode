@@ -7,6 +7,7 @@ import path from 'node:path';
 import { removeFolder } from './fixtures/remove-folder.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-task-levels-'));
+process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:1';
 process.env.RUNNER_DATA_DIR = path.join(tmp, 'data');
 const { db } = await import('../src/db.js');
 const { getSetting, setSetting, publicSettings } = await import('../src/settings.js');
@@ -36,20 +37,19 @@ test('Newest Sonnet follows release dates, then version numbers, and never anoth
 });
 
 test('Claude migrates the former default once and keeps later explicit selections', async () => {
-  const { migrateSonnetDefault } = await import('../src/settings.js');
-  assert.equal(getSetting('default_model'), 'newest-sonnet');
-  setSetting('default_model', 'claude-sonnet-5-5');
+  const { migrateSonnetDefault, saveClaudeChoice } = await import('../src/settings.js');
+  const unset = () => db.prepare("DELETE FROM settings WHERE key = 'claude_default_choice'").run();
+  for (const [old, choice] of [['claude-sonnet-5-5', 'newest-sonnet'], ['claude-haiku-5-5', 'claude-haiku-5-5'], ['newest-sonnet', 'newest-sonnet']]) {
+    unset();
+    setSetting('default_model', old);
+    migrateSonnetDefault();
+    assert.equal(getSetting('claude_default_choice'), choice);
+    assert.equal(getSetting('default_model'), choice === 'newest-sonnet' ? 'claude-sonnet-5-5' : choice);
+  }
+  saveClaudeChoice('claude-sonnet-5-5');
   migrateSonnetDefault();
-  assert.equal(getSetting('default_model'), 'newest-sonnet');
-  assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-5');
-  setSetting('default_model', 'claude-sonnet-5-5');
-  migrateSonnetDefault();
-  assert.equal(getSetting('default_model'), 'claude-sonnet-5-5');
-  db.prepare("DELETE FROM settings WHERE key = 'migrated_newest_sonnet'").run();
-  setSetting('default_model', 'claude-haiku-5-5');
-  migrateSonnetDefault();
-  assert.equal(paidAgentStatus('claude').default_model, 'claude-haiku-5-5');
-  setSetting('default_model', 'newest-sonnet');
+  assert.equal(getSetting('claude_default_choice'), 'claude-sonnet-5-5');
+  saveClaudeChoice('newest-sonnet', 'claude-sonnet-5-5');
 });
 
 test('the Anthropic catalog resolves the same Sonnet for task levels and sessions', async (t) => {
@@ -68,11 +68,17 @@ test('the Anthropic catalog resolves the same Sonnet for task levels and session
     assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-6');
     assert.equal(effectiveLimits({ agent: 'claude' }).model, 'claude-sonnet-5-6');
     assert.equal(effectiveLimits({ agent: 'claude', model: 'claude-sonnet-5-5' }).model, 'claude-sonnet-5-5');
-    assert.equal(getSetting('default_model'), 'newest-sonnet');
+    assert.equal(getSetting('default_model'), 'claude-sonnet-5-6');
+    assert.equal(getSetting('claude_default_choice'), 'newest-sonnet');
+    globalThis.fetch.mock.mockImplementation(async () => Response.json({}, { status: 403 }));
+    const failed = await listModels({ refresh: true });
+    assert.equal(failed.source, 'cache');
+    assert.equal(failed.models[1].id, 'claude-sonnet-5-6');
+    assert.equal(getSetting('default_model'), 'claude-sonnet-5-6');
   } finally {
     setSetting('api_key', '');
   }
-  assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-5');
+  assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-6');
 });
 
 test('Task levels defaults are public and a broken setting falls back to them', () => {

@@ -23,6 +23,7 @@ Object.assign(process.env, {
   RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, fixture('fake-codex.mjs')]),
   RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, fixture('fake-kimi.mjs')]),
   RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, fixture('fake-agy.mjs')]),
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:1',
   RUNNER_CLAUDE_CLI: fixture('fake-claude.mjs'),
   // Nothing listens there: OpenRouter is never reached for real.
   RUNNER_OPENROUTER_BASE_URL: 'http://127.0.0.1:9/api/v1',

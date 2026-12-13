@@ -16,7 +16,7 @@ import yauzl from 'yauzl';
 import { db, now } from './db.js';
 import { TMP_DIR, DATA_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, setSetting, legacyClaudeChoice, saveClaudeChoice } from './settings.js';
 import {
   listProjects, getProject, createProject, updateProject, setProjectFields, deleteProject, lastProjectNumber, monthCost,
   budgetPaused, setSidebarFolder, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_PROJECT_NUMBER, MAX_NAME_LENGTH,
@@ -36,6 +36,7 @@ export const BACKUP_FORMAT = 1;
 /** Settings that move along: the owner's choices for runs and spending. */
 export const PORTABLE_SETTINGS = {
   default_model: 'Default Claude model',
+  claude_default_choice: 'Claude model choice',
   task_levels: 'Task levels',
   default_turn_limit: 'Step limit per run',
   default_budget_usd: 'Budget per run (Claude)',
@@ -429,6 +430,7 @@ function portableSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return {};
   const plain = (value) => ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 200;
   const out = Object.fromEntries(Object.keys(PORTABLE_SETTINGS).filter((key) => key !== 'task_levels' && plain(settings[key])).map((key) => [key, settings[key]]));
+  if (out.default_model && !out.claude_default_choice) out.claude_default_choice = legacyClaudeChoice(out.default_model);
   if (typeof settings.task_levels === 'string' && settings.task_levels.length <= 4096) {
     out.task_levels = JSON.stringify(parseTaskLevels(settings.task_levels));
   }
@@ -1011,10 +1013,12 @@ async function restoreFrom(backup, file, { folderFor, folderByApp, staging }) {
     delete p.files_left_out;
   }
 
+  const previous = { default_model: getSetting('default_model'), claude_default_choice: getSetting('claude_default_choice') };
+  if (backup.settings.claude_default_choice) saveClaudeChoice(backup.settings.claude_default_choice, backup.settings.default_model);
   for (const [key, label] of Object.entries(PORTABLE_SETTINGS)) {
     if (!(key in backup.settings)) continue;
-    const before = getSetting(key);
-    setSetting(key, backup.settings[key]);
+    const before = previous[key] ?? getSetting(key);
+    if (!Object.hasOwn(previous, key)) setSetting(key, backup.settings[key]);
     const after = getSetting(key);
     if (before !== after) report.settings_changed.push({ key, label, from: settingText(key, before), to: settingText(key, after) });
   }

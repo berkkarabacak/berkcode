@@ -1,7 +1,7 @@
 // The run lifecycle shared by all agents: lock, checks, restore point, prompt, limits, progress check,
 // change tracking and bookkeeping. The conversation itself is done by an agent adapter (src/agents/*).
 // A run is started by the schedule, by "Run now", or by a message the owner types in the chat.
-import { listModels, newestSonnet } from './anthropicApi.js';
+import { listModels, newestSonnet, claudeDefaultModel } from './anthropicApi.js';
 import fs from 'node:fs';
 import { db, now, checkpoint, transaction } from './db.js';
 import { attributionFields, attributionFromRow, attributionText, defaultAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
@@ -836,8 +836,15 @@ async function executeRun(project, runId, ctx, initialLog) {
     // feat/agent-stand-in: say in the chat why another agent answers.
     if (ctx.agentChanged) log('system', ctx.agentChanged.note);
     if (project.agent === 'claude' && !getSetting('api_key')) throw new RunError('No Claude API key is set. Open Settings and enter your API key.');
-    if (project.agent === 'claude' && !project.model && getSetting('default_model') === 'newest-sonnet') {
-      model = limits.model = newestSonnet((await listModels()).models);
+    if (project.agent === 'claude') {
+      const catalog = await listModels();
+      model = project.model || claudeDefaultModel();
+      if (catalog.source === 'api' && !catalog.models.some(m => m.id === model)) {
+        const fallback = newestSonnet(catalog.models);
+        log('warning', `Claude no longer lists "${model}". Using ${fallback} for this session.`);
+        model = fallback;
+      }
+      limits.model = model;
       db.prepare('UPDATE runs SET model = ? WHERE id = ?').run(model, runId);
     }
     if (project.agent === 'openrouter' && !getSetting('openrouter_key')) throw new RunError(OPENROUTER_NO_KEY);

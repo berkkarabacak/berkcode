@@ -42,6 +42,7 @@ const SETTING_ROWS = {
   tray_icon: ['general', 'tray-icon'],
 };
 const INTERNAL_SETTINGS = new Set([
+  'claude_default_choice', // Voice reads and writes the concrete default_model.
   'api_key', 'github_token', 'openrouter_key', 'openai_key', 'api_key_source', 'key_file_hash', 'budget_paused_month',
   'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address',
   // A wrong port by voice could lock the owner out of the app; it stays a by-hand setting.

@@ -1,6 +1,6 @@
 import { compareVersions } from './agents/newestModel.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { getSetting } from './settings.js';
+import { getSetting, setSetting } from './settings.js';
 
 const FALLBACK_MODELS = [
   { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
@@ -43,26 +43,36 @@ export function newestSonnet(models) {
     || compareVersions(version(b), version(a)))[0]?.id ?? FALLBACK_MODELS[0].id;
 }
 
-// Synchronous views use the latest catalog for this key. Sessions refresh it before starting.
 export function claudeDefaultModel() {
   const saved = getSetting('default_model');
-  if (saved !== 'newest-sonnet') return saved;
-  return newestSonnet(modelCache.key === getSetting('api_key') && modelCache.models || FALLBACK_MODELS);
+  return saved && saved !== 'newest-sonnet' ? saved : FALLBACK_MODELS[0].id;
 }
 
-export async function listModels() {
+function applyCatalog(models) {
+  if (getSetting('claude_default_choice') !== 'newest-sonnet') return;
+  const id = newestSonnet(models);
+  if (id !== claudeDefaultModel()) setSetting('default_model', id);
+}
+
+export async function listModels({ refresh = false } = {}) {
   const apiKey = getSetting('api_key');
   if (!apiKey) return { models: FALLBACK_MODELS, source: 'default' };
-  if (modelCache.models && modelCache.key === apiKey && Date.now() - modelCache.at < 3600_000) {
-    return { models: modelCache.models, source: 'api' };
+  const cached = modelCache.key === apiKey && modelCache.models;
+  if (!refresh && cached && Date.now() - modelCache.at < 3600_000) {
+    applyCatalog(cached);
+    return { models: cached, source: 'api' };
   }
   try {
     const models = [];
     for await (const m of client(apiKey).models.list({ limit: 100 })) models.push({ id: m.id, display_name: m.display_name, created_at: m.created_at });
-    modelCache = { at: Date.now(), key: apiKey, models };
+    if (!models.length) throw new Error('Empty model catalog.');
+    if (getSetting('api_key') === apiKey) {
+      modelCache = { at: Date.now(), key: apiKey, models };
+      applyCatalog(models);
+    }
     return { models, source: 'api' };
   } catch (err) {
-    modelCache = { at: 0, key: '', models: null };
+    if (cached) return { models: cached, source: 'cache', error: explain(err) };
     return { models: FALLBACK_MODELS, source: 'default', error: explain(err) };
   }
 }
