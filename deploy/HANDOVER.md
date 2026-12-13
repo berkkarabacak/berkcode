@@ -261,7 +261,9 @@ checks (the "CI" workflow) is brought to this server by itself.
   (`chatgpt`, `kimi`, `antigravity`). Exit 0 means the checked agents answered OK. Exit 2 means there was
   nothing conclusive to check. This includes signed-out or resting accounts, unreadable versions and temporary
   provider errors after one retry. A warning about saving a passing version means it will be checked again.
-  Both exit codes pass. Clear program, protocol, configuration or model failures return 1. This fails
+  Both exit codes pass. If a plan refuses a model, the check retries with the program’s own default and
+  remembers the refusal for 24 hours. An OK from the default passes with a warning.
+  Clear program, protocol, configuration or unresolved model failures return 1. This fails
   the smoke test, so automatic deployment puts the previous version back. On a manual update, use the
   rollback steps below if the checks fail.
 - The helper runs the checked-out scripts. It refreshes itself when the new container answers.

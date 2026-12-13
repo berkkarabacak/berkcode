@@ -2,8 +2,7 @@
 // account, so the work is covered by the ChatGPT subscription. Each prompt is one "codex exec" process; follow-up
 // messages continue the same Codex thread with "codex exec resume <thread>". The project memory is attached as an MCP
 // server over HTTP (src/mcpHttp.js), and the app's standing rules go in as developer instructions.
-import { DatabaseSync } from 'node:sqlite';
-import { db, DB_PATH } from '../db.js';
+import { recentlyRefused, rememberRefusal } from './modelRefusal.js';
 
 import { checkFailure, modelRefused } from './checkFailure.js';
 import path from 'node:path';
@@ -25,18 +24,6 @@ import { describeToolUse, clip } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { NO_STEPS, addUsage, codexStepKind, usageSince } from '../activity.js';
 
-// The deploy check keeps its main connection query-only. Its only allowed write
-// is the same account-specific refusal marker used by ordinary sessions.
-function rememberRefusal(key, checkOnly) {
-  const writer = checkOnly ? new DatabaseSync(DB_PATH) : db;
-  try {
-    if (checkOnly) writer.exec('PRAGMA busy_timeout = 5000');
-    writer.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run(key, String(Date.now() + 86_400_000));
-  } finally {
-    if (checkOnly) writer.close();
-  }
-}
-
 // The session decision and exec must agree when a pin disappeared or the plan refused it.
 export function codexModelChoice(status, pin, home, apiKey) {
   const offered = status?.models ?? [];
@@ -44,7 +31,7 @@ export function codexModelChoice(status, pin, home, apiKey) {
   const requested = (!missing && pin) || status?.preferredModel || null;
   const cliDefault = offered.find(m => m.isDefault) ?? offered[0];
   const refusalKey = `codex_refused:${apiKey ? 'api' : home ?? 'main'}:${requested}`;
-  const refused = requested && Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(refusalKey)?.value) > Date.now();
+  const refused = requested && recentlyRefused(refusalKey);
   return { missing, requested, cliDefault, refusalKey, refused, actual: refused ? cliDefault?.id : requested };
 }
 

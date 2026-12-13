@@ -242,6 +242,7 @@ async function work(params, prompted) {
   const state = loadState();
   const session = state.sessions[params.sessionId];
   if (prompted === 'Reply with exactly: OK') {
+    if (session.model === process.env.FAKE_CHECK_REFUSE) throw new Error('Model not supported on this plan');
     if (process.env.FAKE_CHECK_ERROR) throw new Error(process.env.FAKE_CHECK_ERROR);
     const text = session.mcpUrl ? 'Memory is connected' : 'OK';
     update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });

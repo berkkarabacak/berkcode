@@ -68,7 +68,7 @@ function mapStopReason(reason) {
  * Runs one Kimi session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runKimiConversation({ ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runKimiConversation({ ctx, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, onTaken = () => {} }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
@@ -377,7 +377,9 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
       const listed = offered.some(m => m.id === limits.model);
       const wanted = listed ? limits.model : pickKimiModel(offered.map(m => m.id), currentOptionValue(configOptions, 'model'));
       if (limits.model && !listed) log('warning', `Kimi does not offer "${limits.model}". Using ${wanted || 'the default'}.`);
-      if (wanted && offered.some((m) => m.id === wanted)) {
+      if (useCliDefault) {
+        out.model = currentOptionValue(configOptions, 'model');
+      } else if (wanted && offered.some((m) => m.id === wanted)) {
         await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: wanted }, 30_000);
         out.model = wanted;
       } else {

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, TMP_DIR } from './paths.js';
 import { accountsFor, extraAccountHome, getAccount, refreshAccountStatus } from './accounts.js';
+import { recentlyRefused, rememberRefusal } from './agents/modelRefusal.js';
 import { checkFailure } from './agents/checkFailure.js';
 import { agentAvailability, agentHold } from './availability.js';
 import { AGENTS } from './projects.js';
@@ -56,7 +57,7 @@ function record(agent, version) {
   }
 }
 
-async function session(agent, home) {
+async function session(agent, home, preferredModel) {
   const folder = fs.mkdtempSync(path.join(TMP_DIR, 'agent-check-'));
   const ctx = { abort: new AbortController() };
   const timer = setTimeout(() => {
@@ -64,14 +65,24 @@ async function session(agent, home) {
     ctx.abort.abort();
   }, 120_000);
   try {
-    const result = await adapters.get(agent).run({
-      ctx, checkOnly: true, home, folder, prompt: 'Reply with exactly: OK',
+    // Codex already retries inside its adapter. ACP needs a fresh session to
+    // use its own default, without sending a model selection at all.
+    const key = agent !== 'codex' && preferredModel && `${agent}_refused:${home ?? 'main'}:${preferredModel}`;
+    const run = useCliDefault => adapters.get(agent).run({
+      ctx, checkOnly: true, useCliDefault, home, folder, prompt: 'Reply with exactly: OK',
       limits: { maxTurns: 3, maxMinutes: 2 }, log() {}, onTurnEnd: () => null,
     });
+    let fallback = Boolean(key && recentlyRefused(key));
+    let result = await run(fallback);
+    if (!ctx.stopReason && key && !fallback && result.checkFailure === 'model refused') {
+      try { rememberRefusal(key, true); } catch { /* Still try the default if the record is unavailable. */ }
+      fallback = true;
+      result = await run(true);
+    }
     if (ctx.stopReason) return 'temporary';
     if (result.outcomes[0] === 'success' && !result.error) {
       if (!/^\W*ok\W*$/i.test(result.summary ?? '')) return 'inconclusive';
-      return result.usedDefaultAfterRefusal ? 'OK (warning: model refused, CLI default worked)' : 'OK';
+      return fallback || result.usedDefaultAfterRefusal ? 'OK (warning: model refused, CLI default worked)' : 'OK';
     }
     const failure = result.checkFailure ?? checkFailure(result.error);
     return result.usageLimit && failure !== 'temporary' ? 'out of usage' : failure;
@@ -111,8 +122,8 @@ async function check(agent, changed) {
     }
     if (!status.loggedIn || !available(account)) continue;
     const home = extraAccountHome(account);
-    let result = await session(agent, home);
-    if (result === 'temporary' && available(account)) result = await session(agent, home);
+    let result = await session(agent, home, status.preferredModel);
+    if (result === 'temporary' && available(account)) result = await session(agent, home, status.preferredModel);
     if (!result.startsWith('OK')) return outcome(result);
     try {
       record(agent, version);

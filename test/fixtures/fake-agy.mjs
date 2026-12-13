@@ -171,6 +171,7 @@ async function handle(method, params) {
   assert.equal(params.sessionId, sessionId);
   if (params.prompt[0].text === 'Reply with exactly: OK') {
     assert.ok(!access);
+    if (session.model === process.env.FAKE_CHECK_REFUSE) throw error(-32603, 'Model not supported on this plan');
     say('OK');
     return { stopReason: 'end_turn' };
   }

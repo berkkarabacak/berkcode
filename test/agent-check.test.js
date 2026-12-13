@@ -88,6 +88,14 @@ test('provider problems retry once, bad events and configuration fail, tolerant 
   fs.rmdirSync(file);
 });
 
+test('a refused ACP upgrade retries without a model selection and remembers it', () => {
+  for (const [agent, upgrade, model] of [['kimi', 'FAKE_KIMI_UPGRADE', 'kimi-code/k3.2-pro'],
+    ['antigravity', 'FAKE_AGY_UPGRADE', 'gemini-4.1-hydrogen']]) {
+    assert.match(cli([agent], 0, { [upgrade]: '1', FAKE_CHECK_REFUSE: model }), /OK.*warning.*CLI default/);
+    assert.match(cli([agent], 0, { [upgrade]: '1' }), /OK.*warning.*CLI default/);
+  }
+});
+
 test('ACP protocol failures and plan refusals differ from temporary provider failures', () => {
   assert.match(cli(['kimi'], 1, { FAKE_CHECK_HANDSHAKE: 'Unsupported ACP version' }), /ACP handshake failed/);
   assert.match(cli(['kimi'], 2, { FAKE_CHECK_HANDSHAKE: 'network timeout' }), /temporary/);

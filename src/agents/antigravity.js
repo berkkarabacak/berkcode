@@ -19,7 +19,7 @@ const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_ca
 const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
 
 export async function runAntigravityConversation({
-  ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  ctx, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
   onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
@@ -216,7 +216,7 @@ export async function runAntigravityConversation({
     let model, effort;
     if (!out.resumed) {
       model = await setOption('model', limits.model);
-      if (!model) {
+      if (!model && !useCliDefault) {
         model = await setOption('model', preferredAntigravityModel(antigravityOption(config, 'model')));
         if (limits.model) emit('warning', `Antigravity does not offer "${limits.model}". Using ${model || 'the default'}.`);
       }
