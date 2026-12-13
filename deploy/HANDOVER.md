@@ -297,6 +297,28 @@ checks (the "CI" workflow) is brought to this server by itself.
   it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).
 
+### Automatic agent updates
+
+Leave updates off until the server can pause new work and check real agents. Right before pushing to main, the bot
+checks again that the workflow is still enabled and, when its token may read repository variables, that
+`AGENT_UPDATES` is still on and the program is not held. GitHub's built-in token usually may not read variables; then
+the values the run started with count. To stop a run that is already testing, disable the workflow (Actions → Automatic
+agent updates → Disable workflow), or cancel its CI run: a cancelled run is never re-run or deployed by itself. An optional Actions secret `AGENT_UPDATES_VARIABLES_TOKEN` (a fine-grained token
+for this repository with read access to variables) makes the variable recheck live too.
+
+The following GitHub repository variables control updates.
+
+- `AGENT_UPDATES=on` enables checks every 30 minutes and manual runs on `main`. Off or unset disables both.
+- `AGENT_UPDATES_MIN_AGE_HOURS` defaults to 6. Kimi's clock starts when the bot records a new version in
+  the closed issue **Agent updates: Kimi first seen**. The others use their publication time.
+- `AGENT_UPDATES_HOLD` skips a comma-separated list such as `kimi,claude-sdk`. Each run takes the first
+  eligible program, checking `codex`, `kimi`, `antigravity` and `claude-sdk` in that order.
+
+The bot runs full CI on a separate branch, pushes only if `main` is unchanged and updates are still on, then
+waits for CI and deployment on `main`. Failed jobs get one retry. A failure opens one issue per version with a
+run link. Close it to retry. Newer releases remain eligible. The next check makes one recovery attempt for a
+bot commit missing a successful deployment. A failed real agent check restores the previous server version.
+
 ## 8. Everyday
 
 | What | Command |

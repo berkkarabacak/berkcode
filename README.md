@@ -220,6 +220,18 @@ Everything is in one file, [deploy/HANDOVER.md](deploy/HANDOVER.md), written for
 Your projects and settings from the app on your computer move along with a backup (see
 [Back up, or move to the web version](#back-up-or-move-to-the-web-version)).
 
+### Automatic agent updates
+
+Updates are off by default. After [setup](deploy/HANDOVER.md#automatic-agent-updates), set the GitHub repository
+variable `AGENT_UPDATES=on` to check every 30 minutes. Each run updates at most one program, in order of Codex,
+Kimi, Antigravity, then Claude Agent SDK. Releases must be six hours old by default, counted from first sight
+for Kimi. Change the wait with `AGENT_UPDATES_MIN_AGE_HOURS`. Set `AGENT_UPDATES_HOLD=codex,kimi`, for example,
+to skip those two programs.
+
+GitHub tests the update on a separate branch and again on `main` before deployment. Failed checks open one issue
+for that version. Close it to retry, or wait for a newer release. A failed real agent check restores the previous
+server version. Set `AGENT_UPDATES=off` to stop updates.
+
 ## Connecting Claude Code, claude.ai or Claude Desktop
 
 Claude Code can use the agents in this app as its helpers: give them coding work, chat with them back and forth, and

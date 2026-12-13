@@ -1,0 +1,101 @@
+name: Automatic agent updates
+
+on:
+  schedule:
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+  checks: read # gh run watch reads check annotations
+
+concurrency:
+  group: agent-updates
+  cancel-in-progress: false
+
+jobs:
+  update:
+    # GitHub expression string comparisons ignore case. Missing is off.
+    if: vars.AGENT_UPDATES == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355 # branch and main CI, including a retry of failed jobs
+    env:
+      AGENT_UPDATES: ${{ vars.AGENT_UPDATES }}
+      AGENT_UPDATES_MIN_AGE_HOURS: ${{ vars.AGENT_UPDATES_MIN_AGE_HOURS }}
+      AGENT_UPDATES_HOLD: ${{ vars.AGENT_UPDATES_HOLD }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        id: checkout
+        continue-on-error: true
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        id: node
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Recover an undeployed main or select one eligible release
+        id: plan
+        if: steps.node.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/agent-update-workflow.mjs plan
+
+      - name: Recheck and apply only the selected update
+        id: apply
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.target != ''
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          # Only Antigravity needs gh api. npm never gets a token.
+          GH_TOKEN: ${{ steps.plan.outputs.program == 'antigravity' && github.token || '' }}
+        run: node scripts/agent-update-workflow.mjs apply
+
+      - name: Report apply errors or test, promote and verify deployment
+        id: publish
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.target != ''
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          APPLY_FAILURE: ${{ steps.apply.outputs.failure || (steps.apply.outcome != 'success' && 'apply') || '' }}
+          GH_TOKEN: ${{ github.token }}
+          AGENT_UPDATES_VARIABLES_TOKEN: ${{ secrets.AGENT_UPDATES_VARIABLES_TOKEN }}
+        run: node scripts/agent-update-workflow.mjs publish
+
+      # This path must also work if checkout failed and no local script is available.
+      - name: Report setup or unexpected runner failures
+        if: >-
+          steps.checkout.outcome == 'failure' || steps.node.outcome == 'failure' ||
+          steps.plan.outcome == 'failure' || steps.publish.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STEP: ${{ steps.checkout.outcome == 'failure' && 'checkout' || steps.node.outcome == 'failure' && 'Node setup' || steps.plan.outcome == 'failure' && 'planning' || 'publishing' }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        shell: bash
+        run: |
+          program="Updater unknown"
+          if [[ -n "$TARGET" ]]; then
+            program=$(jq -r '.name + " " + .version' <<< "$TARGET")
+          fi
+          title="Agent program update failed: $program"
+          body="Failed at $STEP. [View the run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          issue=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" |
+            jq -sr --arg title "$title" 'first(.[][] | select(.title == $title and .pull_request == null)) // {}')
+          number=$(jq -r '.number // empty' <<< "$issue")
+          if [[ -z "$number" ]]; then
+            gh issue create --title "$title" --body "$body"
+          elif [[ $(jq -r .state <<< "$issue") == closed ]]; then
+            gh issue reopen "$number"
+            gh issue edit "$number" --body "$body"
+          elif jq -e 'now - (.updated_at | fromdateiso8601) >= 86400' <<< "$issue" >/dev/null; then
+            gh issue comment "$number" --body "$body"
+          fi
