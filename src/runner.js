@@ -6,7 +6,7 @@ import { db, now, checkpoint, transaction } from './db.js';
 import { attributionFields, attributionFromRow, attributionText, defaultAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { emit } from './events.js';
 import { samePath } from './paths.js';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, setSetting, pausedSince, resumeNewWork } from './settings.js';
 import { redact, redactOpenRouter } from './redact.js';
 import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
@@ -257,7 +257,7 @@ function queueAtFront(projectId, text, by, heldReason = null, queuedAt = null) {
 /** Starts a run with the first waiting message if the agent is free. Returns the run, or null. */
 export function sendNextQueued(projectId) {
   projectId = Number(projectId);
-  if (stopping || projectFolderBusy(projectId)) return null;
+  if (stopping || projectFolderBusy(projectId) || pausedSince()) return null;
   const next = firstWaiting.get(projectId);
   if (!next) return null;
   let r;
@@ -309,7 +309,7 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
     releaseWaitingForAgent(projectId);
     return { queued: true, item };
   }
-  if (projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
+  if (pausedSince() || projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
     const reason = projectRunBlock(getProject(projectId)?.agent);
     if (reason) throw new Error(reason);
     const item = queueMessage(projectId, text, { newConversation, attribution });
@@ -546,6 +546,11 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   if (reason) throw new Error(reason);
   const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
 
+  const paused = () => {
+    if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution }) };
+    return waitingResult({ agent: project.agent, reason: 'update', text: 'Paused for an update.' });
+  };
+  if (pausedSince()) return paused();
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
   if (folderOperations.has(projectId)) return recordSkipped(project, trigger, 'skipped: project folder is busy', by);
   // feat/agent-stand-in: while the project's agent is out of usage or credit, another agent does the run, or the
@@ -594,7 +599,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   }
 
   message = message ? redactOpenRouter(String(message)) : null;
-  const { runId, conversationId, freshReason, initialLog } = transaction(() => {
+  // Serialize the last pause check and the running row with pause-new-work in the other process.
+  const started = transaction(() => {
+    if (pausedSince()) return null;
     if (newConversation && (!project.fresh_pending || project.fresh_after_failure)) {
       setProjectFields(projectId, { fresh_pending: 1 });
       project = getProject(projectId);
@@ -618,7 +625,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       if (queueId != null) noteDelivery(queueId, runId, initialLog.seq);
     }
     return { runId, conversationId, freshReason, initialLog };
-  });
+  }, 'IMMEDIATE');
+  if (!started) return paused();
+  const { runId, conversationId, freshReason, initialLog } = started;
 
   const ctx = {
     runId,
@@ -895,7 +904,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       // The agent ended its turn without working on the message handed over: it goes back to the queue, and the session
       // goes on to the progress check.
       if (handOver) returnHandOver();
-      const queued = leftOver == null ? firstWaiting.get(projectId) : null;
+      const queued = leftOver == null && !pausedSince() ? firstWaiting.get(projectId) : null;
       if (queued && !queued.new_conversation) {
         const entry = log('user', queued.text, queued.id);
         queueChanged(projectId);
@@ -1298,6 +1307,7 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
 /** Resume the last turn of every interrupted run that has no replacement yet. */
 export function recoverInterruptedRuns() {
   if (stopping) return;
+  resumeNewWork();
   // feat/activity-log: steps cut off by the restart end at their run's last sign of life, not now.
   closeInterruptedSteps();
   // A crash or forced process exit can leave a run marked as running.
@@ -1356,6 +1366,12 @@ export function recoverInterruptedRuns() {
     // feat/idle-projects: the interrupted work could not go on; the project is idle.
     noteIfIdle(run.project_id);
   }
+  drainQueues();
+}
+
+// A CLI resume or an expired pause has no in-process event to wake waiting messages.
+export function drainQueues() {
+  if (stopping || pausedSince()) return;
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);
   }

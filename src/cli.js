@@ -7,6 +7,7 @@
 //   docker exec agent-runner node src/cli.js make-owner <email>    makes an existing account an owner
 //   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now, plus 1
 //                                                               while a backup is restored
+import { pauseNewWork, resumeNewWork } from './settings.js';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { ensureOwner, setPassword, newPassword, normalizeEmail, userByEmail, MIN_PASSWORD_LENGTH } from './auth.js';
@@ -85,11 +86,16 @@ async function main() {
     console.log(`${email} is now an owner.`);
     return 0;
   }
+  if (command === 'pause-new-work' || command === 'resume-new-work') {
+    if (command === 'pause-new-work') pauseNewWork();
+    else resumeNewWork();
+    return 0;
+  }
   if (command === 'busy') {
     console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n + (restoreRunning() ? 1 : 0));
     return 0;
   }
-  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy');
+  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work');
   return command ? 1 : 0;
 }
 

@@ -141,6 +141,20 @@ export function setSetting(key, value) {
   setStmt.run(key, String(normalize(key, value)));
 }
 
+// Shared with the deploy CLI. Keep this out of editable/exported settings.
+export function pauseNewWork(since = Date.now()) {
+  setStmt.run('update_pause', String(since));
+}
+
+export function resumeNewWork() {
+  db.prepare("DELETE FROM settings WHERE key = 'update_pause'").run();
+}
+
+export function pausedSince(now = Date.now()) {
+  const since = Number(getStmt.get('update_pause')?.value);
+  return now < since + 90 * 60_000 ? since : null;
+}
+
 export function getAllSettings() {
   const out = {};
   for (const key of Object.keys(DEFAULTS)) out[key] = getSetting(key);

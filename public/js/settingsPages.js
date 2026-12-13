@@ -354,6 +354,7 @@ function wireHelp(root, { shutdown, onRows }) {
   api('GET', '/api/diagnostics').then((d) => {
     const fact = (id, value) => pageRow('help', id, { control: value });
     diag.innerHTML = [
+      d.paused_since ? `<p class="settings-note">Paused for an update since ${new Date(d.paused_since).toTimeString().slice(0, 5)}</p>` : '',
       fact('app-version', esc(d.app_version)),
       fact('claude-engine', `${d.agent_engine.binaryFound ? '✓ ' : ''}Claude Agent SDK ${esc(d.agent_engine.version ?? 'missing')}`),
       fact('node-version', esc(d.node_version)),

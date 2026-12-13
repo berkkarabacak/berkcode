@@ -16,7 +16,7 @@ import { db } from './db.js';
 import { attributionText, requestAttribution } from './attribution.js';
 import { bus, emit } from './events.js';
 import { appVersion, isInside } from './paths.js';
-import { getSetting } from './settings.js';
+import { getSetting, pausedSince } from './settings.js';
 import { AGENTS, listProjects, getProject, isSubscription, KIMI_EFFORTS, CODEX_EFFORTS, EFFORTS } from './projects.js';
 import {
   sendMessage, startRun, stopRun, activeRunId, queuedMessages, releaseQueued, removeQueued, clearQueue,
@@ -274,7 +274,7 @@ export async function sendMessageTicket(p, { message, new_chat }, helpers) {
   const text = message.trim();
   if (!text) throw new Error('The message is empty.');
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
-  if (!activeRunId(p.id)) await helpers.ensureAgentReady(p);
+  if (!activeRunId(p.id) && !pausedSince()) await helpers.ensureAgentReady(p);
   const r = sendMessage(p.id, text, { newConversation: Boolean(new_chat), attribution: helpers.attribution });
   if (r.status === 'skipped') throw new Error(`The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   console.log(`Claude Code sent a message to the project "${p.name}"${r.queued ? ' (it waits in the queue)' : ''}.`);

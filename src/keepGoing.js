@@ -5,7 +5,7 @@
 // turns it on again. The others only wait, and keep_going_note says why in plain words.
 import { db } from './db.js';
 import { bus, emit } from './events.js';
-import { getSetting } from './settings.js';
+import { getSetting, pausedSince } from './settings.js';
 import { AGENTS, getProject, setProjectFields, effectiveLimits, monthlyCapReached, projectRunBlock } from './projects.js';
 import { projectFolderBusy, startRun, LIMIT_CONTINUABLE, LIMIT_STUCK_OR_LOOP, LIMIT_BUDGET } from './runner.js';
 import { agentAvailability, plannedAgent, untilText } from './availability.js';
@@ -226,7 +226,7 @@ let sweeping = false;
  */
 export function keepGoingSweep({ now = Date.now() } = {}) {
   const result = { started: [], blocked: [] };
-  if (sweeping) return result;
+  if (sweeping || pausedSince()) return result;
   sweeping = true;
   let changed = false;
   let retryAt = null;

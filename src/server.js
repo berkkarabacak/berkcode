@@ -22,7 +22,7 @@ import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIB
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
-import { getSetting, setSetting, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
+import { getSetting, setSetting, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -51,7 +51,7 @@ import {
   exportMemory, importMemory, normalizePath, MemoryError,
 } from './memory.js';
 import {
-  startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
+  startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, drainQueues, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
 } from './runner.js';
 // feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
@@ -632,7 +632,7 @@ app.delete(accountLogin, browserLogin(cancelLogin));
 
 app.get('/api/templates', wrap(() => ({ brief: BRIEF_TEMPLATE, task_prompt: DEFAULT_TASK_PROMPT })));
 
-app.get('/api/diagnostics', wrap(() => diagnostics()));
+app.get('/api/diagnostics', wrap(async () => ({ ...await diagnostics(), paused_since: pausedSince() })));
 
 app.post('/api/open', wrap((req) => {
   desktopOnly();
@@ -982,7 +982,7 @@ app.post('/api/projects/:id/chat', wrap(async (req, res) => {
   if (!message) throw httpError(400, 'Write a message first.');
   if (message.length > MAX_MESSAGE_LENGTH) throw httpError(400, `The message is too long (${message.length} characters, the limit is ${MAX_MESSAGE_LENGTH}).`);
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
-  if (!activeRunId(p.id)) await ensureAgentReady(p);
+  if (!activeRunId(p.id) && !pausedSince()) await ensureAgentReady(p);
   const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   // feat/agent-stand-in: accepted, but it waits until its agent is back (or another agent can take it).
@@ -1693,6 +1693,7 @@ try {
 // feat/activity-log: the heartbeat left before this start dates the downtime and the steps the restart cut off.
 recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
+setInterval(drainQueues, 5_000).unref();
 startScheduler();
 // feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can
 // take them, and gives idle projects back to their own agent. Its first look is now, after the interrupted runs were
