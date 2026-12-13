@@ -218,6 +218,17 @@ Everything is in one file, [deploy/HANDOVER.md](deploy/HANDOVER.md), written for
 Your projects and settings from the app on your computer move along with a backup (see
 [Back up, or move to the web version](#back-up-or-move-to-the-web-version)).
 
+### Automatic agent updates
+
+Every 30 minutes, GitHub checks for stable releases of Codex CLI, Kimi CLI, Antigravity and the Claude Agent SDK.
+The server gets the update after the full tests pass on a separate branch and again on `main`. Allow time for
+GitHub's queue, the tests and any sessions still running.
+
+If the branch tests fail, the old version keeps running. GitHub opens one issue for those versions. Close it to
+retry, or wait for a newer release. With the deployment checks from [#73](https://github.com/berkkarabacak/berkcode/pull/73),
+the server also tries the updated agents for real and restores the previous version if an agent fails.
+To turn off automatic agent updates, set the GitHub repository variable `AGENT_UPDATES=off`.
+
 ## Connecting Claude Code, claude.ai or Claude Desktop
 
 Claude Code can use the agents in this app as its helpers: give them coding work, chat with them back and forth, and

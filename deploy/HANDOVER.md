@@ -272,6 +272,19 @@ checks (the "CI" workflow) is brought to this server by itself.
   it is saved for later runs. A new address: `DOMAIN=new.example.com /opt/agent-runner/deploy/run.sh`, then HTTPS for
   it (section 5).
 
+### Automatic agent updates
+
+GitHub checks stable releases of Codex CLI, Kimi CLI, Antigravity and the Claude Agent SDK every 30 minutes.
+To check sooner, run **Actions → Automatic agent updates** on `main`. Set the repository variable
+`AGENT_UPDATES=off` to disable both scheduled and manual checks.
+
+The workflow runs full CI on `bot/agent-programs`. A failure leaves the old version running and opens one issue
+with the CI link. Close it to retry the same versions. A newer release gets a fresh check automatically.
+If `main` moved during testing, the next check starts over. Otherwise, after a pass, the bot pushes the tested
+commit directly to `main` and starts CI again to test and deploy. Both runs and any wait for active sessions add
+to the delivery time. With [#73](https://github.com/berkkarabacak/berkcode/pull/73) installed, deployment pauses
+new work, waits for running sessions and restores the previous version if a real agent check fails.
+
 ## 8. Everyday
 
 | What | Command |
