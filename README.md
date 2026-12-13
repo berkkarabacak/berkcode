@@ -28,7 +28,7 @@ Older Gemini projects can still be opened, renamed and deleted, including after 
 | | ChatGPT | Kimi | Antigravity | OpenAI API | Claude | OpenRouter |
 | --- | --- | --- | --- | --- | --- | --- |
 | How it is paid | Your ChatGPT subscription | Your Kimi Code subscription | Your Google AI plan quota | Your OpenAI platform credits, per use | Your Anthropic API key, per use | Your OpenRouter credits, per use |
-| Default model | Codex's default with High reasoning | Best available Kimi model with Max thinking | Antigravity CLI's current model and thinking level | Codex's default with High reasoning | Claude Sonnet 5.5 | DeepSeek V4.1 Flash 1017 if available |
+| Default model | Newest offered by Codex with High reasoning | Newest Kimi with Max thinking | Newest offered by Antigravity with its default thinking level | Newest offered by Codex with High reasoning | Newest Sonnet (5.5 if unavailable) | DeepSeek V4.1 Flash 1017 if available |
 | Limits per session | Steps and time | Steps and time | Steps and time | Steps, time and money | Steps, time and money | Steps, time and money |
 | Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 

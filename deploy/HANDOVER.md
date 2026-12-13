@@ -224,9 +224,17 @@ Berk asks:
 cd /opt/agent-runner && git pull && deploy/run.sh
 ```
 
-- It builds the new version, stops the old container gracefully and starts the new one with the same settings. The
-  app gives active agents up to 20 seconds to stop. After startup, interrupted work continues in the same chat with
-  fresh step and time limits. A request can resume automatically twice, and queued messages follow in order.
+- After building the image, `deploy/run.sh` runs `docker exec agent-runner node src/cli.js pause-new-work`.
+  Running sessions finish normally. New messages queue up, and schedules and Keep going start nothing.
+  Settings → Help shows when the pause began. An older version without the command only waits for idle.
+- The script checks `docker exec agent-runner node src/cli.js busy` every ten seconds and reports every five
+  minutes. The number includes running sessions and an extra one during a backup restore. The wait ends at zero
+  or after 60 minutes. For one update, use `WAIT_IDLE_MINUTES=15 deploy/run.sh` to change the limit or
+  `WAIT_IDLE_MINUTES=0 deploy/run.sh` to skip both the pause and the wait.
+- The app gives any remaining agents up to 20 seconds to stop. After startup, interrupted work continues in the
+  same chat with fresh step and time limits. A request can resume automatically twice, and queued messages follow
+  in order. Startup clears the pause, including after a rollback. If a deploy stops midway, the pause expires
+  after 90 minutes. To end it sooner, run `docker exec agent-runner node src/cli.js resume-new-work`.
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 
@@ -240,8 +248,17 @@ checks (the "CI" workflow) is brought to this server by itself.
   `/usr/local/sbin/agent-runner-deploy <commit>`, as root through one sudo rule: no shell, no other command.
 - An update only takes a commit of GitHub's `main` that is newer than the one running. It runs `deploy/run.sh` and
   `deploy/smoke-test.sh` immediately. If either fails, it puts the previous version back.
-- The installed helper refreshes itself during the next update, once the new container answers. The first automatic
-  update to this version still waits for idle agents for up to 60 minutes because the old helper runs that update.
+- The local smoke test ends with `docker exec agent-runner node src/cli.js agent-check --changed`. A remote
+  `BASE` skips this step. Each available subscription agent whose version has changed answers a short prompt in
+  a temporary folder. The first check covers all available subscription agents. Passing versions are saved in
+  `/data/app/agent-checked.json` inside the container. Checks can use subscription quota. They never use Claude,
+  OpenAI API or OpenRouter and leave no project history.
+- Run `docker exec agent-runner node src/cli.js agent-check` to check all three again or add one or more names
+  (`chatgpt`, `kimi`, `antigravity`). Exit 0 means the checked agents answered OK. Exit 2 means there was
+  nothing to check, including when nobody is signed in or all accounts are resting. Both pass. Exit 1 fails
+  the smoke test, so automatic deployment puts the previous version back. On a manual update, use the
+  rollback steps below if the checks fail.
+- The helper runs the checked-out scripts. It refreshes itself when the new container answers.
 - What it did: `agent-runner-deploy status`, and the log `/var/log/agent-runner-deploy.log`. GitHub shows every update
   under Actions → CI → "Deploy to the server".
 - Switching it off: `/opt/agent-runner/deploy/auto-deploy.sh uninstall` (or Berk disables the workflow on GitHub).
