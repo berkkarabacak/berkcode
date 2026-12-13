@@ -191,7 +191,7 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(start.json, true);
   assert.equal(start.sandbox, 'danger-full-access');
   assert.equal(start.cwd, project.folder);
-  assert.equal(start.model, null, 'no model chosen: Codex uses its default');
+  assert.equal(start.model, 'gpt-5.6-sol', 'the preferred model is passed to exec');
   assert.equal(start.codexHome, codexHome());
   assert.equal(start.apiKeyInEnv, false);
   const c = start.config;
@@ -254,7 +254,7 @@ test('the chosen model and reasoning level are used when the ChatGPT plan offers
   const third = await runAndWait(project.id);
   assert.equal(third.status, 'success', third.error);
   start = execStarts().at(-1);
-  assert.equal(start.model, null);
+  assert.equal(start.model, 'gpt-5.6-sol');
   assert.equal(start.config.model_reasoning_effort, 'ultra', 'the default model has "ultra"');
   assert.equal(third.model, 'gpt-5.6-sol');
   assert.ok(third.logs.some((l) => l.type === 'warning' && /does not offer the model "gpt-imaginary"/.test(l.content)));

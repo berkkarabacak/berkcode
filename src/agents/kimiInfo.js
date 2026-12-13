@@ -1,5 +1,6 @@
 // Finds Kimi Code CLI and checks it is ready (installed, logged in, which models it offers).
 // The check opens a session without sending a prompt, so it does not use any subscription quota.
+import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +12,6 @@ import { killTree } from './processes.js';
 import { statusCache } from './statusCache.js';
 
 const execFileAsync = promisify(execFile);
-
-/** Preferred Kimi models, best first: K3.1 Pro, then K3, then K2.8. */
-export const PREFERRED_KIMI_MODELS = ['kimi-code/k3.1-pro', 'kimi-code/k3', 'kimi-code/kimi-for-coding'];
 
 export const ACP_CLIENT_CAPABILITIES = { fs: { readTextFile: false, writeTextFile: false }, terminal: false };
 
@@ -63,8 +61,10 @@ export function kimiSetupScript(action, kimiPath = null) {
   return lines.join('\n');
 }
 
-export function pickKimiModel(available) {
-  return PREFERRED_KIMI_MODELS.find((m) => available.includes(m)) ?? available[0] ?? null;
+export function pickKimiModel(available, current) {
+  // Highspeed is opt-in when the same model is offered at normal speed.
+  const choices = available.filter(id => !id.endsWith('-highspeed') || !available.includes(id.slice(0, -10)));
+  return newestModel(choices, current);
 }
 
 export function modelOptionsFrom(configOptions) {
@@ -150,7 +150,7 @@ async function check(home) {
       loggedIn: result.loggedIn,
       models: result.models,
       currentModel: result.current ?? null,
-      preferredModel: pickKimiModel(ids),
+      preferredModel: pickKimiModel(ids, result.current),
       hasK31: ids.includes('kimi-code/k3.1-pro'),
       message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not signed in. Under Settings → Kimi, press "Sign in".',
     };

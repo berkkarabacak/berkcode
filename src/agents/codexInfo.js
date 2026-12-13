@@ -1,6 +1,7 @@
 // Finds OpenAI's Codex CLI and checks that it is ready: installed, signed in with a ChatGPT account (then it is the
 // "ChatGPT" agent, covered by the ChatGPT subscription), and which models it offers. The check talks to
 // "codex app-server" without starting a conversation, so it uses none of the subscription's quota.
+import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -319,7 +320,7 @@ async function check(home, apiKey) {
   if (apiKey && !getSetting('openai_key')) return { ...base, loggedIn: false, models: [], preferredModel: null, message: notLoggedIn };
   try {
     const { account, models } = await probe(cmd, env);
-    const preferredModel = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
+    const preferredModel = newestModel(models, models.find((m) => m.isDefault)?.id);
     if ((!apiKey && account?.type === 'chatgpt') || (apiKey && account?.type === 'apiKey')) {
       return { ...base, loggedIn: true, plan: account.planType ?? null, models, preferredModel, message: 'Ready.' };
     }

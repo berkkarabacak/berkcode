@@ -126,7 +126,8 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     log('warning', `${agentName} does not offer the model "${model}" right now, so its default model is used.`);
     model = null;
   }
-  const info = offered.find((m) => m.id === model) ?? offered.find((m) => m.isDefault) ?? null;
+  model ??= status?.preferredModel ?? null;
+  const info = offered.find((m) => m.id === model);
   let effort = limits.effort || null;
   if (effort && info?.efforts?.length && !info.efforts.includes(effort)) {
     log('warning', `The model ${info.name} has no "${effort}" reasoning level, so its default (${info.defaultEffort ?? 'its own'}) is used.`);

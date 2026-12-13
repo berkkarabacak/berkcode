@@ -2,7 +2,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import {
   ANTIGRAVITY_MISSING, ANTIGRAVITY_SIGN_IN, antigravityCommand, antigravityHome,
-  antigravityOption, antigravityChoices, isAntigravityAuthError, invalidateAntigravityStatus,
+  antigravityOption, antigravityChoices, preferredAntigravityModel, isAntigravityAuthError, invalidateAntigravityStatus,
   restoreAntigravityToken, saveAntigravityToken, openAntigravity, initializeAntigravity, closeAntigravity,
 } from './antigravityInfo.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
@@ -212,7 +212,7 @@ export async function runAntigravityConversation({
 
     let model, effort;
     if (!out.resumed) {
-      model = await setOption('model', limits.model);
+      model = await setOption('model', limits.model || preferredAntigravityModel(antigravityOption(config, 'model')));
       if (limits.model && !model) emit('warning', `Antigravity does not offer "${limits.model}" on this account. Using its default model.`);
       effort = await setOption('thought_level', limits.effort);
       if (limits.effort && !effort) emit('warning', `Antigravity does not offer "${limits.effort}" thinking for this model. Using its default level.`);

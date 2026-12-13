@@ -371,7 +371,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     const offered = modelOptionsFrom(configOptions);
     if (!out.resumed) {
       // Model and thinking effort are chosen when a session starts; switching them inside a session hurts quality.
-      const wanted = limits.model || pickKimiModel(offered.map((m) => m.id));
+      const wanted = limits.model || pickKimiModel(offered.map((m) => m.id), currentOptionValue(configOptions, 'model'));
       if (wanted && offered.some((m) => m.id === wanted)) {
         await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: wanted }, 30_000);
         out.model = wanted;
