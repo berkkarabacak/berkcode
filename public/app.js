@@ -1880,8 +1880,7 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
     .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)} (${esc(m.id)})</option>`));
   const effort = project.effort || 'max';
   return `<div class="row" style="gap:28px;align-items:flex-start">
-      <div><label>Kimi model</label><select name="model">${options.join('')}</select>
-        ${kimi && kimi.loggedIn && !kimi.hasK31 ? '<div class="muted small">K3.1 Pro is missing. <a href="#/settings/kimi">Sign in again from Kimi settings</a> to refresh the model list.</div>' : ''}</div>
+      <div><label>Kimi model</label><select name="model">${options.join('')}</select></div>
       <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${EFFORT_LABELS.kimi[e]}</option>`).join('')}</select></div>
     </div>`;
 }

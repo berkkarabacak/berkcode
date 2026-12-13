@@ -67,7 +67,6 @@ export function statusRows(page, info) {
       control: info.loggedIn ? esc(model + reasoning) : '—',
       detail: `<p class="settings-note muted">Always the newest model. Subcrew updates the ${esc(name)} soon after a new release.</p>` +
         (info.loggedIn && models.length ? `<details><summary>Available models</summary><p>${esc(models.map(({ name }) => name).join(', '))}</p></details>` : ''),
-      ...(page === 'kimi' && info.loggedIn && !info.hasK31 ? { description: 'K3.1 Pro is missing from your model list. Sign in again to refresh it.' } : {}),
     }),
   ].join('');
 }

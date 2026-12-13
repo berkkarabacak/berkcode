@@ -26,7 +26,7 @@ const { createProject, getProject, setProjectFields, updateProject, effectiveLim
 const { ensureStandardEntries, getEntry } = await import('../src/memory.js');
 const { startRun, stopRun, activeRunId, sessionBudget } = await import('../src/runner.js');
 const { setSetting } = await import('../src/settings.js');
-const { kimiStatus, peekKimiStatus, invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
+const { pickKimiModel, kimiStatus, peekKimiStatus, invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
 const { db } = await import('../src/db.js');
 
 const app = express();
@@ -79,6 +79,13 @@ test('the memory MCP endpoint serves the same tools, only while the run is open'
   grant.revoke();
   const res = await fetch(grant.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });
   assert.equal(res.status, 404);
+});
+
+test('Kimi picks the newest normal-speed model even when highspeed is listed first', () => {
+  const ids = ['kimi-for-coding', 'kimi-for-coding-highspeed', 'k3', 'k3-256k', 'k3.1-pro-highspeed', 'k3.1-pro']
+    .map(name => 'kimi-code/' + name);
+  for (const current of ids) assert.equal(pickKimiModel(ids, current), 'kimi-code/k3.1-pro');
+  assert.equal(pickKimiModel([...ids, 'kimi-code/k4'], 'kimi-code/k3.1-pro'), 'kimi-code/k4');
 });
 
 test('a Kimi run uses the shared memory, records its work and picks K3.1 Pro with max thinking', async () => {
