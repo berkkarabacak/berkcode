@@ -358,6 +358,9 @@ function checkTicket(t, helpers) {
       }
       if (item) {
         const position = queue.filter((m) => !m.held_reason).findIndex((m) => m.id === item.id) + 1;
+        if (pausedSince()) {
+          return { ...waiting({ status: 'queued', position_in_queue: position, note: 'Paused for an update. The message will start when work resumes.' }), parked: true };
+        }
         return waiting({ status: 'queued', position_in_queue: position, note: 'The agent is busy; the message waits in its queue and is handed over in order.' });
       }
       return final({ status: 'removed', note: 'The message was taken out of the queue before the agent got it (in the app, or with the queue tool).' });
