@@ -40,6 +40,8 @@ CPUS="${CPUS:-1}"
 MEMORY="${MEMORY:-1536m}"
 TZ_NAME="${TZ_NAME:-Europe/Istanbul}"
 NETWORK="${NETWORK:-}"
+WAIT_IDLE_MINUTES="${WAIT_IDLE_MINUTES:-60}"
+[[ "$WAIT_IDLE_MINUTES" =~ ^(0|[1-9][0-9]*)$ ]] || fail "WAIT_IDLE_MINUTES must be a whole number of minutes."
 
 [ -n "${DOMAIN:-}${PUBLIC_URL:-}" ] || fail "Say where people will open the app, for example: DOMAIN=agents.example.com $0"
 if [ -n "${DOMAIN:-}" ] && ! [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then
@@ -48,8 +50,10 @@ fi
 if [ -n "${PUBLIC_URL:-}" ] && ! [[ "$PUBLIC_URL" =~ ^https?://[^/]+/?$ ]]; then
   fail "PUBLIC_URL must look like https://agents.example.com or http://10.0.0.5:8080 (no path)."
 fi
-[[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || fail "PORT must be a number from 1 to 65535."
-[[ "$DATA" == /?* ]] && [ "$DATA" != / ] || fail "DATA must be a full path such as /var/lib/agent-runner."
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  fail "PORT must be a number from 1 to 65535."
+fi
+[[ "$DATA" == /?* ]] || fail "DATA must be a full path such as /var/lib/agent-runner."
 [[ "$CPUS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "CPUS must be a number such as 1 or 1.5."
 [[ "$MEMORY" =~ ^[0-9]+[kKmMgG]?$ ]] || fail "MEMORY must look like 1536m or 2g."
 if [ -n "$NETWORK" ]; then
@@ -89,7 +93,33 @@ else
   grep -q 'No swap limit support' <<<"$info" || limits+=(--memory-swap "$MEMORY")
 fi
 
+wait_for_idle() {
+  local busy remaining deadline next_report
+  echo "== Waiting up to $WAIT_IDLE_MINUTES minutes for running sessions"
+  if ! docker exec "$NAME" node src/cli.js pause-new-work >/dev/null 2>&1; then
+    echo "The running version could not pause new work. Waiting for idle anyway."
+  fi
+  deadline=$((SECONDS + WAIT_IDLE_MINUTES * 60))
+  next_report=$((SECONDS + 300))
+  while (( SECONDS < deadline )); do
+    remaining=$((deadline - SECONDS))
+    busy="$(timeout "${remaining}s" docker exec "$NAME" node src/cli.js busy 2>/dev/null)" || break
+    [[ "$busy" =~ ^[0-9]+$ ]] || break
+    if [ "$busy" -eq 0 ]; then return; fi
+    if (( SECONDS >= next_report )); then
+      echo "Still waiting for $busy active sessions or restores."
+      next_report=$((next_report + 300))
+    fi
+    remaining=$((deadline - SECONDS))
+    if (( remaining > 0 )); then sleep "$((remaining < 10 ? remaining : 10))"; fi
+  done
+  echo "Idle wait ended without confirming idle. Continuing the update."
+}
+
 if docker container inspect "$NAME" >/dev/null 2>&1; then
+  if (( WAIT_IDLE_MINUTES > 0 )) && [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
+    wait_for_idle
+  fi
   echo "== Stopping the old container (interrupted agent runs resume at startup)"
   docker stop -t 40 "$NAME" >/dev/null || true
   docker rm "$NAME" >/dev/null
