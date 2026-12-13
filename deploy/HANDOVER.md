@@ -251,7 +251,9 @@ checks (the "CI" workflow) is brought to this server by itself.
 - An update only takes a commit of GitHub's `main` that is newer than the one running. It runs `deploy/run.sh` and
   `deploy/smoke-test.sh` immediately. If either fails, it puts the previous version back.
 - The local smoke test ends with `docker exec agent-runner node src/cli.js agent-check --changed`. A remote
-  `BASE` skips this step. Set `SKIP_AGENT_CHECK=1` to skip it locally for one smoke test. Each available subscription agent whose version has changed answers a short prompt in
+  `BASE` skips this step. Set `SKIP_AGENT_CHECK=1` for one local smoke test or add that line to
+  `/etc/agent-runner/run.env` for automatic updates and commands run through sudo. Remove the line to re-enable checks.
+  Each available subscription agent whose version has changed answers a short prompt in
   a temporary folder. The first check covers all available subscription agents. Passing versions are saved in
   `/data/app/agent-checked.json` inside the container. Checks can use subscription quota. They never use Claude,
   OpenAI API or OpenRouter and leave no project history.

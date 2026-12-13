@@ -76,7 +76,8 @@ console.log('OK    codex exec accepted the application settings');
 
 const features = spawnSync('codex', [...codexBaseArgs(), 'features', 'list'], { cwd: folder, encoding: 'utf8', timeout: 20_000 });
 assert.equal(features.status, 0, 'Could not list Codex features');
-assertSafetyFeatures(features.stdout);
+const stage = assertSafetyFeatures(features.stdout);
+console.log('Codex tool_search_always_defer_mcp_tools stage:', stage);
 console.log('OK    Codex safety switches are present and off');
 
 const kimi = spawn('kimi', ['acp'], { cwd: folder, detached: true, stdio: ['pipe', 'pipe', 'inherit'] });

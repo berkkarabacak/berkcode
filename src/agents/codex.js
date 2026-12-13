@@ -50,8 +50,6 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
       ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
       ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
     ] : []),
-    // The memory tools are offered to the model directly, not only through a tool search.
-    ...c('features.tool_search_always_defer_mcp_tools', 'false'),
     // Each project has its own memory in the app: Codex's own memories would carry things from one project to another.
     ...c('memories.generate_memories', 'false'),
     ...c('memories.use_memories', 'false'),

@@ -175,8 +175,9 @@ export function resumeNewWork() {
 }
 
 export function pausedSince(now = Date.now()) {
-  const since = Math.min(now, Number(getStmt.get('update_pause')?.value));
-  if (!Number.isFinite(since)) return null;
+  const saved = Number(getStmt.get('update_pause')?.value);
+  if (!Number.isFinite(saved) || saved > now + 60_000) return null;
+  const since = Math.min(now, saved);
   const minutes = Number(getStmt.get('update_pause_minutes')?.value) || 90;
   return now < since + minutes * 60_000 ? since : null;
 }

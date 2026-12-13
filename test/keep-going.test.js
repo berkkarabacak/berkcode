@@ -469,6 +469,8 @@ test('deploy pause drains running sessions and holds messages, schedules and kee
     cli('pause-new-work');
     const since = pausedSince();
     assert.ok(since);
+    assert.equal(pausedSince(since - MINUTE), since - MINUTE);
+    assert.equal(pausedSince(since - MINUTE - 1), null);
     assert.equal(pausedSince(since + 90 * MINUTE - 1), since);
     assert.equal(pausedSince(since + 90 * MINUTE), null);
     assert.equal(cli('busy'), '1');

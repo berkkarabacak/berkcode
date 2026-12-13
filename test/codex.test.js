@@ -199,7 +199,7 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(c.model_reasoning_effort, 'high');
   assert.match(c['mcp_servers.agent_memory.url'], /^http:\/\/127\.0\.0\.1:\d+\//);
   assert.equal(c['mcp_servers.agent_memory.default_tools_approval_mode'], 'approve');
-  assert.equal(c['features.tool_search_always_defer_mcp_tools'], false);
+  assert.equal(c['features.tool_search_always_defer_mcp_tools'], undefined);
   assert.equal(c['memories.generate_memories'], false);
   assert.equal(c['memories.use_memories'], false);
   assert.equal(c['history.persistence'], 'none');
