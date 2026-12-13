@@ -23,6 +23,35 @@ const defaults = {
   easy: { agent: 'kimi', model: '', effort: '', backup: 'codex' },
 };
 
+test('Newest Sonnet follows release dates, then version numbers, and never another line', async () => {
+  const { newestSonnet } = await import('../src/anthropicApi.js');
+  const models = [
+    { id: 'claude-opus-9', created_at: '2026-07-01' },
+    { id: 'claude-sonnet-5-9', created_at: '2026-06-01' },
+    { id: 'claude-sonnet-5-10', created_at: '2026-05-01' },
+  ];
+  assert.equal(newestSonnet(models), 'claude-sonnet-5-9');
+  assert.equal(newestSonnet(models.map(({ id }) => ({ id }))), 'claude-sonnet-5-10');
+  assert.equal(newestSonnet([models[0]]), 'claude-sonnet-5-5');
+});
+
+test('Claude migrates the former default once and keeps later explicit selections', async () => {
+  const { migrateSonnetDefault } = await import('../src/settings.js');
+  assert.equal(getSetting('default_model'), 'newest-sonnet');
+  setSetting('default_model', 'claude-sonnet-5-5');
+  migrateSonnetDefault();
+  assert.equal(getSetting('default_model'), 'newest-sonnet');
+  assert.equal(paidAgentStatus('claude').default_model, 'claude-sonnet-5-5');
+  setSetting('default_model', 'claude-sonnet-5-5');
+  migrateSonnetDefault();
+  assert.equal(getSetting('default_model'), 'claude-sonnet-5-5');
+  db.prepare("DELETE FROM settings WHERE key = 'migrated_newest_sonnet'").run();
+  setSetting('default_model', 'claude-haiku-5-5');
+  migrateSonnetDefault();
+  assert.equal(paidAgentStatus('claude').default_model, 'claude-haiku-5-5');
+  setSetting('default_model', 'newest-sonnet');
+});
+
 test('Task levels defaults are public and a broken setting falls back to them', () => {
   assert.deepEqual(getTaskLevels(), defaults);
   assert.equal(getSetting('task_levels'), JSON.stringify(defaults));

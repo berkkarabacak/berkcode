@@ -5,7 +5,7 @@ import { AGENTS, listProjects, monthCost, openRouterMonthCost, openAiMonthCost, 
 import { checkOpenRouterKey, listOpenRouterModels } from './openrouterApi.js';
 import { checkOpenAiKey } from './openaiApi.js';
 import { openAiStatus } from './agents/codexInfo.js';
-import { listModels } from './anthropicApi.js';
+import { listModels, claudeDefaultModel } from './anthropicApi.js';
 import { subscriptionStatus } from './accounts.js';
 import { usageReport, workingNow } from './usage.js';
 import { queuedMessages } from './runner.js';
@@ -119,7 +119,7 @@ export async function statusFacts({ includeTaskLevels = false, detail = true, mo
       ready: Boolean(getSetting('api_key')) && facts.claude.available,
       problem: outProblem('claude', facts.claude),
       ...availabilityOf(facts.claude),
-      default_model: getSetting('default_model'),
+      default_model: claudeDefaultModel(),
       models: claudeModels?.models?.map((m) => m.id),
       spent_this_month_usd: round2(monthCost()),
       monthly_cap_usd: getSetting('monthly_cap_usd'),

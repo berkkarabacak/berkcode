@@ -1,3 +1,4 @@
+import { compareVersions } from './agents/newestModel.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { getSetting } from './settings.js';
 
@@ -34,11 +35,19 @@ export async function testKey(apiKey) {
   }
 }
 
-/** Picks a sensible default: Sonnet 5.5 if offered, otherwise the newest Sonnet, otherwise the newest model. */
-export function pickDefaultModel(models) {
-  const ids = models.map((m) => m.id);
-  if (ids.includes('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
-  return ids.find((id) => id.includes('sonnet')) ?? ids[0] ?? null;
+export function newestSonnet(models) {
+  const choices = models.filter(m => m.id.startsWith('claude-sonnet-'));
+  const dated = choices.every(m => Number.isFinite(Date.parse(m.created_at)));
+  const version = m => (m.id.match(/\d+/g) ?? []).map(Number);
+  return choices.sort((a, b) => (dated && Date.parse(b.created_at) - Date.parse(a.created_at))
+    || compareVersions(version(b), version(a)))[0]?.id ?? FALLBACK_MODELS[0].id;
+}
+
+// Synchronous views use the latest catalog for this key. Sessions refresh it before starting.
+export function claudeDefaultModel() {
+  const saved = getSetting('default_model');
+  if (saved !== 'newest-sonnet') return saved;
+  return newestSonnet(modelCache.key === getSetting('api_key') && modelCache.models || FALLBACK_MODELS);
 }
 
 export async function listModels() {
@@ -49,10 +58,11 @@ export async function listModels() {
   }
   try {
     const models = [];
-    for await (const m of client(apiKey).models.list({ limit: 100 })) models.push({ id: m.id, display_name: m.display_name });
+    for await (const m of client(apiKey).models.list({ limit: 100 })) models.push({ id: m.id, display_name: m.display_name, created_at: m.created_at });
     modelCache = { at: Date.now(), key: apiKey, models };
     return { models, source: 'api' };
   } catch (err) {
+    modelCache = { at: 0, key: '', models: null };
     return { models: FALLBACK_MODELS, source: 'default', error: explain(err) };
   }
 }

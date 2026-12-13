@@ -22,7 +22,7 @@ import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIB
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
-import { getSetting, setSetting, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
+import { getSetting, setSetting, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -66,7 +66,7 @@ import {
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
 import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
 import { inspectProjectFiles } from './projectFiles.js';
-import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
+import { testKey, listModels, newestSonnet } from './anthropicApi.js';
 import { setStartWithWindows, syncStartWithWindows, startWithWindowsHere } from './autostart.js';
 import { trayStatus } from './status.js';
 import { initTray, startTray, trayAvailable, trayCheckedIn, trayShuttingDown } from './tray.js';
@@ -521,7 +521,10 @@ app.post('/api/budget/resume', wrap(() => {
   emit('projects-changed', {});
 }));
 
-app.get('/api/models', wrap(() => listModels()));
+app.get('/api/models', wrap(async () => {
+  const catalog = await listModels();
+  return { ...catalog, newestSonnet: newestSonnet(catalog.models) };
+}));
 
 /**
  * Opens a visible PowerShell window to install Kimi Code CLI (official installer) or to log in to it.
@@ -1611,18 +1614,6 @@ async function shutdown(code = 0) {
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => shutdown(0));
 
-async function checkDefaultModel() {
-  const { models, source } = await listModels();
-  if (source !== 'api' || !models.length) return;
-  const current = getSetting('default_model');
-  if (models.some((m) => m.id === current)) return;
-  const pick = pickDefaultModel(models);
-  if (pick) {
-    setSetting('default_model', pick);
-    console.log(`The default model "${current}" is not available for this API key; using "${pick}" instead.`);
-  }
-}
-
 async function start() {
 const portArg = args.find((a) => a.startsWith('--port='));
 const firstPort = Number(portArg?.split('=')[1]) || Number(process.env.PORT) || getSetting('port') || 4280;
@@ -1691,6 +1682,7 @@ try {
 }
 
 // feat/activity-log: the heartbeat left before this start dates the downtime and the steps the restart cut off.
+migrateSonnetDefault();
 recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
 setInterval(drainQueues, 5_000).unref();
@@ -1718,7 +1710,7 @@ setInterval(dailyBackup, 3600_000).unref();
 const historyDelay = Number(process.env.RUNNER_HISTORY_DELAY_MS || 10_000);
 setTimeout(() => catchUpDays(), Number.isFinite(historyDelay) ? Math.max(0, historyDelay) : 10_000).unref();
 setInterval(snapshotRecentDays, 3600_000).unref();
-checkDefaultModel().catch(() => {});
+listModels().catch(() => {});
 }
 
 if (process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url))) await start();

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
-import { db } from './db.js';
+import { db, transaction } from './db.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { DEFAULT_TASK_LEVELS, parseTaskLevels } from '../public/js/taskLevels.js';
 import { DEFAULT_STAND_IN_ORDER, parseStandInOrder } from '../public/js/availability.js';
@@ -13,7 +13,7 @@ export const DEFAULTS = {
   openai_key: '',
   api_key_source: '',
   key_file_hash: '',
-  default_model: 'claude-sonnet-5-5',
+  default_model: 'newest-sonnet',
   task_levels: JSON.stringify(DEFAULT_TASK_LEVELS),
   default_turn_limit: 50,
   default_budget_usd: 5,
@@ -139,6 +139,15 @@ export function setSetting(key, value) {
     return;
   }
   setStmt.run(key, String(normalize(key, value)));
+}
+
+// An explicit choice of 5.5 after the upgrade must survive subsequent restarts.
+export function migrateSonnetDefault() {
+  transaction(() => {
+    if (getStmt.get('migrated_newest_sonnet')) return;
+    if (getSetting('default_model') === 'claude-sonnet-5-5') setSetting('default_model', DEFAULTS.default_model);
+    setStmt.run('migrated_newest_sonnet', '1');
+  }, 'IMMEDIATE');
 }
 
 // Shared with the deploy CLI. Keep this out of editable/exported settings.

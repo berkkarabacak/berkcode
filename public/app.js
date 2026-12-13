@@ -52,8 +52,14 @@ async function loadModels() {
 }
 
 function modelOptions(models, selected, includeDefault) {
+  const sonnet = state.models?.newestSonnet || 'claude-sonnet-5-5';
+  const name = models.find(m => m.id === sonnet)?.display_name || (sonnet === 'claude-sonnet-5-5' ? 'Claude Sonnet 5.5' : sonnet);
+  const automatic = 'newest-sonnet';
   const ids = models.map((m) => m.id);
-  let html = includeDefault ? `<option value="">Use default (${esc(state.settings?.default_model)})</option>` : '';
+  const current = state.settings?.default_model;
+  let html = includeDefault ? `<option value="">Use default (${esc(current === automatic ? name : current)})</option>`
+    : `<option value="${automatic}" ${selected === automatic ? 'selected' : ''}>Newest Sonnet (now ${esc(name)})</option>`;
+  if (!includeDefault) ids.push(automatic);
   if (selected && !ids.includes(selected)) html += `<option value="${esc(selected)}" selected>${esc(selected)}</option>`;
   html += models.map((m) => `<option value="${esc(m.id)}" ${m.id === selected ? 'selected' : ''}>${esc(m.display_name || m.id)} (${esc(m.id)})</option>`).join('');
   return html;
