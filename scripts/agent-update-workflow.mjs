@@ -154,7 +154,12 @@ export async function recover({ git, ci, issues, hold, mainHead }, context) {
   return true;
 }
 
-export async function publish({ git, ci, variable, mainHead }, target, context) {
+/**
+ * Last switch check before main moves. GitHub's built-in token cannot read repository variables (HTTP 403), so
+ * `variable` answers null then and the values the job started with count (the job only starts when AGENT_UPDATES is
+ * on). Disabling the workflow (Actions → Agent program updates → Disable workflow) stops a run that is already testing.
+ */
+export async function publish({ git, ci, variable, mainHead, workflowActive = () => true, started = {} }, target, context) {
   const { id, version, pin } = target;
   const branch = 'bot/agent-programs-' + id;
   context.step = 'commit';
@@ -167,9 +172,13 @@ export async function publish({ git, ci, variable, mainHead }, target, context) 
   git('push', '--force', 'origin', sha + ':refs/heads/' + branch);
   await ci.test(branch, sha, context);
   delete context.url;
-  context.step = 'main and variable recheck';
-  if (mainHead() !== base || heldPrograms(variable('AGENT_UPDATES_HOLD')).has(id) ||
-      !enabled(variable('AGENT_UPDATES'))) {
+  context.step = 'main and switch recheck';
+  const live = (name) => {
+    const value = variable(name);
+    return value === null ? started[name] : value;
+  };
+  if (mainHead() !== base || !workflowActive() || heldPrograms(live('AGENT_UPDATES_HOLD')).has(id) ||
+      !enabled(live('AGENT_UPDATES'))) {
     console.log('Main changed, updates were disabled or the program is held. Skipping promotion.');
     return;
   }
@@ -205,13 +214,17 @@ function commands() {
       return JSON.parse(exec('gh', ['api', repo + '/actions/variables/' + name], variablesToken || token)).value;
     } catch (error) {
       if (error.stderr?.includes('HTTP 404')) return '';
+      // The built-in token may not read variables: unknown, so publish uses the values the job started with.
+      if (/HTTP 403|Resource not accessible/.test(error.stderr ?? '')) return null;
       throw error;
     }
   }
   const mainHead = () => gh('api', repo + '/git/ref/heads/main', '--jq', '.object.sha');
+  const workflowActive = () => gh('api', repo + '/actions/workflows/agent-updates.yml', '--jq', '.state') === 'active';
+  const started = { AGENT_UPDATES: env.AGENT_UPDATES, AGENT_UPDATES_HOLD: env.AGENT_UPDATES_HOLD };
   const issues = issueStore(api, JSON.parse(gh('api', '--paginate', '--slurp',
     repo + '/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100')).flat());
-  return { gh, git, issues, mainHead, variable, ci: ciCommands(gh), hold: env.AGENT_UPDATES_HOLD };
+  return { gh, git, issues, mainHead, variable, workflowActive, started, ci: ciCommands(gh), hold: env.AGENT_UPDATES_HOLD };
 }
 
 async function main(mode, env) {

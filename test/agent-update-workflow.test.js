@@ -111,6 +111,29 @@ test('late off, missing switch, a fresh hold or a moved main never promotes', as
   assert.ok(denied.calls.every(c => !c.includes('heads/main')));
 });
 
+test('without permission to read variables, the values the job started with count; a disabled workflow never promotes', async () => {
+  const unreadable = (started) => {
+    const tools = promotion();
+    tools.variable = (name) => { tools.calls.push(name); return null; };
+    tools.started = started;
+    return tools;
+  };
+  const allowed = unreadable({ AGENT_UPDATES: 'on', AGENT_UPDATES_HOLD: '' });
+  await publish(allowed, target, {});
+  assert.ok(allowed.calls.includes('push origin tested:refs/heads/main'));
+  for (const tools of [
+    unreadable({ AGENT_UPDATES: 'off' }),
+    unreadable({ AGENT_UPDATES: 'on', AGENT_UPDATES_HOLD: 'kimi' }),
+  ]) {
+    await publish(tools, target, {});
+    assert.ok(tools.calls.every(c => !c.includes('heads/main')));
+  }
+  const disabled = promotion({ AGENT_UPDATES: 'on' });
+  disabled.workflowActive = () => false;
+  await publish(disabled, target, {});
+  assert.ok(disabled.calls.every(c => !c.includes('heads/main')));
+});
+
 test('last check immediately precedes the fast-forward of the tested SHA, then waits for main', async () => {
   const tools = promotion({ AGENT_UPDATES: 'ON' });
   await publish(tools, target, {});

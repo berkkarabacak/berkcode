@@ -274,9 +274,12 @@ checks (the "CI" workflow) is brought to this server by itself.
 
 ### Automatic agent updates
 
-Leave updates off until the server can pause new work and check real agents. The bot needs read access to repository variables
-to recheck settings before pushing. If the built-in token lacks that permission, save a fine-grained token
-limited to this repository and that permission as the Actions secret `AGENT_UPDATES_VARIABLES_TOKEN`.
+Leave updates off until the server can pause new work and check real agents. Right before pushing to main, the bot
+checks again that the workflow is still enabled and, when its token may read repository variables, that
+`AGENT_UPDATES` is still on and the program is not held. GitHub's built-in token usually may not read variables; then
+the values the run started with count. To stop a run that is already testing, disable the workflow (Actions → Agent
+program updates → Disable workflow). An optional Actions secret `AGENT_UPDATES_VARIABLES_TOKEN` (a fine-grained token
+for this repository with read access to variables) makes the variable recheck live too.
 
 The following GitHub repository variables control updates.
 
