@@ -28,7 +28,9 @@ export function statusCache(check) {
     },
     invalidate(home) {
       cached.delete(home);
-      // A caller can still share a check that has already started.
+      // A check that started before (for example before a sign-in finished) may answer with the old state: drop it,
+      // so the next caller starts a fresh one. Its late answer is not cached (see refresh).
+      pending.delete(home);
     },
     peek: (home) => cached.get(home)?.value ?? null,
     age,
