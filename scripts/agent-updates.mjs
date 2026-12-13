@@ -225,7 +225,8 @@ export async function applyUpdate(target, {
     delete env.GH_TOKEN;
     delete env.GITHUB_TOKEN;
     delete env.AGENT_UPDATES_VARIABLES_TOKEN;
-    run('npm', ['install', `${sdk}@${version}`, '--save', '--ignore-scripts'], { cwd: root, stdio: 'inherit', env });
+    run('npm', ['install', `${sdk}@${version}`, '--save', '--ignore-scripts'],
+      { cwd: root, stdio: 'inherit', env, timeout: 5 * 60_000 });
     stage('SDK package and lockfile guard');
     checkSdkFiles(before, files(), version);
     return;

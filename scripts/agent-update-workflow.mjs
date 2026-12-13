@@ -186,9 +186,12 @@ export async function publish({ git, ci, variable, mainHead }, target, context) 
 
 function commands() {
   const { AGENT_UPDATES_VARIABLES_TOKEN: variablesToken, GH_TOKEN: token, ...env } = process.env;
+  // CI allows 40 minutes for containers and 150 for deployment. Reserve
+  // time before the updater's own timeout to inspect the run and file an issue.
+  const watchDeadline = Date.now() + 325 * 60_000;
   const exec = (command, args, auth) => execFileSync(command, args, {
     env: auth ? { ...env, GH_TOKEN: auth } : env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
-    timeout: command === 'gh' && args[1] === 'watch' ? 145 * 60_000 : 90_000,
+    timeout: command === 'gh' && args[1] === 'watch' ? Math.max(1, watchDeadline - Date.now()) : 90_000,
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
   const gh = (...args) => exec('gh', args, token);
