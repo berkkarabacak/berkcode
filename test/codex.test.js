@@ -228,6 +228,37 @@ test('the next ChatGPT run continues the same Codex thread', async () => {
   assert.equal(getProject(project.id).runs_on_session, 2);
 });
 
+test('Codex runs a newer variant, retries a plan refusal once, and remembers it for a day', async () => {
+  process.env.FAKE_CODEX_UPGRADE = '1';
+  try {
+    assert.equal((await codexStatus({ refresh: true })).preferredModel, 'gpt-5.7-sol');
+    const upgraded = await runAndWait(newProject('newest-sol').id);
+    assert.equal(upgraded.model, 'gpt-5.7-sol');
+    assert.equal(execStarts().at(-1).model, upgraded.model);
+    assert.equal((await runAndWait(newProject('unlisted-sol', { model: 'removed' }).id)).model, upgraded.model);
+    process.env.FAKE_CODEX_REFUSE = 'gpt-5.7-sol';
+    const before = execStarts().length;
+    const fallback = await runAndWait(newProject('fallback-sol').id);
+    assert.equal(fallback.status, 'success', fallback.error);
+    assert.equal(fallback.model, 'gpt-5.6-sol');
+    assert.deepEqual(execStarts().slice(before).map(s => s.model), ['gpt-5.7-sol', null]);
+    assert.ok(fallback.logs.some(l => /refused.*24 hours/.test(l.content)));
+    const key = 'codex_refused:main:gpt-5.7-sol';
+    const remaining = Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(key).value) - Date.now();
+    assert.ok(remaining > 86_000_000 && remaining <= 86_400_000);
+    delete process.env.FAKE_CODEX_REFUSE;
+    await runAndWait(newProject('remembered-sol').id);
+    assert.equal(execStarts().at(-1).model, null);
+    db.prepare("UPDATE settings SET value = '0' WHERE key = ?").run(key);
+    await runAndWait(newProject('retry-sol').id);
+    assert.equal(execStarts().at(-1).model, 'gpt-5.7-sol');
+  } finally {
+    delete process.env.FAKE_CODEX_REFUSE;
+    delete process.env.FAKE_CODEX_UPGRADE;
+    invalidateCodexStatus();
+  }
+});
+
 test('the chosen model and reasoning level are used when the ChatGPT plan offers them, else Codex’s defaults', async () => {
   const project = newProject('codex-model', { model: 'gpt-5.5', effort: 'xhigh' });
   const first = await runAndWait(project.id);

@@ -70,6 +70,7 @@ function record(entry) {
 }
 
 const MODELS = [
+  ...(process.env.FAKE_CODEX_UPGRADE ? [{ id: 'gpt-5.7-sol', name: 'GPT-5.7-Sol', isDefault: false, efforts: ['high'], defaultEffort: 'high' }] : []),
   { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
   { id: 'gpt-5.5', name: 'GPT-5.5', isDefault: false, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
   { id: 'gpt-secret', name: 'Hidden', isDefault: false, hidden: true, efforts: ['low'], defaultEffort: 'low' },
@@ -273,6 +274,9 @@ async function exec() {
     return;
   }
 
+  if (process.env.FAKE_CODEX_REFUSE && flags['--model'] === process.env.FAKE_CODEX_REFUSE) {
+    return failTurn('The model is not supported when using Codex with a ChatGPT account.');
+  }
   if (prompt === 'Reply with exactly: OK') {
     if (process.env.FAKE_CHECK_ERROR) return failTurn(process.env.FAKE_CHECK_ERROR);
     if (process.env.FAKE_CHECK_BAD_JSON) return process.stdout.write('broken JSON\n');

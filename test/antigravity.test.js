@@ -190,6 +190,22 @@ test('reports the last three startup diagnostics with credentials and the memory
   }
 });
 
+test('Antigravity upgrades a continuing chat and falls back for a missing selection', async () => {
+  const p = project('agy-upgrade');
+  const first = await send(p, 'First');
+  process.env.FAKE_AGY_UPGRADE = '1';
+  try {
+    const next = await send(p, 'Next');
+    assert.equal(next.model, 'gemini-4.1-hydrogen');
+    assert.notEqual(next.session_id, first.session_id);
+    assert.equal(next.conversation_id, first.conversation_id);
+    const missing = project('agy-missing', { model: 'retired' });
+    assert.equal((await send(missing, 'Check')).model, next.model);
+  } finally {
+    delete process.env.FAKE_AGY_UPGRADE;
+  }
+});
+
 test('runs a chat with memory, takes a queued turn, resumes later and updates usage', async () => {
   const firstEvent = events().length;
   const p = project('whole-chat', { model: 'fixture-flash', effort: 'high' });

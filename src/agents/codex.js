@@ -2,7 +2,8 @@
 // account, so the work is covered by the ChatGPT subscription. Each prompt is one "codex exec" process; follow-up
 // messages continue the same Codex thread with "codex exec resume <thread>". The project memory is attached as an MCP
 // server over HTTP (src/mcpHttp.js), and the app's standing rules go in as developer instructions.
-import { checkFailure } from './checkFailure.js';
+import { db } from '../db.js';
+import { checkFailure, modelRefused } from './checkFailure.js';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -121,16 +122,22 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
     return out;
   }
 
-  // The model and reasoning level: what the project chose, if this login offers it, else Codex's default.
+  // Honor listed pins, otherwise use the newest version in the CLI default's family and variant.
   const agentName = apiKey ? 'OpenAI API' : 'ChatGPT';
   const offered = status?.models ?? [];
   let model = limits.model || null;
   if (model && offered.length && !offered.some((m) => m.id === model)) {
-    log('warning', `${agentName} does not offer the model "${model}" right now, so its default model is used.`);
+    log('warning', `${agentName} does not offer the model "${model}" right now. Using the newest model in its default line.`);
     model = null;
   }
   model ??= status?.preferredModel ?? null;
-  const info = offered.find((m) => m.id === model);
+  const cliDefault = offered.find(m => m.isDefault) ?? offered[0];
+  const refusalKey = `codex_refused:${apiKey ? 'api' : home ?? 'main'}:${model}`;
+  if (!checkOnly && model && Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(refusalKey)?.value) > Date.now()) {
+    log('warning', `${agentName} recently refused "${model}" on this account. Using the Codex default for this session.`);
+    model = null;
+  }
+  const info = model ? offered.find(m => m.id === model) : cliDefault;
   let effort = limits.effort || null;
   if (effort && info?.efforts?.length && !info.efforts.includes(effort)) {
     log('warning', `The model ${info.name} has no "${effort}" reasoning level, so its default (${info.defaultEffort ?? 'its own'}) is used.`);
@@ -401,7 +408,19 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
     let first = true;
     const threadTotals = new Map();
     while (text && !ctx.stopReason) {
-      const turn = await runTurn(text, threadId);
+      const before = out.turns;
+      let turn = await runTurn(text, threadId);
+      // A plan rejection precedes work. Never replay a turn that has already run tools.
+      if (!checkOnly && model && !turn.completed && !turn.usage && before === out.turns && !ctx.stopReason &&
+          !limitOf(turn) && modelRefused(problemOf(turn))) {
+        log('warning', `${agentName} refused "${model}" on this account. Retrying once with the Codex default and skipping the refused model for 24 hours.`);
+        db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run(refusalKey, String(Date.now() + 86_400_000));
+        model = null; // Omit --model for this and all later turns of the session.
+        out.model = cliDefault?.id ?? null;
+        if (effort && cliDefault?.efforts?.length && !cliDefault.efforts.includes(effort)) effort = null;
+        announced = false;
+        turn = await runTurn(text, threadId);
+      }
       // The turn has ended: its steps that never reported an end end now. Its tokens: what the thread used since the
       // previous reading (in this run, or at the end of the run that left this thread).
       steps.closeOpen();

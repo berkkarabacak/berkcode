@@ -215,13 +215,17 @@ export async function runAntigravityConversation({
 
     let model, effort;
     if (!out.resumed) {
-      model = await setOption('model', limits.model || preferredAntigravityModel(antigravityOption(config, 'model')));
-      if (limits.model && !model) emit('warning', `Antigravity does not offer "${limits.model}" on this account. Using its default model.`);
+      model = await setOption('model', limits.model);
+      if (!model) {
+        model = await setOption('model', preferredAntigravityModel(antigravityOption(config, 'model')));
+        if (limits.model) emit('warning', `Antigravity does not offer "${limits.model}". Using ${model || 'the default'}.`);
+      }
       effort = await setOption('thought_level', limits.effort);
       if (limits.effort && !effort) emit('warning', `Antigravity does not offer "${limits.effort}" thinking for this model. Using its default level.`);
       await setOption('mode', 'auto');
     }
     out.model = model ?? antigravityOption(config, 'model')?.currentValue ?? (out.resumed ? limits.model : null);
+    ctx.rememberModel?.(out.model);
     effort ??= antigravityOption(config, 'thought_level')?.currentValue;
     emit('system', `Antigravity ${out.resumed ? 'continues its previous session' : 'started a new session'} · model ${out.model ?? 'default'} · thinking ${effort ?? 'default'} · session ${sessionId}`);
 

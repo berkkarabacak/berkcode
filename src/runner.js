@@ -26,7 +26,7 @@ import { runOpenAiConversation } from './agents/openai.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
-import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
+import { accountsFor, refreshAccountStatus, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 import { recordCodexReading } from './credits.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
 import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX, rewordWaiting } from './availability.js';
@@ -890,12 +890,26 @@ async function executeRun(project, runId, ctx, initialLog) {
     before = fingerprintFolder(project.folder);
 
     const fresh = getProject(projectId);
-    const freshReason = ctx.freshReason;
+    let freshReason = ctx.freshReason;
     const previousSession = freshReason ? null : (ctx.restart ? ctx.restart.sessionId : fresh.session_id);
     const previousAccount = ctx.restart ? ctx.restart.accountId : fresh.session_account_id;
     let accountChanged = Boolean(previousSession && account &&
       (previousAccount == null ? !account.is_main : previousAccount !== account.id));
     let resumeId = accountChanged ? null : previousSession;
+    // ACP binds a model to the session. A loaded session's currentValue is its old
+    // model, so ask a fresh session on the same account what it would use today.
+    let modelChanged = false;
+    if (resumeId && ['kimi', 'antigravity'].includes(project.agent)) {
+      const previous = db.prepare(`SELECT model FROM runs WHERE project_id = ? AND session_id = ?
+        AND id < ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1`).get(projectId, resumeId, runId);
+      const status = await unlessAbandoned(refreshAccountStatus(account).catch(() => null), ctx);
+      const wanted = status?.models?.some(m => m.id === limits.model) ? limits.model : status?.preferredModel;
+      if (previous && wanted && previous.model !== wanted) {
+        modelChanged = true;
+        freshReason = `the model changed from ${previous.model} to ${wanted}`;
+        resumeId = null;
+      }
+    }
     const baseline = resumeId && resumeId === fresh.session_id ? fresh.session_cost_total || 0 : 0;
 
     // Claude gets the standing rules through its system prompt and ChatGPT as developer instructions; Kimi has no such
@@ -939,6 +953,7 @@ async function executeRun(project, runId, ctx, initialLog) {
         usedLabels.push(account.label);
         recordRunAccounts.run(usedLabels.join(' → '), runId);
       }
+      ctx.rememberModel = id => db.prepare('UPDATE runs SET model = ? WHERE id = ?').run(id, runId);
       ctx.rememberSession = (id) => recordSession.run(id, account?.id ?? null, runId);
       ctx.rememberSession(resumeId);
 
@@ -950,7 +965,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       const githubNote = githubRun ? githubRun.prompt + '\n\n' : '';
       const buildFreshPrompt = (current) => {
         const restarting = restartTurn();
-        const handoff = accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
+        const handoff = modelChanged || accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
         const task = request ? buildChatPrompt(current, request) : buildPrompt(current, { trigger: ctx.trigger });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +

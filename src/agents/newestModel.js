@@ -1,9 +1,10 @@
-// Ignore provider names and numbers in variant suffixes (e.g. k3-256k).
+// Keep the provider in the family, but never take its digits as a version.
 function parts(id) {
-  const name = id.slice(id.lastIndexOf('/') + 1);
-  const number = /\d+(?:\.\d+)*/;
-  const version = name.match(number)?.[0].split('.').map(Number) ?? [-1];
-  return { id, version, variant: name.replace(number, '#') };
+  const offset = id.lastIndexOf('/') + 1;
+  const match = id.slice(offset).match(/\d+(?:\.\d+)*/);
+  if (!match || /\d{3}/.test(match[0])) return null;
+  const start = offset + match.index;
+  return { family: id.slice(0, start), version: match[0].split('.').map(Number), variant: id.slice(start + match[0].length) };
 }
 
 export function compareVersions(a, b) {
@@ -14,14 +15,19 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-/** Prefer the CLI's variant within the highest version, then preserve catalog order. */
+/** Only upgrade within the CLI default's family and variant. */
 export function newestModel(models, defaultId) {
-  const choices = models.map(m => parts(typeof m === 'string' ? m : m.id));
-  if (!choices.length) return null;
-  const best = choices.reduce((a, b) => compareVersions(a.version, b.version) >= 0 ? a : b);
-  const latest = choices.filter(m => !compareVersions(m.version, best.version));
-  const preferred = parts(defaultId ?? '');
-  return latest.find(m => m.id === defaultId)?.id
-    ?? latest.find(m => m.variant === preferred.variant)?.id
-    ?? best.id;
+  const ids = models.map(m => typeof m === 'string' ? m : m.id);
+  let best = defaultId || ids[0] || null;
+  let current = best && parts(best);
+  if (!current) return best;
+  for (const id of ids) {
+    const next = parts(id);
+    if (next && next.family === current.family && next.variant === current.variant &&
+        compareVersions(next.version, current.version) > 0) {
+      best = id;
+      current = next;
+    }
+  }
+  return best;
 }

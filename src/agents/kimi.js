@@ -372,7 +372,9 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
     const offered = modelOptionsFrom(configOptions);
     if (!out.resumed) {
       // Model and thinking effort are chosen when a session starts; switching them inside a session hurts quality.
-      const wanted = limits.model || pickKimiModel(offered.map((m) => m.id), currentOptionValue(configOptions, 'model'));
+      const listed = offered.some(m => m.id === limits.model);
+      const wanted = listed ? limits.model : pickKimiModel(offered.map(m => m.id), currentOptionValue(configOptions, 'model'));
+      if (limits.model && !listed) log('warning', `Kimi does not offer "${limits.model}". Using ${wanted || 'the default'}.`);
       if (wanted && offered.some((m) => m.id === wanted)) {
         await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: wanted }, 30_000);
         out.model = wanted;
@@ -388,6 +390,7 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
     } else {
       out.model = currentOptionValue(configOptions, 'model') ?? limits.model ?? null;
     }
+    ctx.rememberModel?.(out.model);
     const modelName = offered.find((m) => m.id === out.model)?.name ?? out.model ?? 'default';
     log('system', `Kimi ${out.resumed ? 'continues its previous session' : 'started a new session'} · model ${modelName} · thinking ${limits.effort ?? 'default'} · session ${sessionId}`);
 

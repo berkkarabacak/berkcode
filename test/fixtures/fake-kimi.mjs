@@ -146,7 +146,7 @@ function startOwnTurn(sid, ms, exits = false) {
 }
 
 const configOptions = (session) => [
-  { id: 'model', currentValue: session.model, options: [{ value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
+  { id: 'model', currentValue: session.model, options: [...(process.env.FAKE_KIMI_UPGRADE ? [{ value: 'kimi-code/k3.2-pro', name: 'K3.2 Pro' }] : []), { value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
   { id: 'thinking', currentValue: session.thinking, options: [{ value: 'low' }, { value: 'high' }, { value: 'max' }] },
   { id: 'mode', currentValue: session.mode, options: [{ value: 'default' }, { value: 'auto' }] },
 ];
@@ -411,7 +411,7 @@ async function handle(msg) {
       if (process.env.FAKE_KIMI_AUTH === '1' && !fakeLoginReady(home)) throw Object.assign(new Error('Authentication required'), { code: -32000 });
       const [id, session] = changeState((state) => {
         const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;
-        state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3', thinking: 'high', mode: 'default' };
+        state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3.1-pro', thinking: 'high', mode: 'default' };
         return [id, state.sessions[id]];
       });
       return { sessionId: id, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: configOptions(session) };

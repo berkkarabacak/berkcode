@@ -63,9 +63,7 @@ export function kimiSetupScript(action, kimiPath = null) {
 }
 
 export function pickKimiModel(available, current) {
-  // Highspeed is opt-in when the same model is offered at normal speed.
-  const choices = available.filter(id => !id.endsWith('-highspeed') || !available.includes(id.slice(0, -10)));
-  return newestModel(choices, current);
+  return newestModel(available, current);
 }
 
 export function modelOptionsFrom(configOptions) {
@@ -163,7 +161,6 @@ async function check(home) {
       models: result.models,
       currentModel: result.current ?? null,
       preferredModel: pickKimiModel(ids, result.current),
-      hasK31: ids.includes('kimi-code/k3.1-pro'),
       message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not signed in. Under Settings → Kimi, press "Sign in".',
     };
   } catch (err) {
