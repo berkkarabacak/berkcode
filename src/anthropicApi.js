@@ -1,6 +1,6 @@
 import { compareVersions } from './agents/newestModel.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, saveClaudeChoice } from './settings.js';
 
 const FALLBACK_MODELS = [
   { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
@@ -51,7 +51,7 @@ export function claudeDefaultModel() {
 function applyCatalog(models) {
   if (getSetting('claude_default_choice') !== 'newest-sonnet') return;
   const id = newestSonnet(models);
-  if (id !== claudeDefaultModel()) setSetting('default_model', id);
+  if (id !== claudeDefaultModel()) saveClaudeChoice('newest-sonnet', id);
 }
 
 export async function listModels({ refresh = false } = {}) {

@@ -52,6 +52,29 @@ test('Claude migrates the former default once and keeps later explicit selection
   saveClaudeChoice('newest-sonnet', 'claude-sonnet-5-5');
 });
 
+test('Claude reconciles stale defaults and choices made during a rollback', async () => {
+  const { migrateSonnetDefault, saveClaudeChoice } = await import('../src/settings.js');
+  const expectChoice = (choice, model = choice) => {
+    migrateSonnetDefault();
+    assert.equal(getSetting('claude_default_choice'), choice);
+    assert.equal(getSetting('default_model'), model);
+    assert.equal(getSetting('claude_last_written_model'), model);
+  };
+  db.prepare("DELETE FROM settings WHERE key = 'claude_last_written_model'").run();
+  setSetting('claude_default_choice', 'claude-haiku-5-5');
+  setSetting('default_model', 'claude-sonnet-5-5');
+  expectChoice('claude-haiku-5-5');
+  setSetting('claude_default_choice', 'claude-opus-5-5');
+  expectChoice('claude-opus-5-5');
+  setSetting('default_model', 'claude-haiku-5-5');
+  expectChoice('claude-haiku-5-5');
+  saveClaudeChoice('newest-sonnet', 'claude-sonnet-5-6');
+  expectChoice('newest-sonnet', 'claude-sonnet-5-6');
+  setSetting('default_model', 'claude-sonnet-5-5');
+  expectChoice('claude-sonnet-5-5');
+  saveClaudeChoice('newest-sonnet', 'claude-sonnet-5-5');
+});
+
 test('the Anthropic catalog resolves the same Sonnet for task levels and sessions', async (t) => {
   const { listModels } = await import('../src/anthropicApi.js');
   const { effectiveLimits } = await import('../src/projects.js');
@@ -70,6 +93,7 @@ test('the Anthropic catalog resolves the same Sonnet for task levels and session
     assert.equal(effectiveLimits({ agent: 'claude', model: 'claude-sonnet-5-5' }).model, 'claude-sonnet-5-5');
     assert.equal(getSetting('default_model'), 'claude-sonnet-5-6');
     assert.equal(getSetting('claude_default_choice'), 'newest-sonnet');
+    assert.equal(getSetting('claude_last_written_model'), 'claude-sonnet-5-6');
     globalThis.fetch.mock.mockImplementation(async () => Response.json({}, { status: 403 }));
     const failed = await listModels({ refresh: true });
     assert.equal(failed.source, 'cache');

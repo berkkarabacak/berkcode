@@ -149,16 +149,27 @@ export function legacyClaudeChoice(id) {
 // Older versions read only default_model. Never put the automatic choice in that key.
 export function saveClaudeChoice(choice, resolved) {
   const id = choice === 'newest-sonnet' ? resolved : choice;
+  const concrete = id && id !== 'newest-sonnet' ? id : DEFAULTS.default_model;
   transaction(() => {
     setStmt.run('claude_default_choice', choice || 'newest-sonnet');
-    setStmt.run('default_model', id && id !== 'newest-sonnet' ? id : DEFAULTS.default_model);
+    setStmt.run('default_model', concrete);
+    setStmt.run('claude_last_written_model', concrete);
   }, 'IMMEDIATE');
 }
 
 export function migrateSonnetDefault() {
   const saved = getStmt.get('default_model')?.value;
   const choice = getStmt.get('claude_default_choice')?.value;
-  if (!choice || !saved || saved === 'newest-sonnet') saveClaudeChoice(choice || legacyClaudeChoice(saved), saved);
+  const last = getStmt.get('claude_last_written_model')?.value;
+  if (!choice) return saveClaudeChoice(legacyClaudeChoice(saved), saved);
+  // An older version only edits default_model. Without a recorded write we
+  // cannot distinguish an old edit from a stale value, so the choice wins.
+  if (last && saved && saved !== 'newest-sonnet' && saved !== last && saved !== choice) {
+    return saveClaudeChoice(saved);
+  }
+  if (!last || !saved || saved === 'newest-sonnet' || saved !== last || (choice !== 'newest-sonnet' && saved !== choice)) {
+    saveClaudeChoice(choice, saved);
+  }
 }
 
 // Shared with the deploy CLI. Keep this out of editable/exported settings.

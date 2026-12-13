@@ -27,7 +27,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 const cleanObject = (value) => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 
 const SETTING_ROWS = {
-  default_model: ['claude', 'default-model'], default_turn_limit: ['limits', 'step-limit'],
+  claude_default_choice: ['claude', 'default-model'], default_turn_limit: ['limits', 'step-limit'],
   default_budget_usd: ['claude', 'run-budget'], default_max_minutes: ['limits', 'time-limit'],
   monthly_cap_usd: ['claude', 'monthly-cap'], openrouter_monthly_cap_usd: ['openrouter', 'monthly-cap'],
   openrouter_default_budget_usd: ['openrouter', 'run-budget'], openai_monthly_cap_usd: ['openai', 'monthly-cap'],
@@ -42,7 +42,7 @@ const SETTING_ROWS = {
   tray_icon: ['general', 'tray-icon'],
 };
 const INTERNAL_SETTINGS = new Set([
-  'claude_default_choice', // Voice reads and writes the concrete default_model.
+  'default_model', // Proposals use the choice so undo can restore automatic updates.
   'api_key', 'github_token', 'openrouter_key', 'openai_key', 'api_key_source', 'key_file_hash', 'budget_paused_month',
   'heartbeat', 'db_recovered', 'autostart_prompted', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address',
   // A wrong port by voice could lock the owner out of the app; it stays a by-hand setting.
@@ -128,6 +128,7 @@ function settingDescription(key) {
 }
 
 function allowedSettings(key) {
+  if (key === 'claude_default_choice') return { type: 'string', note: 'Use newest-sonnet for the newest Sonnet, or a Claude model ID from get_status.', current_model: getSetting('default_model') };
   if (Object.hasOwn(SETTINGS_RANGES, key)) return { type: 'number', minimum: SETTINGS_RANGES[key][0], maximum: SETTINGS_RANGES[key][1] };
   if (['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'auto_stand_in', 'keep_going_paid'].includes(key)) {
     return { type: 'boolean', allowed_values: [true, false] };
@@ -183,7 +184,13 @@ function normalizeChange(raw, context) {
     throw httpError(400, `Unsupported voice change: ${type ?? 'missing type'}.`);
   }
   if (type === 'settings') {
-    const values = cleanObject(change.values ?? change.settings);
+    const values = { ...cleanObject(change.values ?? change.settings) };
+    // Older voice clients send the concrete setting name.
+    if (Object.hasOwn(values, 'default_model')) {
+      values.claude_default_choice ??= values.default_model;
+      delete values.default_model;
+    }
+    if (/^newest[ -]sonnet$/i.test(values.claude_default_choice)) values.claude_default_choice = 'newest-sonnet';
     if (!Object.keys(values).length) throw httpError(400, 'Choose at least one setting to change.');
     for (const [key, value] of Object.entries(values)) {
       if (INTERNAL_SETTINGS.has(key) || FORBIDDEN_SETTING.test(key) || /password|token|secret/i.test(key)) {
@@ -480,7 +487,7 @@ Before changing anything, call get_status or get_settings as needed, then propos
 
 Map words using tool data, not guesses. Gemini normally means agent antigravity with its current default Gemini model from get_status; "Gemini on OpenRouter" means agent openrouter and a google/gemini-* model from its current list. ChatGPT or Codex is codex; OpenAI credits or OpenAI API is openai; Claude is claude; Kimi is kimi. If genuinely ambiguous ask one short question; otherwise choose the obvious value and say what you picked. If the selected agent is out of usage, still allow the change and mention when it is back and which backup takes work meanwhile.
 
-For a task level use type task_level, level easy/medium/hard and value {agent, model, effort, backup}. Send only what the owner asked to change: a new agent gets its default model and effort, and if it was the level's backup the server picks another backup itself. Leave backup out unless the owner names one, never ask about it, and read the proposal back instead, including any warning. For app settings use type settings and values. For project changes use type project, project ID and fields. Use turn_limit and max_minutes for steps and minutes, enabled and schedule for a schedule, keep_going for keep going. A new project uses create_project with values including name, agent and a useful brief. Sending a message uses send_message and starts without waiting for the reply. Turn a resting agent back on with turn_on. Appearance is system, light or dark and affects this browser.
+For a task level use type task_level, level easy/medium/hard and value {agent, model, effort, backup}. Send only what the owner asked to change: a new agent gets its default model and effort, and if it was the level's backup the server picks another backup itself. Leave backup out unless the owner names one, never ask about it, and read the proposal back instead, including any warning. For app settings use type settings and values. For Claude’s newest Sonnet set claude_default_choice to newest-sonnet. For project changes use type project, project ID and fields. Use turn_limit and max_minutes for steps and minutes, enabled and schedule for a schedule, keep_going for keep going. A new project uses create_project with values including name, agent and a useful brief. Sending a message uses send_message and starts without waiting for the reply. Turn a resting agent back on with turn_on. Appearance is system, light or dark and affects this browser.
 
 API keys, passwords, tokens, account sign-in or sign-out, deleting projects or files, restoring backups and undoing project files are never available by voice. Explain that they must be done by hand and offer to open the right page. open_page is for navigation and needs no proposal.`;
 
