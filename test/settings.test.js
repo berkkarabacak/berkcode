@@ -360,11 +360,11 @@ test("ChatGPT's installed version does not include the program path", () => {
   assert.doesNotMatch(html, /C:\\Tools\\codex\.exe/);
 });
 
-test('subscription pages describe the newest model available now', () => {
+test('subscription pages describe automatic upgrades within the recommended line', () => {
   for (const page of ['chatgpt', 'kimi', 'antigravity']) {
     const html = statusRows(page, { installed: true, loggedIn: true, preferredModel: 'latest-model' });
-    assert.ok(html.includes('Newest (now Latest Model)'));
-    assert.ok(html.includes(`Always the newest model this program offers.`));
+    assert.ok(html.includes('Automatic (now Latest Model)'));
+    assert.ok(html.includes(`The program's recommended model, moved to its newer versions as they appear.`));
   }
 });
 
@@ -372,7 +372,7 @@ test('task levels show friendly model names for automatic and explicit choices',
   const settings = { default_model: 'claude-sonnet-5-5', claude_default_choice: 'newest-sonnet',
     task_levels: JSON.stringify({ hard: { agent: 'claude' }, medium: { agent: 'codex', model: 'gpt-6.3-astra' } }) };
   const html = taskLevelsPage({ settings });
-  assert.ok(html.includes('Newest (now Claude Sonnet 5.5)'));
+  assert.ok(html.includes('Newest Sonnet (now Claude Sonnet 5.5)'));
   assert.ok(html.includes('>GPT-6.3 Astra</option>'));
   assert.doesNotMatch(html, /newest-sonnet|>gpt-6|claude-sonnet-/);
   settings.claude_default_choice = settings.default_model;

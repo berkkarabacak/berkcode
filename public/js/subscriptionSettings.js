@@ -66,7 +66,7 @@ export function statusRows(page, info) {
     }),
     pageRow(page, 'default-model', {
       control: info.loggedIn ? esc(model + reasoning) : '—',
-      detail: `<p class="settings-note muted">Always the newest model this program offers.</p>` +
+      detail: `<p class="settings-note muted">The program's recommended model, moved to its newer versions as they appear.</p>` +
         (info.loggedIn && models.length ? `<details><summary>Available models</summary><p>${esc(models.map(({ name }) => name).join(', '))}</p></details>` : ''),
     }),
   ].join('');

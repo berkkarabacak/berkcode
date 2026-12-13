@@ -59,7 +59,7 @@ function modelOptions(models, selected, includeDefault) {
   const ids = models.map((m) => m.id);
   const current = state.settings?.default_model;
   let html = includeDefault ? `<option value="">${esc(modelLabel(modelName(models, current) || name, state.settings?.claude_default_choice))}</option>`
-    : `<option value="${automatic}" ${selected === automatic ? 'selected' : ''}>${esc(modelLabel(name))}</option>`;
+    : `<option value="${automatic}" ${selected === automatic ? 'selected' : ''}>${esc(modelLabel(name, automatic))}</option>`;
   if (!includeDefault) ids.push(automatic);
   if (selected && !ids.includes(selected)) html += `<option value="${esc(selected)}" selected>${esc(selected)}</option>`;
   html += models.map((m) => `<option value="${esc(m.id)}" ${m.id === selected ? 'selected' : ''}>${esc(m.display_name || m.id)} (${esc(m.id)})</option>`).join('');

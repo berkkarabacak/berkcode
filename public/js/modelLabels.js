@@ -9,7 +9,8 @@ export function modelName(models, id) {
     .replace(/\b[a-z]/g, c => c.toUpperCase());
 }
 
-export function modelLabel(name, choice = 'newest-sonnet') {
-  if (choice && choice !== 'newest-sonnet') return name ? `Default (${name})` : 'Default';
-  return name ? `Newest (now ${name})` : 'Newest';
+export function modelLabel(name, claudeChoice) {
+  if (claudeChoice && claudeChoice !== 'newest-sonnet') return name ? `Default (${name})` : 'Default';
+  const label = claudeChoice === 'newest-sonnet' ? 'Newest Sonnet' : 'Automatic';
+  return name ? `${label} (now ${name})` : label;
 }

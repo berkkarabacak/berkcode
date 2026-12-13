@@ -49,7 +49,7 @@ const kimiInfo = {
 
 test('the automatic model chip names the current model without pinning it', () => {
   const html = composerChoicesHtml({ ...kimi, model: null }, kimiInfo);
-  assert.ok(html.includes('<option value="" selected>Newest (now K3.1 Pro)</option>'));
+  assert.ok(html.includes('<option value="" selected>Automatic (now K3.1 Pro)</option>'));
   assert.doesNotMatch(html, /k3\.1-pro" selected/);
 });
 
