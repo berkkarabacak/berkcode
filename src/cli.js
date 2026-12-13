@@ -91,11 +91,16 @@ async function main() {
     else resumeNewWork();
     return 0;
   }
+  if (command === 'agent-check') {
+    db.exec('PRAGMA query_only = ON');
+    const { checkAgents } = await import('./agentCheck.js');
+    return checkAgents(process.argv.slice(3));
+  }
   if (command === 'busy') {
     console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n + (restoreRunning() ? 1 : 0));
     return 0;
   }
-  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work');
+  console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work | agent-check [--changed] [agent ...]');
   return command ? 1 : 0;
 }
 

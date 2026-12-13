@@ -169,6 +169,11 @@ async function handle(method, params) {
   }
   assert.equal(method, 'session/prompt');
   assert.equal(params.sessionId, sessionId);
+  if (params.prompt[0].text === 'Reply with exactly: OK') {
+    assert.ok(!access);
+    say('OK');
+    return { stopReason: 'end_turn' };
+  }
   assert.ok(access);
   cancelled = false;
   const text = params.prompt[0].text;

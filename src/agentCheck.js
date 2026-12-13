@@ -1,0 +1,106 @@
+// Run subscription adapters directly. No project, runner, memory server or billing key.
+import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR, TMP_DIR } from './paths.js';
+import { accountsFor, extraAccountHome, isResting, refreshAccountStatus } from './accounts.js';
+import { agentHold } from './availability.js';
+import { runCodexConversation } from './agents/codex.js';
+import { runKimiConversation } from './agents/kimi.js';
+import { runAntigravityConversation } from './agents/antigravity.js';
+
+const adapters = new Map([
+  ['codex', runCodexConversation],
+  ['kimi', runKimiConversation],
+  ['antigravity', runAntigravityConversation],
+]);
+const file = path.join(DATA_DIR, 'agent-checked.json');
+
+function readVersions() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Object.fromEntries([...adapters.keys()].filter(a => typeof saved[a] === 'string').map(a => [a, saved[a]]));
+  } catch {
+    return {};
+  }
+}
+
+function record(agent, version) {
+  const temp = file + '.' + process.pid;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ ...readVersions(), [agent]: version }), { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+async function session(agent, home) {
+  const folder = fs.mkdtempSync(path.join(TMP_DIR, 'agent-check-'));
+  const ctx = { abort: new AbortController() };
+  const timer = setTimeout(() => {
+    ctx.stopReason = 'timeout';
+    ctx.abort.abort();
+  }, 120_000);
+  try {
+    const result = await adapters.get(agent)({
+      ctx, checkOnly: true, home, folder, prompt: 'Reply with exactly: OK',
+      limits: { maxTurns: 3, maxMinutes: 2 }, log() {}, onTurnEnd: () => null,
+    });
+    if (result.usageLimit) return 'skipped (out of usage)';
+    if (ctx.stopReason) return 'failed (timed out)';
+    if (result.outcomes[0] !== 'success' || result.error) return 'failed (session error)';
+    return result.summary?.trim() === 'OK' ? 'OK' : 'failed (expected OK)';
+  } finally {
+    clearTimeout(timer);
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function check(agent, changed) {
+  const hold = agentHold(agent);
+  if (hold && (hold.until == null || hold.until > Date.now())) return 'skipped (held)';
+  const previous = readVersions()[agent];
+  let reason = 'skipped (not signed in)';
+  for (const account of accountsFor(agent)) {
+    if (isResting(account)) {
+      reason = 'skipped (out of usage)';
+      continue;
+    }
+    const status = await refreshAccountStatus(account);
+    if (!status.loggedIn) {
+      if (/did not respond|could not be checked/i.test(status.message) || (!status.installed && previous)) {
+        return 'failed (program or sign-in check failed)';
+      }
+      continue;
+    }
+    if (changed && status.version && previous === status.version) return 'skipped (version unchanged)';
+    const result = await session(agent, extraAccountHome(account));
+    if (result === 'OK' && status.version) record(agent, status.version);
+    return result;
+  }
+  return reason;
+}
+
+export async function checkAgents(args) {
+  const names = args.filter(a => a !== '--changed').map(a => a.toLowerCase() === 'chatgpt' ? 'codex' : a.toLowerCase());
+  const selected = names.length ? new Set(names) : adapters.keys();
+  let exit = 2;
+  for (const agent of selected) {
+    if (['claude', 'openai', 'openrouter'].includes(agent)) continue;
+    if (!adapters.has(agent)) {
+      console.error('Unknown agent. Choose chatgpt, kimi or antigravity.');
+      return 1;
+    }
+    let result;
+    try {
+      result = await check(agent, args.includes('--changed'));
+    } catch {
+      // Never print raw CLI output, login details or paths in deploy logs.
+      result = 'failed (could not complete check)';
+    }
+    console.log(`${agent === 'codex' ? 'ChatGPT' : agent}: ${result}`);
+    if (result.startsWith('failed')) exit = 1;
+    else if (result === 'OK' && exit === 2) exit = 0;
+  }
+  return exit;
+}

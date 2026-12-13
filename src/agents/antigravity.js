@@ -18,7 +18,7 @@ const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_ca
 const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
 
 export async function runAntigravityConversation({
-  ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
   onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
@@ -27,9 +27,10 @@ export async function runAntigravityConversation({
   if (!cmd) return { ...out, fatal: true, error: ANTIGRAVITY_MISSING };
 
   const profile = home ?? antigravityHome();
-  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const grantKey = grant.url.split('/').at(-1);
-  const safe = (value) => redact(String(value ?? '').replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]')
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const grantKey = grant?.url.split('/').at(-1);
+  const stripGrant = text => grant ? text.replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]') : text;
+  const safe = (value) => redact(stripGrant(String(value ?? ''))
     .replace(/https?:\/\/127\.0\.0\.1:\d+\/mcp\/\w*/gi, '[memory address]')
     .replace(/\b(?:ya29\.[\w.-]+|1\/\/[\w.-]+|Bearer\s+[^\s"',;]+)/gi, '[redacted]'));
   const emit = (kind, value) => log(kind, safe(value));
@@ -168,7 +169,7 @@ export async function runAntigravityConversation({
 
     caps = await initializeAntigravity(rpc, 60_000);
     const append = caps._meta?.antigravity?.systemPrompt?.append;
-    const params = { cwd: folder, mcpServers: [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }],
+    const params = { cwd: folder, mcpServers: !grant ? [] : [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }],
       ...(append && systemAppend ? { _meta: { antigravity: { systemPrompt: { append: systemAppend } } } } : {}) };
     let config;
     if (resumeId && !ctx.stopReason) {
@@ -279,7 +280,7 @@ export async function runAntigravityConversation({
           .map((line) => clip(line, 500)).join('\n');
         if (tail) out.error += `\n${tail}`;
       }
-      grant.revoke();
+      grant?.revoke();
     }
   }
   return out;

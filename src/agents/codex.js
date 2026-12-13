@@ -42,10 +42,12 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
     ...c('developer_instructions', toml(instructions)),
-    ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
-    ...c(`mcp_servers.${MEMORY_SERVER}.startup_timeout_sec`, '30'),
-    ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
-    ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
+    ...(memoryUrl ? [
+      ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
+      ...c(`mcp_servers.${MEMORY_SERVER}.startup_timeout_sec`, '30'),
+      ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
+      ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
+    ] : []),
     // The memory tools are offered to the model directly, not only through a tool search.
     ...c('features.tool_search_always_defer_mcp_tools', 'false'),
     // Each project has its own memory in the app: Codex's own memories would carry things from one project to another.
@@ -94,7 +96,7 @@ function codexUsage(usage) {
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runCodexConversation({ ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
   const statusCheck = apiKey ? openAiStatus : codexStatus;
@@ -135,8 +137,8 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
   }
   out.model = model ?? info?.id ?? null;
 
-  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const instructions = `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const instructions = checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
   const env = codexEnv(home, { apiKey });
 
   let current = null;
@@ -266,7 +268,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       seen = new Map();
       turnNo++;
       lastEventAt = Date.now();
-      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant.url, instructions, resumeId: threadId })], {
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId })], {
         cwd: folder,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -475,7 +477,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     if (!out.outcomes.length) out.outcomes.push('error');
     fail(err.message);
   } finally {
-    grant.revoke();
+    grant?.revoke();
     ctx.abort.signal.removeEventListener('abort', onAbort);
     ctx.conversation = null;
     if (current) stop(current);

@@ -67,7 +67,7 @@ function mapStopReason(reason) {
  * Runs one Kimi session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runKimiConversation({ ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, onTaken = () => {} }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
@@ -77,8 +77,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     return out;
   }
 
-  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const mcpServers = [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }];
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const mcpServers = !grant ? [] : [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }];
   const env = {
     ...kimiEnv(home),
     KIMI_DISABLE_CRON: '1',
@@ -475,7 +475,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     fail(err);
   } finally {
     clearInterval(flushTimer);
-    grant.revoke();
+    grant?.revoke();
     ctx.abort.signal.removeEventListener('abort', onAbort);
     ctx.conversation = null;
     child.stdin.end();

@@ -241,6 +241,11 @@ function crash() {
 async function work(params, prompted) {
   const state = loadState();
   const session = state.sessions[params.sessionId];
+  if (prompted === 'Reply with exactly: OK') {
+    const text = session.mcpUrl ? 'Memory is connected' : 'OK';
+    update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    return { stopReason: 'end_turn' };
+  }
   let text = prompted;
   const sid = params.sessionId;
   if (text.startsWith('The app restarted while you were working.')) {

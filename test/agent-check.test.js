@@ -1,0 +1,65 @@
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { removeFolder } from './fixtures/remove-folder.mjs';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-agent-check-'));
+const command = name => JSON.stringify([process.execPath, fileURLToPath(new URL('./fixtures/fake-' + name + '.mjs', import.meta.url))]);
+const agy = path.join(tmp, 'agy');
+Object.assign(process.env, {
+  RUNNER_DATA_DIR: tmp, RUNNER_PROJECTS_DIR: path.join(tmp, 'projects'),
+  RUNNER_CODEX_COMMAND: command('codex'), RUNNER_KIMI_COMMAND: command('kimi'), RUNNER_ANTIGRAVITY_COMMAND: command('agy'),
+  RUNNER_CODEX_HOME: path.join(tmp, 'codex'), KIMI_CODE_HOME: path.join(tmp, 'kimi'), RUNNER_ANTIGRAVITY_HOME: agy,
+  RUNNER_KIMI_QUIET_MS: '100', FAKE_CODEX_STATE: tmp, FAKE_KIMI_STATE: tmp, FAKE_AGY_STATE: tmp,
+});
+fs.mkdirSync(path.join(agy, 'antigravity-cli'), { recursive: true });
+fs.writeFileSync(path.join(agy, 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
+const { db } = await import('../src/db.js');
+after(() => { db.close(); removeFolder(tmp); });
+
+const file = path.join(tmp, 'agent-checked.json');
+const saved = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+function cli(args, expected, env = {}) {
+  const result = spawnSync(process.execPath, ['src/cli.js', 'agent-check', ...args], {
+    env: { ...process.env, ...env }, encoding: 'utf8', timeout: 25_000,
+  });
+  assert.equal(result.status, expected, result.stdout + result.stderr);
+  return result.stdout.trim();
+}
+
+test('first changed check uses all three real adapters without any app history, memory or projects', () => {
+  const counts = () => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
+    .map(({ name }) => [name, db.prepare(`SELECT count(*) AS n FROM "${name}"`).get().n]);
+  const before = counts();
+  assert.equal(cli(['--changed'], 0), 'ChatGPT: OK\nkimi: OK\nantigravity: OK');
+  assert.deepEqual(counts(), before);
+  assert.deepEqual(saved(), { codex: '0.172.0', kimi: '2.8.1', antigravity: '1.5.23' });
+  assert.deepEqual(fs.readdirSync(process.env.RUNNER_PROJECTS_DIR), []);
+  const runs = fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const exec = runs.find(r => r.command === 'exec');
+  assert.equal(exec.model, 'gpt-5.6-sol');
+  assert.equal(exec.prompt, 'Reply with exactly: OK');
+  assert.equal(fs.existsSync(exec.cwd), false);
+});
+
+test('unchanged versions skip and a failing update keeps the prior successful version', () => {
+  assert.match(cli(['--changed'], 2), /unchanged/);
+  fs.writeFileSync(file, JSON.stringify({ ...saved(), codex: 'old' }));
+  assert.match(cli(['--changed', 'chatgpt'], 1, { FAKE_CODEX_EXEC_AUTH: '0' }), /failed/);
+  assert.equal(saved().codex, 'old');
+  assert.match(cli(['--changed', 'codex'], 0), /OK/);
+  assert.equal(saved().codex, '0.172.0');
+  assert.match(cli(['codex'], 0), /OK/);
+});
+
+test('signed-out, paid and resting agents never run', () => {
+  assert.match(cli(['codex', 'kimi'], 2, { FAKE_CODEX_AUTH: '0', FAKE_KIMI_AUTH: '1' }), /not signed in/);
+  assert.match(cli(['codex'], 2, { FAKE_CODEX_AUTH: 'apikey' }), /not signed in/);
+  assert.equal(cli(['claude', 'openai', 'openrouter'], 2), '');
+  db.prepare("UPDATE agent_accounts SET rest_until = ? WHERE agent = 'codex'").run(Date.now() + 60_000);
+  assert.match(cli(['codex'], 2), /out of usage/);
+});

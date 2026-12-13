@@ -273,6 +273,10 @@ async function exec() {
     return;
   }
 
+  if (prompt === 'Reply with exactly: OK') {
+    message(memoryUrl() ? 'Memory is connected' : 'OK');
+    return completedFor(prompt);
+  }
   if (prompt.includes('[fake:no-credit]') && AUTH === 'apikey') {
     return failTurn('Quota exceeded. Check your plan and billing details.', { code: 'insufficient_quota', type: 'insufficient_quota' });
   }
