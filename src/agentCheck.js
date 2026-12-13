@@ -1,19 +1,39 @@
 // Run subscription adapters directly. No project, runner, memory server or billing key.
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, TMP_DIR } from './paths.js';
 import { accountsFor, extraAccountHome, isResting, refreshAccountStatus } from './accounts.js';
 import { agentHold } from './availability.js';
+import { AGENTS } from './projects.js';
+import { codexCommand, codexEnv } from './agents/codexInfo.js';
+import { kimiCommand, kimiEnv } from './agents/kimiInfo.js';
+import { antigravityCommand, antigravityEnv } from './agents/antigravityInfo.js';
 import { runCodexConversation } from './agents/codex.js';
 import { runKimiConversation } from './agents/kimi.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
 
 const adapters = new Map([
-  ['codex', runCodexConversation],
-  ['kimi', runKimiConversation],
-  ['antigravity', runAntigravityConversation],
+  ['codex', { command: codexCommand, env: codexEnv, run: runCodexConversation }],
+  ['kimi', { command: kimiCommand, env: kimiEnv, run: runKimiConversation }],
+  ['antigravity', { command: antigravityCommand, env: antigravityEnv, run: runAntigravityConversation }],
 ]);
 const file = path.join(DATA_DIR, 'agent-checked.json');
+
+// Avoid opening ACP sessions and probing logins for unchanged binaries.
+async function programVersion(adapter) {
+  const cmd = adapter.command();
+  if (!cmd) return null;
+  try {
+    const { stdout, stderr } = await promisify(execFile)(cmd.command, [...cmd.args, '--version'], {
+      env: adapter.env(), cwd: TMP_DIR, timeout: 15_000, windowsHide: true,
+    });
+    return `${stdout}\n${stderr}`.match(/\bv?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?\b/)?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function readVersions() {
   try {
@@ -42,7 +62,7 @@ async function session(agent, home) {
     ctx.abort.abort();
   }, 120_000);
   try {
-    const result = await adapters.get(agent)({
+    const result = await adapters.get(agent).run({
       ctx, checkOnly: true, home, folder, prompt: 'Reply with exactly: OK',
       limits: { maxTurns: 3, maxMinutes: 2 }, log() {}, onTurnEnd: () => null,
     });
@@ -60,6 +80,8 @@ async function check(agent, changed) {
   const hold = agentHold(agent);
   if (hold && (hold.until == null || hold.until > Date.now())) return 'skipped (held)';
   const previous = readVersions()[agent];
+  const version = changed && previous ? await programVersion(adapters.get(agent)) : null;
+  if (version && previous === version) return 'skipped (version unchanged)';
   let reason = 'skipped (not signed in)';
   for (const account of accountsFor(agent)) {
     if (isResting(account)) {
@@ -73,9 +95,10 @@ async function check(agent, changed) {
       }
       continue;
     }
-    if (changed && status.version && previous === status.version) return 'skipped (version unchanged)';
+    const current = version ?? status.version;
+    if (changed && current && previous === current) return 'skipped (version unchanged)';
     const result = await session(agent, extraAccountHome(account));
-    if (result === 'OK' && status.version) record(agent, status.version);
+    if (result === 'OK' && current) record(agent, current);
     return result;
   }
   return reason;
@@ -98,7 +121,7 @@ export async function checkAgents(args) {
       // Never print raw CLI output, login details or paths in deploy logs.
       result = 'failed (could not complete check)';
     }
-    console.log(`${agent === 'codex' ? 'ChatGPT' : agent}: ${result}`);
+    console.log(`${AGENTS[agent].label}: ${result}`);
     if (result.startsWith('failed')) exit = 1;
     else if (result === 'OK' && exit === 2) exit = 0;
   }

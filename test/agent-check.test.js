@@ -35,7 +35,7 @@ test('first changed check uses all three real adapters without any app history, 
   const counts = () => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
     .map(({ name }) => [name, db.prepare(`SELECT count(*) AS n FROM "${name}"`).get().n]);
   const before = counts();
-  assert.equal(cli(['--changed'], 0), 'ChatGPT: OK\nkimi: OK\nantigravity: OK');
+  assert.equal(cli(['--changed'], 0), 'ChatGPT: OK\nKimi: OK\nAntigravity: OK');
   assert.deepEqual(counts(), before);
   assert.deepEqual(saved(), { codex: '0.172.0', kimi: '2.8.1', antigravity: '1.5.23' });
   assert.deepEqual(fs.readdirSync(process.env.RUNNER_PROJECTS_DIR), []);
@@ -47,7 +47,9 @@ test('first changed check uses all three real adapters without any app history, 
 });
 
 test('unchanged versions skip and a failing update keeps the prior successful version', () => {
+  const before = fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8');
   assert.match(cli(['--changed'], 2), /unchanged/);
+  assert.equal(fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8'), before, 'even the login probe was skipped');
   fs.writeFileSync(file, JSON.stringify({ ...saved(), codex: 'old' }));
   assert.match(cli(['--changed', 'chatgpt'], 1, { FAKE_CODEX_EXEC_AUTH: '0' }), /failed/);
   assert.equal(saved().codex, 'old');
