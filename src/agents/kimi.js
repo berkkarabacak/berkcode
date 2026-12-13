@@ -5,7 +5,7 @@ import { kimiUsageLimit } from './usageLimit.js';
 import { kimiRecord, kimiTurnTrouble } from './kimiRecord.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import {
-  ACP_CLIENT_CAPABILITIES, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
+  initializeKimi, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
 } from './kimiInfo.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER } from '../memoryTools.js';
@@ -244,6 +244,7 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
       out.interruptedSteps = stepsThisTurn;
       return;
     }
+    if (checkOnly && err?.probeFailure) out.checkFailure = err.probeFailure;
     const e = explainKimiError(err, out.model);
     out.error = e.text;
     out.fatal = e.fatal;
@@ -338,7 +339,7 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
   };
 
   try {
-    await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 60_000);
+    await initializeKimi(rpc, 60_000);
 
     let configOptions = null;
     if (resumeId) {

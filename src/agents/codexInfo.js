@@ -1,6 +1,7 @@
 // Finds OpenAI's Codex CLI and checks that it is ready: installed, signed in with a ChatGPT account (then it is the
 // "ChatGPT" agent, covered by the ChatGPT subscription), and which models it offers. The check talks to
 // "codex app-server" without starting a conversation, so it uses none of the subscription's quota.
+import { checkFailure } from './checkFailure.js';
 import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -330,7 +331,7 @@ async function check(home, apiKey) {
   } catch (err) {
     const signedIn = await loginStatus(cmd, env, apiKey);
     if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : notLoggedIn };
-    return { ...base, loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
+    return { ...base, probeFailure: checkFailure(err), loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
   }
 }
 

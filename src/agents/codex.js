@@ -2,6 +2,7 @@
 // account, so the work is covered by the ChatGPT subscription. Each prompt is one "codex exec" process; follow-up
 // messages continue the same Codex thread with "codex exec resume <thread>". The project memory is attached as an MCP
 // server over HTTP (src/mcpHttp.js), and the app's standing rules go in as developer instructions.
+import { checkFailure } from './checkFailure.js';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -289,7 +290,9 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
         let ev;
         try {
           ev = JSON.parse(line);
+          if (!ev || typeof ev.type !== 'string') throw new Error('Invalid event');
         } catch {
+          turn.invalidEvent = true;
           return;
         }
         // Stopped by the app: what it still reports while it ends is not shown (nor counted).
@@ -465,6 +468,10 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
       const billing = apiKey ? `about $${(out.costTotal ?? 0).toFixed(6)} from your OpenAI credits` : 'included in your ChatGPT subscription';
       log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · ${billing}`);
       if (outcome === 'error') {
+        if (checkOnly) {
+          out.checkFailure = checkFailure(problemOf(turn));
+          if (out.checkFailure === 'inconclusive' && (turn.invalidEvent || turn.code === 0)) out.checkFailure = 'unreadable events';
+        }
         fail(problemOf(turn), usageLimit);
         break;
       }

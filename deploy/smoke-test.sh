@@ -104,7 +104,7 @@ else
   echo "SKIP  signing in: $PASSWORD_FILE cannot be read here (run as root on the server, or set PASSWORD_FILE)"
 fi
 
-if [ "${BASE%/}" = "http://127.0.0.1:${PORT:-4280}" ]; then
+if [ "${SKIP_AGENT_CHECK:-0}" != 1 ] && [ "${BASE%/}" = "http://127.0.0.1:${PORT:-4280}" ]; then
   result=0
   docker exec "${NAME:-agent-runner}" node src/cli.js agent-check --changed || result=$?
   case "$result" in

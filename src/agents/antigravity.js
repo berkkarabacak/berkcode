@@ -1,4 +1,5 @@
 // Drives Antigravity over ACP and attaches project memory for the lifetime of the run.
+import { checkFailure } from './checkFailure.js';
 import { stripVTControlCharacters } from 'node:util';
 import {
   ANTIGRAVITY_MISSING, ANTIGRAVITY_SIGN_IN, antigravityCommand, antigravityHome,
@@ -145,6 +146,7 @@ export async function runAntigravityConversation({
 
   function fail(err, usageLimit = antigravityUsageLimit(err)) {
     if (usageLimit) {
+      if (checkOnly && err) out.checkFailure = checkFailure(err);
       out.usageLimit = usageLimit;
       out.interruptedSteps = steps;
     } else if (isAntigravityAuthError(err)) {
@@ -263,6 +265,7 @@ export async function runAntigravityConversation({
   } catch (err) {
     flush();
     out.outcomes.push(ctx.stopReason ? 'cancelled' : 'error');
+    if (checkOnly) out.checkFailure = checkFailure(err, Boolean(connection && !caps));
     if (!ctx.stopReason) fail(err);
   } finally {
     clearInterval(flushTimer);

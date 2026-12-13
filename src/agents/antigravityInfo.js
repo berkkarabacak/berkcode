@@ -1,3 +1,4 @@
+import { checkFailure } from './checkFailure.js';
 import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -214,7 +215,7 @@ async function check(home = antigravityHome()) {
       preferredModel: preferredAntigravityModel(model), defaultEffort: thinking?.currentValue ?? null, message: 'Ready.' };
   } catch (err) {
     return isAntigravityAuthError(err) ? status : {
-      ...status, message: 'Antigravity sign-in could not be checked. Check the CLI installation and press Check again.',
+      ...status, probeFailure: checkFailure(err, Boolean(connection && !caps)), message: 'Antigravity sign-in could not be checked. Check the CLI installation and press Check again.',
     };
   } finally {
     if (connection) await closeAntigravity(connection, caps, sessionId, { quick: true });

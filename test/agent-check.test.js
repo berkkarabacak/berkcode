@@ -51,11 +51,27 @@ test('unchanged versions skip and a failing update keeps the prior successful ve
   assert.match(cli(['--changed'], 2), /unchanged/);
   assert.equal(fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8'), before, 'even the login probe was skipped');
   fs.writeFileSync(file, JSON.stringify({ ...saved(), codex: 'old' }));
-  assert.match(cli(['--changed', 'chatgpt'], 1, { FAKE_CODEX_EXEC_AUTH: '0' }), /failed/);
+  assert.match(cli(['--changed', 'chatgpt'], 1, { FAKE_CHECK_ERROR: 'The model is not supported on this plan' }), /failed/);
   assert.equal(saved().codex, 'old');
   assert.match(cli(['--changed', 'codex'], 0), /OK/);
   assert.equal(saved().codex, '0.172.0');
   assert.match(cli(['codex'], 0), /OK/);
+});
+
+test('provider problems retry once, bad events and configuration fail, tolerant OK succeeds', () => {
+  const count = () => fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8').match(/"command":"exec"/g).length;
+  const before = count();
+  assert.match(cli(['codex'], 2, { FAKE_CHECK_ERROR: '503 overloaded' }), /temporary/);
+  assert.equal(count(), before + 2);
+  assert.match(cli(['codex'], 1, { FAKE_CHECK_ERROR: 'unknown config key' }), /failed/);
+  assert.match(cli(['codex'], 1, { FAKE_CHECK_BAD_JSON: '1' }), /unreadable events/);
+  assert.match(cli(['codex'], 0, { FAKE_CHECK_REPLY: '**ok!**' }), /OK/);
+  assert.match(cli(['codex'], 2, { FAKE_CHECK_VERSION: 'unreadable' }), /warning/);
+  assert.equal(count(), before + 5);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.match(cli(['codex'], 0), /warning/);
+  fs.rmdirSync(file);
 });
 
 test('signed-out, paid and resting agents never run', () => {
@@ -63,5 +79,7 @@ test('signed-out, paid and resting agents never run', () => {
   assert.match(cli(['codex'], 2, { FAKE_CODEX_AUTH: 'apikey' }), /not signed in/);
   assert.equal(cli(['claude', 'openai', 'openrouter'], 2), '');
   db.prepare("UPDATE agent_accounts SET rest_until = ? WHERE agent = 'codex'").run(Date.now() + 60_000);
+  assert.match(cli(['codex'], 2), /out of usage/);
+  db.prepare("UPDATE agent_accounts SET rest_until = ? WHERE agent = 'codex'").run(Date.now() - 10_000);
   assert.match(cli(['codex'], 2), /out of usage/);
 });

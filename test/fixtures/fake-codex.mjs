@@ -274,7 +274,9 @@ async function exec() {
   }
 
   if (prompt === 'Reply with exactly: OK') {
-    message(memoryUrl() ? 'Memory is connected' : 'OK');
+    if (process.env.FAKE_CHECK_ERROR) return failTurn(process.env.FAKE_CHECK_ERROR);
+    if (process.env.FAKE_CHECK_BAD_JSON) return process.stdout.write('broken JSON\n');
+    message(memoryUrl() ? 'Memory is connected' : process.env.FAKE_CHECK_REPLY ?? 'OK');
     return completedFor(prompt);
   }
   if (prompt.includes('[fake:no-credit]') && AUTH === 'apikey') {
@@ -370,7 +372,7 @@ async function exec() {
 
 const command0 = positionals[0];
 if (flags['--version'] || flags['-V']) {
-  process.stdout.write('codex-cli 0.172.0\n');
+  process.stdout.write(process.env.FAKE_CHECK_VERSION ?? 'codex-cli 0.172.0\n');
 } else if (command0 === 'app-server') {
   appServer();
 } else if (command0 === 'login' && positionals[1] === 'status') {

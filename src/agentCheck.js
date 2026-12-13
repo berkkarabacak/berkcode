@@ -4,8 +4,9 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, TMP_DIR } from './paths.js';
-import { accountsFor, extraAccountHome, isResting, refreshAccountStatus } from './accounts.js';
-import { agentHold } from './availability.js';
+import { accountsFor, extraAccountHome, getAccount, refreshAccountStatus } from './accounts.js';
+import { checkFailure } from './agents/checkFailure.js';
+import { agentAvailability, agentHold } from './availability.js';
 import { AGENTS } from './projects.js';
 import { codexCommand, codexEnv } from './agents/codexInfo.js';
 import { kimiCommand, kimiEnv } from './agents/kimiInfo.js';
@@ -24,13 +25,14 @@ const file = path.join(DATA_DIR, 'agent-checked.json');
 // Avoid opening ACP sessions and probing logins for unchanged binaries.
 async function programVersion(adapter) {
   const cmd = adapter.command();
-  if (!cmd) return null;
+  if (!cmd) throw new Error('Program not installed');
   try {
     const { stdout, stderr } = await promisify(execFile)(cmd.command, [...cmd.args, '--version'], {
       env: adapter.env(), cwd: TMP_DIR, timeout: 15_000, windowsHide: true,
     });
     return `${stdout}\n${stderr}`.match(/\bv?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?\b/)?.[0] ?? null;
-  } catch {
+  } catch (error) {
+    if (['EACCES', 'ENOENT', 'ENOEXEC'].includes(error.code)) throw error;
     return null;
   }
 }
@@ -66,40 +68,57 @@ async function session(agent, home) {
       ctx, checkOnly: true, home, folder, prompt: 'Reply with exactly: OK',
       limits: { maxTurns: 3, maxMinutes: 2 }, log() {}, onTurnEnd: () => null,
     });
-    if (result.usageLimit) return 'skipped (out of usage)';
-    if (ctx.stopReason) return 'failed (timed out)';
-    if (result.outcomes[0] !== 'success' || result.error) return 'failed (session error)';
-    return result.summary?.trim() === 'OK' ? 'OK' : 'failed (expected OK)';
+    if (ctx.stopReason) return 'temporary';
+    if (result.outcomes[0] === 'success' && !result.error) {
+      return /^\W*ok\W*$/i.test(result.summary ?? '') ? 'OK' : 'inconclusive';
+    }
+    const failure = result.checkFailure ?? checkFailure(result.error);
+    return result.usageLimit && failure !== 'temporary' ? 'out of usage' : failure;
+  } catch (error) {
+    return checkFailure(error);
   } finally {
     clearTimeout(timer);
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
+function outcome(reason) {
+  if (reason === 'temporary') return 'skipped (temporary provider problem)';
+  if (reason === 'inconclusive') return 'skipped (inconclusive check)';
+  if (reason === 'out of usage') return 'skipped (out of usage)';
+  return `failed (${reason})`;
+}
+
 async function check(agent, changed) {
   const hold = agentHold(agent);
   if (hold && (hold.until == null || hold.until > Date.now())) return 'skipped (held)';
-  const previous = readVersions()[agent];
-  const version = changed && previous ? await programVersion(adapters.get(agent)) : null;
-  if (version && previous === version) return 'skipped (version unchanged)';
+  // A real successful session clears the rest marker. A deploy must never be its first trial.
+  const available = account => agentAvailability(agent).available && getAccount(agent, account.id)?.rest_until === null;
+  const accounts = accountsFor(agent).filter(available);
+  if (!accounts.length) return outcome('out of usage');
+  const version = await programVersion(adapters.get(agent));
+  if (!version) return 'warning (unreadable version, skipped)';
+  if (changed && readVersions()[agent] === version) return 'skipped (version unchanged)';
   let reason = 'skipped (not signed in)';
-  for (const account of accountsFor(agent)) {
-    if (isResting(account)) {
-      reason = 'skipped (out of usage)';
+  for (const account of accounts) {
+    let status = await refreshAccountStatus(account);
+    if (status.probeFailure === 'temporary') status = await refreshAccountStatus(account);
+    if (status.probeFailure) {
+      reason = outcome(status.probeFailure);
+      if (reason.startsWith('failed')) return reason;
       continue;
     }
-    const status = await refreshAccountStatus(account);
-    if (!status.loggedIn) {
-      if (/did not respond|could not be checked/i.test(status.message) || (!status.installed && previous)) {
-        return 'failed (program or sign-in check failed)';
-      }
-      continue;
+    if (!status.loggedIn || !available(account)) continue;
+    const home = extraAccountHome(account);
+    let result = await session(agent, home);
+    if (result === 'temporary' && available(account)) result = await session(agent, home);
+    if (result !== 'OK') return outcome(result);
+    try {
+      record(agent, version);
+    } catch {
+      return 'OK (warning: could not save version)';
     }
-    const current = version ?? status.version;
-    if (changed && current && previous === current) return 'skipped (version unchanged)';
-    const result = await session(agent, extraAccountHome(account));
-    if (result === 'OK' && current) record(agent, current);
-    return result;
+    return 'OK';
   }
   return reason;
 }
@@ -117,13 +136,13 @@ export async function checkAgents(args) {
     let result;
     try {
       result = await check(agent, args.includes('--changed'));
-    } catch {
+    } catch (error) {
       // Never print raw CLI output, login details or paths in deploy logs.
-      result = 'failed (could not complete check)';
+      result = outcome(checkFailure(error));
     }
     console.log(`${AGENTS[agent].label}: ${result}`);
     if (result.startsWith('failed')) exit = 1;
-    else if (result === 'OK' && exit === 2) exit = 0;
+    else if (result.startsWith('OK') && exit === 2) exit = 0;
   }
   return exit;
 }
