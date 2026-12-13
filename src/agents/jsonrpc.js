@@ -15,7 +15,7 @@ export class JsonRpcConnection {
     this.closed = false;
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stdout }).on('line', (line) => this.#onLine(line));
-    child.on('exit', (code, signal) => this.#fail(new Error(`${this.name} stopped (exit code ${code ?? signal}).`)));
+    child.on('exit', (code, signal) => this.#fail(new Error(this.invalidEvent ? 'Invalid JSON events' : `${this.name} stopped (exit code ${code ?? signal}).`)));
     child.on('error', (err) => this.#fail(err));
   }
 

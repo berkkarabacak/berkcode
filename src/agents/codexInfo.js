@@ -330,7 +330,7 @@ async function check(home, apiKey) {
     return { ...base, loggedIn: false, models, preferredModel, message };
   } catch (err) {
     const signedIn = await loginStatus(cmd, env, apiKey);
-    if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : notLoggedIn };
+    if (signedIn !== null) return { ...base, ...(checkFailure(err) === 'temporary' && { probeFailure: 'temporary' }), loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : notLoggedIn };
     return { ...base, probeFailure: checkFailure(err), loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
   }
 }

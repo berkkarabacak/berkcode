@@ -145,8 +145,8 @@ export async function runAntigravityConversation({
   }, 1000);
 
   function fail(err, usageLimit = antigravityUsageLimit(err)) {
+    if (checkOnly && err) out.checkFailure = checkFailure(err);
     if (usageLimit) {
-      if (checkOnly && err) out.checkFailure = checkFailure(err);
       out.usageLimit = usageLimit;
       out.interruptedSteps = steps;
     } else if (isAntigravityAuthError(err)) {
@@ -252,7 +252,7 @@ export async function runAntigravityConversation({
         failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';
       out.outcomes.push(outcome);
       if (outcome === 'error') {
-        if (failure || usageLimit) fail(failure, usageLimit);
+        if (failure || usageLimit) fail(failure ?? response, usageLimit);
         else {
           out.error = `Antigravity ended the turn (${diagnostic(response?.stopReason ?? 'unknown reason')}).`;
           includeStderr = true;

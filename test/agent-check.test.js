@@ -74,6 +74,13 @@ test('provider problems retry once, bad events and configuration fail, tolerant 
   fs.rmdirSync(file);
 });
 
+test('ACP protocol failures and plan refusals differ from temporary provider failures', () => {
+  assert.match(cli(['kimi'], 1, { FAKE_CHECK_HANDSHAKE: 'Unsupported ACP version' }), /ACP handshake failed/);
+  assert.match(cli(['kimi'], 2, { FAKE_CHECK_HANDSHAKE: 'network timeout' }), /temporary/);
+  assert.match(cli(['kimi'], 2, { FAKE_CHECK_ERROR: 'HTTP 429' }), /temporary/);
+  assert.match(cli(['kimi'], 1, { FAKE_CHECK_ERROR: 'Your plan does not support this model' }), /model refused/);
+});
+
 test('signed-out, paid and resting agents never run', () => {
   assert.match(cli(['codex', 'kimi'], 2, { FAKE_CODEX_AUTH: '0', FAKE_KIMI_AUTH: '1' }), /not signed in/);
   assert.match(cli(['codex'], 2, { FAKE_CODEX_AUTH: 'apikey' }), /not signed in/);

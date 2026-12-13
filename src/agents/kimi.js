@@ -1,6 +1,7 @@
 // Runs one Kimi session by driving Kimi Code CLI in ACP mode ("kimi acp"), using the owner's Kimi subscription.
 // The project memory is attached to the session as an MCP server over HTTP (see src/mcpHttp.js).
 import { spawn } from 'node:child_process';
+import { checkFailure } from './checkFailure.js';
 import { kimiUsageLimit } from './usageLimit.js';
 import { kimiRecord, kimiTurnTrouble } from './kimiRecord.js';
 import { JsonRpcConnection } from './jsonrpc.js';
@@ -239,17 +240,18 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
     return tail ? `\n${redact(tail.split('\n').slice(-3).join('\n'))}` : '';
   };
   const fail = (err, usageLimit = kimiUsageLimit(err)) => {
+    if (checkOnly && err) out.checkFailure = err.probeFailure ?? checkFailure(err);
     if (usageLimit) {
       out.usageLimit = usageLimit;
       out.interruptedSteps = stepsThisTurn;
       return;
     }
-    if (checkOnly && err?.probeFailure) out.checkFailure = err.probeFailure;
     const e = explainKimiError(err, out.model);
     out.error = e.text;
     out.fatal = e.fatal;
     if (e.code === 'auth') invalidateKimiStatus(home);
     if (e.code === 'error') out.error += errorTail();
+    if (checkOnly && out.checkFailure === 'inconclusive') out.checkFailure = checkFailure(out.error);
   };
   /**
    * Kimi Code CLI quit by itself (the app did not stop it) during a prompt. `taken`: Kimi had started on it. A message
@@ -417,7 +419,7 @@ export async function runKimiConversation({ ctx, checkOnly = false, projectId, f
       if (usageLimit && !forcedLimit && !ctx.stopReason) {
         flush();
         out.outcomes.push('error');
-        fail(null, usageLimit);
+        fail(response, usageLimit);
         break;
       }
       // Kimi may carry on by itself in a new turn; only judge the session once it has gone quiet.

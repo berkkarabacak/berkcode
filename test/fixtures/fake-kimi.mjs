@@ -242,6 +242,7 @@ async function work(params, prompted) {
   const state = loadState();
   const session = state.sessions[params.sessionId];
   if (prompted === 'Reply with exactly: OK') {
+    if (process.env.FAKE_CHECK_ERROR) throw new Error(process.env.FAKE_CHECK_ERROR);
     const text = session.mcpUrl ? 'Memory is connected' : 'OK';
     update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
     return { stopReason: 'end_turn' };
@@ -406,6 +407,7 @@ async function handle(msg) {
   const { method, params } = msg;
   switch (method) {
     case 'initialize':
+      if (process.env.FAKE_CHECK_HANDSHAKE) throw new Error(process.env.FAKE_CHECK_HANDSHAKE);
       return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version } };
     case 'session/new': {
       if (process.env.FAKE_KIMI_AUTH === '1' && !fakeLoginReady(home)) throw Object.assign(new Error('Authentication required'), { code: -32000 });
