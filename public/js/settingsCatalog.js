@@ -10,7 +10,7 @@ const subscriptionRows = [
   row('sign-in', 'Sign-in status', '', { keywords: 'login plan ready account authentication' }),
   // feat/agent-stand-in
   row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'usage limit resting out of usage turn back on' }),
-  row('default-model', 'Default model', 'Used for new projects.'),
+  row('default-model', 'Default model', 'Used for projects without their own model.'),
   row('agent-setup', 'Set up the agent', '', { keywords: 'install login sign-in command terminal' }),
   row('accounts', 'Accounts', 'Ready, signed out and resting accounts.'),
   row('add-account', 'Add account', 'Set up another subscription account.'),
@@ -67,7 +67,7 @@ export const SETTINGS_PAGES = {
     title: 'Claude', subtitle: 'Manage your Anthropic API key and spending limits.', agent: 'claude',
     rows: [
       row('api-key', 'Claude API key', 'Manage the key that pays for Claude runs.', { keywords: 'anthropic console test replace' }),
-      row('default-model', 'Default model', 'Used for new Claude projects.'),
+      row('default-model', 'Default model', 'Used for projects without their own model.'),
       row('run-budget', 'Budget per run', '0 means no per-run limit. The monthly cap still applies.', { keywords: 'USD cost' }),
       // feat/agent-stand-in
       row('availability', 'Availability', 'Whether new work can use this agent now.', { keywords: 'credit cap out of credit turn back on' }),

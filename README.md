@@ -32,6 +32,8 @@ Older Gemini projects can still be opened, renamed and deleted, including after 
 | Limits per session | Steps and time | Steps and time | Steps and time | Steps, time and money | Steps, time and money | Steps, time and money |
 | Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
+ChatGPT, OpenAI API, Kimi and Antigravity follow the program’s default model and choose a newer version only within the same family and variant. A project’s own model takes priority while it is available.
+
 All agents share the same project memory system. Each session reads what earlier sessions recorded and writes down what it did.
 
 Open Settings → **ChatGPT**, **Kimi** or **Antigravity** and press **Sign in** for Main or for an extra account in the Accounts list. Open the link in the sign-in panel. ChatGPT and Kimi show a one-time code to enter on the provider's page. For Antigravity, paste Google's authorization code or the full callback URL into the app and press **Done**.

@@ -8,7 +8,7 @@ import { bindInstantSetting } from '../public/js/settingsUi.js';
 import { showAccountSettings } from '../public/js/accounts.js';
 import { mainAccountHtml, setupRows, statusRows } from '../public/js/subscriptionSettings.js';
 import { wireCredential } from '../public/js/credentialSettings.js';
-import { wireTaskLevelSettings } from '../public/js/taskLevelSettings.js';
+import { taskLevelsPage, wireTaskLevelSettings } from '../public/js/taskLevelSettings.js';
 import { DEFAULT_TASK_LEVELS } from '../public/js/taskLevels.js';
 
 const desktop = { settings: {}, trayAvailable: true, canRestart: true, port: 4280, modelOptions: '<option>Default</option>' };
@@ -360,12 +360,23 @@ test("ChatGPT's installed version does not include the program path", () => {
   assert.doesNotMatch(html, /C:\\Tools\\codex\.exe/);
 });
 
-test('subscription pages explain how the newest model follows program updates', () => {
-  for (const [page, program] of Object.entries({ chatgpt: 'Codex CLI', kimi: 'Kimi Code CLI', antigravity: 'Antigravity CLI' })) {
+test('subscription pages describe the newest model available now', () => {
+  for (const page of ['chatgpt', 'kimi', 'antigravity']) {
     const html = statusRows(page, { installed: true, loggedIn: true, preferredModel: 'latest-model' });
-    assert.ok(html.includes('latest-model'));
-    assert.ok(html.includes(`Always the newest model. Subcrew updates the ${program} soon after a new release.`));
+    assert.ok(html.includes('Newest (now Latest Model)'));
+    assert.ok(html.includes(`Always the newest model this program offers.`));
   }
+});
+
+test('task levels show friendly model names for automatic and explicit choices', () => {
+  const settings = { default_model: 'claude-sonnet-5-5', claude_default_choice: 'newest-sonnet',
+    task_levels: JSON.stringify({ hard: { agent: 'claude' }, medium: { agent: 'codex', model: 'gpt-6.3-astra' } }) };
+  const html = taskLevelsPage({ settings });
+  assert.ok(html.includes('Newest (now Claude Sonnet 5.5)'));
+  assert.ok(html.includes('>GPT-6.3 Astra</option>'));
+  assert.doesNotMatch(html, /newest-sonnet|>gpt-6|claude-sonnet-/);
+  settings.claude_default_choice = settings.default_model;
+  assert.ok(taskLevelsPage({ settings }).includes('Default (Claude Sonnet 5.5)'));
 });
 
 test('uninstalled CLIs show installation without sign-in controls in status or account rows', async (t) => {

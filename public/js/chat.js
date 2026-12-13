@@ -9,6 +9,7 @@ import { answeredNote, onStandIn, ownAgent, waitsForAgent } from './availability
 import { CONTINUE_PLAN_MESSAGE } from './idle.js';
 // feat/activity-log: step durations, a group's tool time and the live working line.
 import { logStepKind, stepTime, stepTimesOf, stepTimeText, stepsTimeSuffix, workingStepText } from './activity.js';
+import { modelLabel, modelName } from './modelLabels.js';
 import { DRAFT_PREFIX, mayKeepDrafts } from './drafts.js';
 
 /** Log entries that are the agent's working steps; they are folded into an expandable summary. */
@@ -175,8 +176,12 @@ export function composerChoicesHtml(project, info = null) {
   const models = (info?.models ?? []).filter((m) => m?.id);
   const current = project.model || project.limits?.model || info?.preferredModel || info?.default_model || models[0]?.id || '';
   if (current && !models.some((m) => m.id === current)) models.unshift({ id: current });
-  const options = models.map((m) => `<option value="${esc(m.id)}"${m.id === current ? ' selected' : ''}>${esc(modelDisplayName(project.agent, m))}</option>`);
-  if (!current) options.unshift(`<option value="" selected>${esc(agentLabel(project.agent))} default</option>`);
+  const options = models.map((m) => `<option value="${esc(m.id)}"${(project.agent === 'openrouter' || project.model) && m.id === current ? ' selected' : ''}>${esc(modelDisplayName(project.agent, m))}</option>`);
+  if (project.agent !== 'openrouter') {
+    const automatic = info?.preferredModel || info?.default_model || (!project.model && current);
+    const label = modelLabel(modelName(models, automatic), info?.claude_default_choice);
+    options.unshift(`<option value=""${project.model ? '' : ' selected'}>${esc(label)}</option>`);
+  } else if (!current) options.unshift(`<option value="" selected>${esc(agentLabel(project.agent))} default</option>`);
   const effort = effortDetails(project, info, current);
   // feat/agent-stand-in: the choices are for the project's own agent; another agent standing in keeps its own.
   const away = onStandIn(project);
@@ -774,11 +779,11 @@ async function loadComposerChoices() {
     let info;
     if (project.agent === 'claude') {
       state.models ??= await api('GET', '/api/models');
-      info = { ...state.models, default_model: state.settings?.default_model };
+      info = { ...state.models, default_model: state.settings?.default_model, claude_default_choice: state.settings?.claude_default_choice };
     } else if (project.agent === 'openrouter') {
       info = await api('GET', '/api/agents/openrouter/models');
     } else {
-      const data = await api('GET', `/api/agents?agent=${encodeURIComponent(project.agent)}`);
+      const data = await api('GET', project.agent === 'openai' ? '/api/agents' : `/api/agents?agent=${encodeURIComponent(project.agent)}`);
       info = data?.[project.agent] ?? null;
     }
     if (view !== shown) return;

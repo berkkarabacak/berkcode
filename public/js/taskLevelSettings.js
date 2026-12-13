@@ -1,4 +1,5 @@
 import { $, $$, api, esc } from './util.js';
+import { modelLabel, modelName } from './modelLabels.js';
 import { AGENTS, EFFORTS, EFFORT_LABELS } from './agents.js';
 import { agentStatusHtml } from './newProject.js';
 import { openRouterModelHtml, wireOpenRouterModel } from './openrouter.js';
@@ -13,7 +14,6 @@ const option = (value, label, selected) =>
 const agentOptions = (current, exclude) =>
   AGENTS.filter(({ id }) => id !== exclude).map(({ id, label }) => option(id, label, current)).join('');
 
-const defaultLabel = (value) => value ? `Default (${value})` : 'Default';
 function defaultEffortLabel(agent, status, model) {
   const label = EFFORT_LABELS[agent]?.[taskDefaultEffort(agent, status, model)];
   return label ? `Default: ${label.split(' (')[0]}` : 'Default';
@@ -27,9 +27,9 @@ function modelControls(level, { agent, model, effort }, status) {
   if (agent === 'openrouter') return openRouterModelHtml(model, `${prefix}-model`);
   const models = status?.models ?? [];
   const defaultModel = taskDefaultModel(status);
-  const modelOptions = option('', defaultLabel(defaultModel), model) +
-    (model && !models.some(({ id }) => id === model) ? option(model, model, model) : '') +
-    models.map(({ id, name, display_name }) => option(id, name || display_name || id, model)).join('');
+  const modelOptions = option('', modelLabel(modelName(models, defaultModel), status?.claude_default_choice), model) +
+    (model && !models.some(({ id }) => id === model) ? option(model, modelName(models, model), model) : '') +
+    models.map(({ id }) => option(id, modelName(models, id), model)).join('');
   const efforts = EFFORTS[agent];
   const offered = agent === 'antigravity' ? status?.thinkingLevels : null;
   const choices = [...(offered ?? efforts?.options.map((id) => ({ id, name: EFFORT_LABELS[agent][id] })) ?? [])];
@@ -52,7 +52,7 @@ export function taskLevelsPage({ settings }) {
       control: `<div class="task-level-controls" data-task-level="${level}">
         <label for="task-${level}-agent">Agent</label>
         <select id="task-${level}-agent" name="agent" aria-describedby="setting-${level}-description">${agentOptions(entry.agent)}</select>
-        <div data-task-options>${modelControls(level, entry, entry.agent === 'claude' ? { default_model: settings.default_model } : null)}</div>
+        <div data-task-options>${modelControls(level, entry, entry.agent === 'claude' ? settings : null)}</div>
         <div class="small task-level-readiness" data-task-readiness>${agentStatusHtml(entry.agent)}</div>
         <div class="small task-level-now" data-task-now="${level}" role="status"></div>
       </div>`,
@@ -79,7 +79,7 @@ export function wireTaskLevelSettings(root, { settings, loadTaskAgents, saveSett
   const showModels = (level) => {
     const { agent } = levels[level];
     const box = $('[data-task-options]', controls(level));
-    const status = info?.[agent] ?? (agent === 'claude' ? { default_model: settings.default_model } : null);
+    const status = agent === 'claude' ? { ...settings, ...info?.claude } : info?.[agent];
     box.innerHTML = modelControls(level, levels[level], status);
     wireOpenRouterModel(box);
   };

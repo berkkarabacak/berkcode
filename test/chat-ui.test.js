@@ -29,7 +29,7 @@ function choiceRoot(model, effort = null) {
 
 function optionValues(html, id) {
   const select = html.match(new RegExp(`<select id="${id}"[\\s\\S]*?<\\/select>`))?.[0] ?? '';
-  return [...select.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+  return [...select.matchAll(/<option value="([^"]*)"/g)].map((match) => match[1]);
 }
 
 const kimi = {
@@ -47,9 +47,15 @@ const kimiInfo = {
   ],
 };
 
+test('the automatic model chip names the current model without pinning it', () => {
+  const html = composerChoicesHtml({ ...kimi, model: null }, kimiInfo);
+  assert.ok(html.includes('<option value="" selected>Newest (now K3.1 Pro)</option>'));
+  assert.doesNotMatch(html, /k3\.1-pro" selected/);
+});
+
 test('the model chip lists the agent models and a change saves the project model', async (t) => {
   const html = composerChoicesHtml(kimi, kimiInfo);
-  assert.deepEqual(optionValues(html, 'composer-model'), ['kimi-code/k3.1-pro', 'kimi-code/k2.5']);
+  assert.deepEqual(optionValues(html, 'composer-model'), ['', 'kimi-code/k3.1-pro', 'kimi-code/k2.5']);
   assert.match(html, /<option value="kimi-code\/k3\.1-pro" selected>k3\.1-pro<\/option>/);
 
   const model = choice(kimi.model);
