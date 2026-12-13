@@ -47,12 +47,15 @@ inside="$(docker exec agent-runner node -e "fetch('http://127.0.0.1:4280/mcp/x',
 check "the memory service answers agents inside the container" yes "$(case "$inside" in *'not valid'*) echo yes ;; *) echo no ;; esac)"
 
 echo "== Real CLI compatibility without credentials or network access"
-if ! docker run --rm -i --network none --tmpfs /data:uid=10001,gid=10001,mode=700 \
+if ! timeout 300 docker run --rm -i --network none --tmpfs /data:uid=10001,gid=10001,mode=700 \
   claude-agent-runner:latest node --input-type=module - <<'JS'
 import fs from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { codexExecArgs } from './src/agents/codex.js';
+import { codexBaseArgs } from './src/agents/codexInfo.js';
+import { assertSafetyFeatures } from './.github/codex-features.mjs';
+import { killTree } from './src/agents/processes.js';
 import { JsonRpcConnection } from './src/agents/jsonrpc.js';
 import { ACP_CLIENT_CAPABILITIES } from './src/agents/kimiInfo.js';
 import { openAntigravity, initializeAntigravity, closeAntigravity } from './src/agents/antigravityInfo.js';
@@ -71,7 +74,12 @@ assert.doesNotMatch(output, /unknown|--config|legacy|unrecognized|unexpected arg
 assert.match(output, /not logged in|codex login|missing (?:bearer|authentication|api key)|401 Unauthorized|network is unreachable|error sending request|connection (?:refused|failed)|dns error/i);
 console.log('OK    codex exec accepted the application settings');
 
-const kimi = spawn('kimi', ['acp'], { cwd: folder, stdio: ['pipe', 'pipe', 'inherit'] });
+const features = spawnSync('codex', [...codexBaseArgs(), 'features', 'list'], { cwd: folder, encoding: 'utf8', timeout: 20_000 });
+assert.equal(features.status, 0, 'Could not list Codex features');
+assertSafetyFeatures(features.stdout);
+console.log('OK    Codex safety switches are present and off');
+
+const kimi = spawn('kimi', ['acp'], { cwd: folder, detached: true, stdio: ['pipe', 'pipe', 'inherit'] });
 try {
   const rpc = new JsonRpcConnection(kimi);
   const init = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 30_000);
@@ -79,7 +87,7 @@ try {
   console.log('OK    kimi acp initialized');
 } finally {
   kimi.stdin.end();
-  kimi.kill();
+  killTree(kimi, { group: true });
 }
 const agy = openAntigravity({ command: 'agy', args: [] }, process.env.RUNNER_ANTIGRAVITY_HOME, folder);
 try {
@@ -98,7 +106,7 @@ echo "== A whole chat inside the image (stand-in for Kimi)"
 data="$(mktemp -d)"
 mkdir -p "$data/fake"
 sudo chown -R 10001:10001 "$data"
-docker run -d --name agent-runner-e2e -p 127.0.0.1:4281:4280 -v "$data:/data" -v "$PWD/test/fixtures:/fake:ro" \
+timeout 300 docker run -d --name agent-runner-e2e -p 127.0.0.1:4281:4280 -v "$data:/data" -v "$PWD/test/fixtures:/fake:ro" \
   -e RUNNER_PUBLIC_URL=https://agents.example.test -e RUNNER_KIMI_COMMAND='["node","/fake/fake-kimi.mjs"]' \
   -e FAKE_KIMI_STATE=/data/fake -e RUNNER_KIMI_QUIET_MS=800 \
   -e RUNNER_CODEX_COMMAND='["node","/fake/fake-codex.mjs"]' -e FAKE_CODEX_STATE=/data/fake claude-agent-runner:latest >/dev/null
