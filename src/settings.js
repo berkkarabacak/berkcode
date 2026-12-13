@@ -151,17 +151,23 @@ export function migrateSonnetDefault() {
 }
 
 // Shared with the deploy CLI. Keep this out of editable/exported settings.
-export function pauseNewWork(since = Date.now()) {
-  setStmt.run('update_pause', String(since));
+export function pauseNewWork(since = Date.now(), waitMinutes = 60) {
+  const minutes = Number.isSafeInteger(waitMinutes) ? Math.max(90, waitMinutes + 15) : 90;
+  transaction(() => {
+    setStmt.run('update_pause', String(Math.min(Date.now(), since)));
+    setStmt.run('update_pause_minutes', String(minutes));
+  }, 'IMMEDIATE');
 }
 
 export function resumeNewWork() {
-  db.prepare("DELETE FROM settings WHERE key = 'update_pause'").run();
+  db.prepare("DELETE FROM settings WHERE key IN ('update_pause', 'update_pause_minutes')").run();
 }
 
 export function pausedSince(now = Date.now()) {
-  const since = Number(getStmt.get('update_pause')?.value);
-  return now < since + 90 * 60_000 ? since : null;
+  const since = Math.min(now, Number(getStmt.get('update_pause')?.value));
+  if (!Number.isFinite(since)) return null;
+  const minutes = Number(getStmt.get('update_pause_minutes')?.value) || 90;
+  return now < since + minutes * 60_000 ? since : null;
 }
 
 export function getAllSettings() {

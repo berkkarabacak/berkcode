@@ -1,6 +1,6 @@
 import { Cron } from 'croner';
 import { listProjects, getProject, budgetPaused, AGENTS, projectRunBlock } from './projects.js';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, setSetting, pausedSince } from './settings.js';
 import { startRun, activeRunCount, releaseWaitingForAgent, projectFolderBusy } from './runner.js';
 import { emit } from './events.js';
 import { db, checkpoint } from './db.js';
@@ -102,10 +102,28 @@ export function nextRunFor(project) {
   }
 }
 
-function fire(projectId) {
+// Store one due date per project so the replacement container can pick it up.
+const dayOf = (project, at) => new Intl.DateTimeFormat('en-CA', { timeZone: project.timezone }).format(at);
+const pendingKey = id => 'postponed_schedule:' + id;
+const clearPending = db.prepare('DELETE FROM settings WHERE key = ?');
+
+export function runPostponed(now = new Date()) {
+  if (pausedSince()) return;
+  for (const { key, value } of db.prepare("SELECT key, value FROM settings WHERE key GLOB 'postponed_schedule:*'").all()) {
+    const id = Number(key.split(':')[1]);
+    const project = getProject(id);
+    if (!project?.enabled || dayOf(project, now) !== value) clearPending.run(key);
+    else if (!projectFolderBusy(id)) fire(id, now);
+  }
+}
+
+export function fire(projectId, at = new Date()) {
   const project = getProject(projectId);
   if (!project?.enabled || blockedByBudget(project)) return;
+  const key = pendingKey(projectId);
+  const postpone = () => db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run(key, dayOf(project, at));
   try {
+    if (pausedSince()) return postpone();
     // feat/agent-stand-in: messages that waited for an agent go first once one can take them.
     if (releaseWaitingForAgent(projectId)) {
       console.log(`Scheduled run for project "${project.name}": its waiting messages go first.`);
@@ -118,6 +136,8 @@ function fire(projectId) {
     }
     console.log(`Scheduled run for project "${project.name}".`);
     const r = startRun(projectId, 'schedule');
+    if (r.reason === 'update') return postpone();
+    clearPending.run(key);
     if (r.status === 'waiting') console.log(`Scheduled run for project "${project.name}" not started: ${r.note}`);
   } catch (err) {
     console.error(`Scheduled run for project ${projectId} failed to start:`, err.message);
@@ -173,7 +193,7 @@ export function startScheduler() {
     refreshSchedule(project.id);
     if (!project.enabled || projectRunBlock(project.agent) || !getSetting('catch_up_missed') || blockedByBudget(project)) continue;
     const missed = missedRunAt(project.schedule, project.timezone, lastAlive);
-    if (!missed) continue;
+    if (!missed || getSetting(pendingKey(project.id))) continue;
     const ranSince = db.prepare('SELECT 1 FROM runs WHERE project_id = ? AND started_at >= ? LIMIT 1').get(project.id, missed.toISOString());
     if (ranSince) continue;
     console.log(`Project "${project.name}": a scheduled run was missed at ${missed.toISOString()} while the app was closed. Running once now.`);
@@ -185,6 +205,8 @@ export function startScheduler() {
     if (!activeRunCount()) checkpoint();
   };
   beat();
+  runPostponed();
+  setInterval(runPostponed, 5_000).unref();
   setInterval(beat, 60_000).unref();
   emit('projects-changed', {});
 }

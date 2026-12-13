@@ -1377,6 +1377,10 @@ export function recoverInterruptedRuns() {
 // A CLI resume or an expired pause has no in-process event to wake waiting messages.
 export function drainQueues() {
   if (stopping || pausedSince()) return;
+  // A pause can arrive between startup recovery and a restart attempt.
+  for (const row of db.prepare("UPDATE chat_queue SET held_reason = NULL WHERE held_reason = 'Paused for an update.' RETURNING project_id").all()) {
+    queueChanged(row.project_id);
+  }
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);
   }

@@ -96,7 +96,7 @@ fi
 wait_for_idle() {
   local busy remaining deadline next_report
   echo "== Waiting up to $WAIT_IDLE_MINUTES minutes for running sessions"
-  if ! docker exec "$NAME" node src/cli.js pause-new-work >/dev/null 2>&1; then
+  if ! timeout 20 docker exec "$NAME" node src/cli.js pause-new-work "$WAIT_IDLE_MINUTES" >/dev/null 2>&1; then
     echo "The running version could not pause new work. Waiting for idle anyway."
   fi
   deadline=$((SECONDS + WAIT_IDLE_MINUTES * 60))
@@ -117,6 +117,12 @@ wait_for_idle() {
 }
 
 if docker container inspect "$NAME" >/dev/null 2>&1; then
+  # Also works when the installed helper predates the explicit rollback override.
+  STATE=/var/lib/agent-runner-deploy
+  deployed="$(cat "$STATE/deployed" 2>/dev/null || true)"
+  if [ -n "$deployed" ] && [ "$deployed" = "$(git -C "$APP_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
+    WAIT_IDLE_MINUTES=0
+  fi
   if (( WAIT_IDLE_MINUTES > 0 )) && [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
     wait_for_idle
   fi

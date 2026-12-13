@@ -461,6 +461,8 @@ test('deploy pause drains running sessions and holds messages, schedules and kee
   const cli = command => execFileSync(process.execPath, [path.join(ROOT, 'src/cli.js'), command], { encoding: 'utf8' }).trim();
   const p = keeping();
   const chat = project();
+  const runtime = path.join(process.env.RUNNER_DATA_DIR, 'runtime.json');
+  fs.writeFileSync(runtime, JSON.stringify({ pid: process.pid, startedAt: dbNow() }));
   const first = sendMessage(chat.id, 'finish this');
   try {
     cli('pause-new-work');
@@ -469,6 +471,8 @@ test('deploy pause drains running sessions and holds messages, schedules and kee
     assert.equal(pausedSince(since + 90 * MINUTE - 1), since);
     assert.equal(pausedSince(since + 90 * MINUTE), null);
     assert.equal(cli('busy'), '1');
+    fs.unlinkSync(runtime);
+    assert.equal(cli('busy'), '0', 'a dead app leaves stale running rows');
     assert.equal(startRun(p.id, 'schedule').reason, 'update');
     assert.deepEqual(keepGoingSweep().started, []);
     assert.equal(sendMessage(chat.id, 'later').queued, true);
@@ -480,6 +484,12 @@ test('deploy pause drains running sessions and holds messages, schedules and kee
     assert.equal(cli('busy'), '0');
     cli('resume-new-work');
     assert.equal(pausedSince(), null);
+    pauseNewWork(Date.now() + MINUTE, 120);
+    const start = pausedSince();
+    assert.ok(start <= Date.now());
+    assert.equal(pausedSince(start + 134 * MINUTE), start);
+    assert.equal(pausedSince(start + 135 * MINUTE), null);
+    db.prepare("UPDATE chat_queue SET held_reason = 'Paused for an update.' WHERE project_id = ?").run(chat.id);
     pauseNewWork(Date.now() - 90 * MINUTE);
     drainQueues();
     assert.ok(activeRunId(chat.id));
@@ -490,6 +500,29 @@ test('deploy pause drains running sessions and holds messages, schedules and kee
   } finally {
     resumeNewWork();
   }
+});
+
+test('schedules due during a pause run once that day, even across a restart', async () => {
+  const { fire, runPostponed } = await import('../src/scheduler.js');
+  const { pauseNewWork, resumeNewWork } = await import('../src/settings.js');
+  const p = project();
+  setProjectFields(p.id, { enabled: 1 });
+  pauseNewWork();
+  fire(p.id);
+  fire(p.id);
+  runPostponed();
+  assert.equal(activeRunId(p.id), null);
+  recoverInterruptedRuns();
+  runPostponed();
+  assert.ok(activeRunId(p.id));
+  await until(() => !activeRunId(p.id), 'postponed session ends');
+  runPostponed();
+  assert.equal(activeRunId(p.id), null);
+  pauseNewWork();
+  fire(p.id, new Date(Date.now() - 24 * HOUR));
+  resumeNewWork();
+  runPostponed();
+  assert.equal(activeRunId(p.id), null);
 });
 
 test('the sweep writes the note only when it changes, never for a short wait, and switches it off when it must', () => {

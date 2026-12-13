@@ -112,7 +112,7 @@ update_to() {
   fi
   echo "== The new version did not pass its checks: putting $(short "$before") back" >&2
   git -C "$APP_DIR" checkout --quiet -B main "$before"
-  "$APP_DIR/deploy/run.sh" >/dev/null 2>&1 || true
+  WAIT_IDLE_MINUTES=0 "$APP_DIR/deploy/run.sh" >/dev/null 2>&1 || true
   fail "The update to $(short "$commit") failed its checks, so $(short "$before") runs again."
 }
 

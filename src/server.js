@@ -1682,7 +1682,11 @@ try {
 }
 
 // feat/activity-log: the heartbeat left before this start dates the downtime and the steps the restart cut off.
-migrateSonnetDefault();
+try {
+  migrateSonnetDefault();
+} catch (error) {
+  console.warn('Could not migrate the Claude model setting:', error.message);
+}
 recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
 setInterval(drainQueues, 5_000).unref();

@@ -225,7 +225,8 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 ```
 
 - After building the image, `deploy/run.sh` runs `docker exec agent-runner node src/cli.js pause-new-work`.
-  Running sessions finish normally. New messages queue up, and schedules and Keep going start nothing.
+  Running sessions finish normally and new messages queue up. Keep going waits. Each project with a schedule
+  due during the pause runs once after it ends, provided it is still the same day in that project's time zone.
   Settings → Help shows when the pause began. An older version without the command only waits for idle.
 - The script checks `docker exec agent-runner node src/cli.js busy` every ten seconds and reports every five
   minutes. The number includes running sessions and an extra one during a backup restore. The wait ends at zero
@@ -234,7 +235,8 @@ cd /opt/agent-runner && git pull && deploy/run.sh
 - The app gives any remaining agents up to 20 seconds to stop. After startup, interrupted work continues in the
   same chat with fresh step and time limits. A request can resume automatically twice, and queued messages follow
   in order. Startup clears the pause, including after a rollback. If a deploy stops midway, the pause expires
-  after 90 minutes. To end it sooner, run `docker exec agent-runner node src/cli.js resume-new-work`.
+  after 90 minutes or 15 minutes beyond the requested wait, whichever is longer. Rollbacks and re-runs of the
+  recorded deployed commit skip the pause and wait. To end a pause sooner, run `docker exec agent-runner node src/cli.js resume-new-work`.
 - An MCP client whose connection was cut can call `wait_for_reply` again with the same ticket. If a backup restore was
   interrupted, upload that backup again.
 

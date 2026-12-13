@@ -7,12 +7,12 @@
 //   docker exec agent-runner node src/cli.js make-owner <email>    makes an existing account an owner
 //   docker exec agent-runner node src/cli.js busy               how many agent sessions are working right now, plus 1
 //                                                               while a backup is restored
-import { pauseNewWork, resumeNewWork } from './settings.js';
+import { getSetting, pauseNewWork, resumeNewWork } from './settings.js';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { ensureOwner, setPassword, newPassword, normalizeEmail, userByEmail, MIN_PASSWORD_LENGTH } from './auth.js';
 import { db } from './db.js';
-import { RESTORE_MARK } from './paths.js';
+import { RESTORE_MARK, RUNTIME_INFO } from './paths.js';
 
 function askHidden(question) {
   return new Promise((resolve) => {
@@ -35,14 +35,17 @@ async function readStdin() {
 }
 
 /** True while the app (another process) restores a backup: its mark holds the number of a process that still runs. */
-function restoreRunning() {
+function liveProcess(file) {
   try {
-    const { pid } = JSON.parse(fs.readFileSync(RESTORE_MARK, 'utf8'));
+    const info = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const { pid } = info;
     if (!Number.isInteger(pid) || pid <= 0) return false;
-    process.kill(pid, 0);
-    return true;
+    try { process.kill(pid, 0); } catch (error) {
+      if (error.code !== 'EPERM') return null;
+    }
+    return info;
   } catch (err) {
-    return err.code === 'EPERM';
+    return null;
   }
 }
 
@@ -87,7 +90,7 @@ async function main() {
     return 0;
   }
   if (command === 'pause-new-work' || command === 'resume-new-work') {
-    if (command === 'pause-new-work') pauseNewWork();
+    if (command === 'pause-new-work') pauseNewWork(Date.now(), Number(process.argv[3]));
     else resumeNewWork();
     return 0;
   }
@@ -97,7 +100,11 @@ async function main() {
     return checkAgents(process.argv.slice(3));
   }
   if (command === 'busy') {
-    console.log(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running'").get().n + (restoreRunning() ? 1 : 0));
+    const app = liveProcess(RUNTIME_INFO);
+    const age = Date.now() - Date.parse(getSetting('heartbeat'));
+    const alive = app || (age >= 0 && age < 120_000);
+    const count = alive ? db.prepare("SELECT COUNT(*) AS n FROM runs WHERE status = 'running' AND started_at >= ?").get(app?.startedAt ?? '').n : 0;
+    console.log(count + (liveProcess(RESTORE_MARK) ? 1 : 0));
     return 0;
   }
   console.log('Usage: node src/cli.js set-password | new-password | people | make-owner <email> | busy | pause-new-work | resume-new-work | agent-check [--changed] [agent ...]');
