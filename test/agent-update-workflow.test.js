@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ciCommands, enabled, issueStore, publish, recover } from '../scripts/agent-update-workflow.mjs';
+import { ciCommands, enabled, issueStore, publish, recover, transientStep } from '../scripts/agent-update-workflow.mjs';
 
 const now = Date.parse('2026-12-13T04:00:00Z');
 const bot = { login: 'github-actions[bot]' };
@@ -177,8 +177,8 @@ test('ignore older runs for the same SHA, rerun failed jobs once and wait for th
   assert.equal(ci.calls.filter(c => c === 'run rerun 43 --failed').length, 1);
 });
 
-for (const conclusion of ['failure', 'cancelled', 'timed_out', 'success']) {
-  test('main fails after one retry for ' + conclusion + ' without a successful deployment', async () => {
+for (const conclusion of ['failure', 'timed_out', 'success']) {
+  test('main fails after one retry for ' + conclusion + ' without a successful deployment, and is not redeployed by itself', async () => {
     const run = { ...result, conclusion, jobs: [] };
     const ci = fakeCi(run, { ...run, attempt: 2 });
     const ctx = {};
@@ -186,8 +186,47 @@ for (const conclusion of ['failure', 'cancelled', 'timed_out', 'success']) {
     assert.equal(ci.calls.filter(c => c.startsWith('run rerun')).length, 1);
     assert.match(ctx.step, /main CI.*retry/);
     assert.match(ctx.url, /runs\/43$/);
+    assert.equal(ctx.recovery, 'tested', 'the issue gets the recovery marker, so recover() leaves it alone');
   });
 }
+
+test('a cancelled run is a stop: never re-run, and on main never deployed again by itself', async () => {
+  const run = { ...result, conclusion: 'cancelled', jobs: [] };
+  const ci = fakeCi(run, { ...run, attempt: 2 });
+  const ctx = {};
+  await assert.rejects(ci.test('main', 'tested', ctx), /cancelled/);
+  assert.equal(ci.calls.filter(c => c.startsWith('run rerun')).length, 0);
+  assert.equal(ctx.recovery, 'tested');
+});
+
+test('a watcher that stops early is reported as passing trouble', async () => {
+  const ci = fakeCi({ ...result, status: 'in_progress', conclusion: null }, result);
+  const ctx = {};
+  await assert.rejects(ci.test('main', 'tested', ctx), /watcher stopped/);
+  assert.equal(ctx.step, 'main CI and deployment watcher');
+  assert.ok(transientStep(ctx.step));
+  assert.equal(ctx.recovery, undefined);
+});
+
+test('passing trouble is retried after 6 hours; a real failure waits until its issue is closed', () => {
+  for (const step of ['release lookup', 'branch CI dispatch', 'main CI and deployment run lookup', 'bot branch push',
+    'changed since check', 'main and switch recheck', 'branch CI watcher']) assert.ok(transientStep(step), step);
+  for (const step of ['branch CI', 'branch CI after retry', 'main CI and deployment after retry', 'SDK package and lockfile guard',
+    'Antigravity download and checksum verification', 'npm install', 'Dockerfile edit']) assert.ok(!transientStep(step), step);
+  const first = store();
+  first.report({ ...failure, step: 'branch CI dispatch' });
+  assert.match(first.calls[0].data.body, /tried again by itself after 6 hours/);
+  const opened = { ...issue, ...first.calls[0].data };
+  assert.ok(store([opened], now + 6 * 3_600_000 - 1).blocked('kimi', '2.10.0'));
+  assert.ok(!store([opened], now + 6 * 3_600_000).blocked('kimi', '2.10.0'));
+  // Another failed attempt restarts the wait without a new comment.
+  const again = store([opened], now + 7 * 3_600_000);
+  again.report({ ...failure, step: 'branch CI dispatch' });
+  assert.deepEqual(again.calls.map(c => c.path), ['issues/7']);
+  const real = store();
+  real.report(failure);
+  assert.ok(store([{ ...issue, ...real.calls[0].data }], now + 30 * 86_400_000).blocked('kimi', '2.10.0'));
+});
 
 test('a missing run or a different commit cannot pass', async () => {
   await assert.rejects(fakeCi(result, result, { missing: true }).test('main', 'tested', {}), /never appeared/);

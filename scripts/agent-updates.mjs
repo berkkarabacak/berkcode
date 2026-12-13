@@ -119,7 +119,12 @@ async function lookup(id, get) {
   if (id === 'antigravity') {
     const release = await (await get(`https://api.github.com/repos/${agyRepo}/releases/latest`)).json();
     if (release.draft || release.prerelease) return null;
-    return { version: release.tag_name?.replace(/^v/, ''), published: release.published_at, release };
+    // Files replaced on an existing release get the wait too: count from the latest of the release and its archives.
+    const times = [release.published_at, ...(release.assets ?? [])
+      .filter(a => /^agy_cli_linux_(?:x64|arm64)\.tar\.gz$/.test(a.name)).map(a => a.updated_at)]
+      .map(Date.parse).filter(Number.isFinite);
+    const published = times.length ? new Date(Math.max(...times)).toISOString() : release.published_at;
+    return { version: release.tag_name?.replace(/^v/, ''), published, release };
   }
   const name = id === 'codex' ? '@openai/codex' : sdk;
   const data = await (await get(`https://registry.npmjs.org/${name.replace('/', '%2f')}`)).json();
@@ -138,6 +143,9 @@ export async function checkUpdates({
   }
   const get = request(fetchImpl, token);
   const held = heldPrograms(hold);
+  for (const name of held) {
+    if (!Object.hasOwn(programs, name)) log(`Unknown program in AGENT_UPDATES_HOLD: ${name} (use ${Object.keys(programs).join(', ')})`);
+  }
   const ids = Object.keys(programs).filter(id => !held.has(id));
   // Fetch concurrently but evaluate in priority order, isolating lookup failures.
   const results = await Promise.allSettled(ids.map(id => lookup(id, get)));

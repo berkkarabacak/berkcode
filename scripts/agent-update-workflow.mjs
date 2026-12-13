@@ -13,6 +13,11 @@ const repo = 'repos/{owner}/{repo}';
 const trackerTitle = 'Agent updates: Kimi first seen';
 const day = 86_400_000;
 const failureTitle = (id, version) => `Agent program update failed: ${programs[id] ?? 'Updater'} ${version}`;
+// Passing trouble (a network error, a slow dispatch, a release that changed between check and apply) is tried again
+// by itself after a while. A real failure (CI, deploy, lockfile guard, checksums) waits until its issue is closed.
+const retryAfter = 6 * 3_600_000;
+export const transientStep = step => /^(?:release lookup|release age|release recheck|changed since check|main and switch recheck|bot branch push)$|(?:dispatch|run lookup|watcher)$/
+  .test(step ?? '');
 export const enabled = value => value?.toLowerCase() === 'on';
 
 export function issueStore(api, issues, now = Date.now()) {
@@ -36,7 +41,11 @@ export function issueStore(api, issues, now = Date.now()) {
     const issue = find(title);
     const message = `Failed at **${step}**. [View the run](${url}).`;
     const marker = recovery ? `\n<!-- recovery-attempt:${recovery} -->` : '';
-    const body = message + '\n\nClose this issue to allow another attempt.' + marker;
+    const transient = transientStep(step);
+    const note = transient
+      ? 'This looks like passing trouble: it is tried again by itself after 6 hours. Close this issue to try sooner.'
+      : 'Close this issue to allow another attempt.';
+    const body = message + '\n\n' + note + marker;
     if (!issue) {
       owned.push(api('POST', 'issues', { title, body }));
       return;
@@ -45,7 +54,8 @@ export function issueStore(api, issues, now = Date.now()) {
     // Do not move updated_at on every poll. It also bounds notifications for
     // repeated unknown-version failures where we must keep probing the source.
     const notify = now - Date.parse(issue.updated_at) >= day;
-    if (notify || issue.state !== 'open' || !issue.body?.startsWith(`Failed at **${step}**`) ||
+    // Passing trouble always moves updated_at: the 6-hour wait counts from the last failed attempt.
+    if (notify || transient || issue.state !== 'open' || !issue.body?.startsWith(`Failed at **${step}**`) ||
         (marker && !issue.body?.includes(marker))) {
       api('PATCH', path, { state: 'open', body });
       Object.assign(issue, { state: 'open', body, updated_at: new Date(now).toISOString() });
@@ -53,7 +63,14 @@ export function issueStore(api, issues, now = Date.now()) {
     }
   }
 
-  return { firstSeen, failure, report, blocked: (id, version) => failure(id, version)?.state === 'open' };
+  function blocked(id, version) {
+    const issue = failure(id, version);
+    if (issue?.state !== 'open') return false;
+    const step = issue.body?.match(/^Failed at \*\*(.+?)\*\*/)?.[1];
+    return !transientStep(step) || now - Date.parse(issue.updated_at) < retryAfter;
+  }
+
+  return { firstSeen, failure, report, blocked };
 }
 
 const deployed = run => run.conclusion === 'success' &&
@@ -100,9 +117,21 @@ export function ciCommands(gh, pause = sleep) {
       // conclusion, including when watch was interrupted or finished early.
       try { gh('run', 'watch', id, '--exit-status', '--interval', '45'); } catch { /* inspect below */ }
       const result = view(id, branch, sha);
-      if (result.status !== 'completed') throw new Error('CI watcher stopped before completion');
+      if (result.status !== 'completed') {
+        context.step = label + ' watcher';
+        throw new Error('CI watcher stopped before completion');
+      }
       if (branch === 'main' ? deployed(result) : result.conclusion === 'success') return;
-      if (attempt === 2) throw new Error('CI did not pass');
+      // A run that really ran and failed on main, or that someone cancelled, is not deployed again by itself:
+      // the recovery marker on its issue stops recover() until the issue is closed.
+      if (result.conclusion === 'cancelled') {
+        if (branch === 'main') context.recovery = sha;
+        throw new Error('CI run was cancelled');
+      }
+      if (attempt === 2) {
+        if (branch === 'main') context.recovery = sha;
+        throw new Error('CI did not pass');
+      }
       context.step = label + ' retry';
       gh('run', 'rerun', id, '--failed');
       await poll(() => view(id, branch, sha).attempt > result.attempt, 'CI retry never started');
@@ -157,7 +186,7 @@ export async function recover({ git, ci, issues, hold, mainHead }, context) {
 /**
  * Last switch check before main moves. GitHub's built-in token cannot read repository variables (HTTP 403), so
  * `variable` answers null then and the values the job started with count (the job only starts when AGENT_UPDATES is
- * on). Disabling the workflow (Actions → Agent program updates → Disable workflow) stops a run that is already testing.
+ * on). Disabling the workflow (Actions → Automatic agent updates → Disable workflow) stops a run that is already testing.
  */
 export async function publish({ git, ci, variable, mainHead, workflowActive = () => true, started = {} }, target, context) {
   const { id, version, pin } = target;
@@ -215,7 +244,10 @@ function commands() {
     } catch (error) {
       if (error.stderr?.includes('HTTP 404')) return '';
       // The built-in token may not read variables: unknown, so publish uses the values the job started with.
-      if (/HTTP 403|Resource not accessible/.test(error.stderr ?? '')) return null;
+      if (/HTTP 403|Resource not accessible/.test(error.stderr ?? '')) {
+        if (variablesToken) console.warn('AGENT_UPDATES_VARIABLES_TOKEN cannot read repository variables; using the values the run started with.');
+        return null;
+      }
       throw error;
     }
   }

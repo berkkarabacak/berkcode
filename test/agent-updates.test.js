@@ -196,6 +196,22 @@ test('release age uses npm time, GitHub published_at and Kimi first sight includ
   await assert.rejects(f.check({ hold: 'codex' }), /Missing publication time/);
 });
 
+test('Antigravity archives replaced after the release get the wait too', async t => {
+  const f = fixture(t, { Antigravity: '2.0.0' });
+  f.release.assets[1].updated_at = new Date(now - 3_600_000).toISOString();
+  const result = await f.check({ hold: 'codex,kimi,claude-sdk' });
+  assert.equal(result.target, undefined);
+  assert.ok(f.warnings.some(w => /Antigravity 2\.0\.0 until it is 6 hours old/.test(w)));
+  f.release.assets[1].updated_at = new Date(now - 7 * 3_600_000).toISOString();
+  assert.equal((await f.check({ hold: 'codex,kimi,claude-sdk' })).target.id, 'antigravity');
+});
+
+test('a misspelled hold name is reported and holds nothing', async t => {
+  const f = fixture(t, { Codex: '1.0.0' });
+  assert.equal((await f.check({ hold: 'sdk' })).target.id, 'codex');
+  assert.ok(f.warnings.some(w => /Unknown program in AGENT_UPDATES_HOLD: sdk/.test(w)));
+});
+
 test('invalid or missing Kimi is reported, without running any installer or blocking other releases', async t => {
   const f = fixture(t, { Antigravity: '2.0.0' });
   for (const data of ['\n', '1.2', 'v1.2.3', '2.9.0b1', '2.9.0-rc.1', '2.9.0\n3.0.0', new Response('', { status: 503 })]) {
