@@ -70,7 +70,8 @@ async function session(agent, home) {
     });
     if (ctx.stopReason) return 'temporary';
     if (result.outcomes[0] === 'success' && !result.error) {
-      return /^\W*ok\W*$/i.test(result.summary ?? '') ? 'OK' : 'inconclusive';
+      if (!/^\W*ok\W*$/i.test(result.summary ?? '')) return 'inconclusive';
+      return result.usedDefaultAfterRefusal ? 'OK (warning: model refused, CLI default worked)' : 'OK';
     }
     const failure = result.checkFailure ?? checkFailure(result.error);
     return result.usageLimit && failure !== 'temporary' ? 'out of usage' : failure;
@@ -112,13 +113,13 @@ async function check(agent, changed) {
     const home = extraAccountHome(account);
     let result = await session(agent, home);
     if (result === 'temporary' && available(account)) result = await session(agent, home);
-    if (result !== 'OK') return outcome(result);
+    if (!result.startsWith('OK')) return outcome(result);
     try {
       record(agent, version);
     } catch {
-      return 'OK (warning: could not save version)';
+      return result + ' (warning: could not save version)';
     }
-    return 'OK';
+    return result;
   }
   return reason;
 }

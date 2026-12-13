@@ -2,7 +2,9 @@
 // account, so the work is covered by the ChatGPT subscription. Each prompt is one "codex exec" process; follow-up
 // messages continue the same Codex thread with "codex exec resume <thread>". The project memory is attached as an MCP
 // server over HTTP (src/mcpHttp.js), and the app's standing rules go in as developer instructions.
-import { db } from '../db.js';
+import { DatabaseSync } from 'node:sqlite';
+import { db, DB_PATH } from '../db.js';
+
 import { checkFailure, modelRefused } from './checkFailure.js';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -22,6 +24,18 @@ import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
 import { describeToolUse, clip } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { NO_STEPS, addUsage, codexStepKind, usageSince } from '../activity.js';
+
+// The deploy check keeps its main connection query-only. Its only allowed write
+// is the same account-specific refusal marker used by ordinary sessions.
+function rememberRefusal(key, checkOnly) {
+  const writer = checkOnly ? new DatabaseSync(DB_PATH) : db;
+  try {
+    if (checkOnly) writer.exec('PRAGMA busy_timeout = 5000');
+    writer.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run(key, String(Date.now() + 86_400_000));
+  } finally {
+    if (checkOnly) writer.close();
+  }
+}
 
 /** Extra rules for Codex, on top of the app's standing rules. */
 export const CODEX_RULES = [
@@ -131,7 +145,8 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
   model ??= status?.preferredModel ?? null;
   const cliDefault = offered.find(m => m.isDefault) ?? offered[0];
   const refusalKey = `codex_refused:${apiKey ? 'api' : home ?? 'main'}:${model}`;
-  if (!checkOnly && model && Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(refusalKey)?.value) > Date.now()) {
+  if (model && Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(refusalKey)?.value) > Date.now()) {
+    out.usedDefaultAfterRefusal = true;
     log('warning', `${agentName} recently refused "${model}" on this account. Using the Codex default for this session.`);
     model = null;
   }
@@ -409,10 +424,15 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
       const before = out.turns;
       let turn = await runTurn(text, threadId);
       // A plan rejection precedes work. Never replay a turn that has already run tools.
-      if (!checkOnly && model && !turn.completed && !turn.usage && before === out.turns && !ctx.stopReason &&
+      if (model && !turn.completed && !turn.usage && before === out.turns && !ctx.stopReason &&
           !limitOf(turn) && modelRefused(problemOf(turn))) {
+        out.usedDefaultAfterRefusal = true;
         log('warning', `${agentName} refused "${model}" on this account. Retrying once with the Codex default and skipping the refused model for 24 hours.`);
-        db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run(refusalKey, String(Date.now() + 86_400_000));
+        try {
+          rememberRefusal(refusalKey, checkOnly);
+        } catch {
+          log('warning', 'Could not save the model refusal. The next session may try it again.');
+        }
         model = null; // Omit --model for this and all later turns of the session.
         out.model = cliDefault?.id ?? null;
         if (effort && cliDefault?.efforts?.length && !cliDefault.efforts.includes(effort)) effort = null;

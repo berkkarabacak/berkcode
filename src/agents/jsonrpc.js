@@ -15,7 +15,7 @@ export class JsonRpcConnection {
     this.closed = false;
     child.stdin.on('error', () => {});
     readline.createInterface({ input: child.stdout }).on('line', (line) => this.#onLine(line));
-    child.on('exit', (code, signal) => this.#fail(new Error(this.invalidEvent ? 'Invalid JSON events' : `${this.name} stopped (exit code ${code ?? signal}).`)));
+    child.on('exit', (code, signal) => this.#fail(new Error(`${this.name} stopped (exit code ${code ?? signal}).`)));
     child.on('error', (err) => this.#fail(err));
   }
 
@@ -34,7 +34,7 @@ export class JsonRpcConnection {
       msg = JSON.parse(line);
       if (!msg || typeof msg !== 'object') throw new Error('Invalid event');
     } catch {
-      this.invalidEvent = true;
+      // A CLI can print a banner or blank line between JSON-RPC messages.
       return;
     }
     if (msg.method) {
@@ -79,7 +79,7 @@ export class JsonRpcConnection {
       });
       if (timeoutMs) {
         timer = setTimeout(() => {
-          if (this.pending.delete(id)) reject(Object.assign(new Error(this.invalidEvent ? 'Invalid JSON events' : `${this.name} did not answer "${method}" in time.`), { code: 'timeout' }));
+          if (this.pending.delete(id)) reject(Object.assign(new Error(`${this.name} did not answer "${method}" in time.`), { code: 'timeout' }));
         }, timeoutMs);
       }
       this.#send({ id, method, params });

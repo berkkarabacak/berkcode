@@ -1,5 +1,6 @@
 // Only return fixed descriptions. Provider messages can contain account details.
 export function temporaryFailure(error) {
+  if (error?.code === 'timeout') return true;
   if ([error?.code, error?.data?.code, error?.status].some(code => /^(?:429|5\d\d)$/.test(code))) return true;
   return /timed? ?out|timeout|did not answer .*in time|overload|capacity|busy|temporar|try again later|high demand|\b(?:429|5\d\d)\b|rate.limit|network|fetch failed|connection|socket|dns|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|sending request|stream disconnected/i.test(error?.message ?? error);
 }

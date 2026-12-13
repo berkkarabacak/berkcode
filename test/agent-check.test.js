@@ -46,6 +46,20 @@ test('first changed check uses all three real adapters without any app history, 
   assert.equal(fs.existsSync(exec.cwd), false);
 });
 
+test('a refused upgrade succeeds with the CLI default and subsequent checks remember it', () => {
+  const starts = () => fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(row => row.command === 'exec').map(row => row.model);
+  const env = { FAKE_CODEX_UPGRADE: '1', FAKE_CODEX_REFUSE: 'gpt-5.7-sol' };
+  const n = starts().length;
+  fs.writeFileSync(file, JSON.stringify({ ...saved(), codex: 'old' }));
+  assert.match(cli(['--changed', 'codex'], 0, env), /OK.*warning.*CLI default/);
+  assert.equal(saved().codex, '0.172.0');
+  const until = db.prepare("SELECT value FROM settings WHERE key = 'codex_refused:main:gpt-5.7-sol'").get().value;
+  assert.ok(until - Date.now() > 86_000_000 && until - Date.now() <= 86_400_000);
+  assert.match(cli(['codex'], 0, env), /OK.*warning.*CLI default/);
+  assert.deepEqual(starts().slice(n), ['gpt-5.7-sol', null, null]);
+});
+
 test('unchanged versions skip and a failing update keeps the prior successful version', () => {
   const before = fs.readFileSync(path.join(tmp, 'codex-starts.jsonl'), 'utf8');
   assert.match(cli(['--changed'], 2), /unchanged/);
