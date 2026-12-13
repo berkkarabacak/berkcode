@@ -4,7 +4,7 @@
 # the first install. A value given as an environment variable wins, and deploy/run.sh saves it.
 
 CONFIG_FILE="${CONFIG_FILE:-/etc/agent-runner/run.env}"
-CONFIG_KEYS=(DOMAIN PUBLIC_URL PORT DATA CPUS MEMORY TZ_NAME NETWORK)
+CONFIG_KEYS=(DOMAIN PUBLIC_URL PORT DATA CPUS MEMORY TZ_NAME NETWORK SKIP_AGENT_CHECK)
 
 # Reads the saved settings without running the file: only KEY=VALUE lines with known keys count.
 load_config() {

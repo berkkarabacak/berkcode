@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import express from 'express';
 
 import { removeFolder } from './fixtures/remove-folder.mjs';
@@ -22,6 +23,7 @@ Object.assign(process.env, {
   RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, fixture('fake-codex.mjs')]),
   RUNNER_KIMI_COMMAND: JSON.stringify([process.execPath, fixture('fake-kimi.mjs')]),
   RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, fixture('fake-agy.mjs')]),
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:1',
   RUNNER_CLAUDE_CLI: fixture('fake-claude.mjs'),
   // Nothing listens there: OpenRouter is never reached for real.
   RUNNER_OPENROUTER_BASE_URL: 'http://127.0.0.1:9/api/v1',
@@ -452,6 +454,80 @@ test('the day starts at midnight in the project\'s time zone', () => {
   for (const p of [istanbul, utc]) addRun(p, { trigger: 'continue', startedAt: '2026-12-07T22:30:00.000Z', endedAt: '2026-12-07T22:40:00.000Z', changed: ['a'] });
   assert.equal(why(istanbul, now)?.check, 'per_day');
   assert.equal(why(utc, now), null);
+});
+
+test('deploy pause drains running sessions and holds messages, schedules and keep going until resume or restart', async () => {
+  const { pausedSince, pauseNewWork, resumeNewWork } = await import('../src/settings.js');
+  const { queuedMessages, drainQueues } = await import('../src/runner.js');
+  const cli = command => execFileSync(process.execPath, [path.join(ROOT, 'src/cli.js'), command], { encoding: 'utf8' }).trim();
+  const p = keeping();
+  const chat = project();
+  const runtime = path.join(process.env.RUNNER_DATA_DIR, 'runtime.json');
+  fs.writeFileSync(runtime, JSON.stringify({ pid: process.pid, startedAt: dbNow() }));
+  const first = sendMessage(chat.id, 'finish this');
+  try {
+    cli('pause-new-work');
+    const since = pausedSince();
+    assert.ok(since);
+    assert.equal(pausedSince(since - MINUTE), since - MINUTE);
+    assert.equal(pausedSince(since - MINUTE - 1), null);
+    assert.equal(pausedSince(since + 90 * MINUTE - 1), since);
+    assert.equal(pausedSince(since + 90 * MINUTE), null);
+    assert.equal(cli('busy'), '1');
+    fs.unlinkSync(runtime);
+    assert.equal(cli('busy'), '0', 'a dead app leaves stale running rows');
+    assert.equal(startRun(p.id, 'schedule').reason, 'update');
+    assert.deepEqual(keepGoingSweep().started, []);
+    assert.equal(sendMessage(chat.id, 'later').queued, true);
+    await until(() => !activeRunId(chat.id), 'first session finishes');
+    assert.equal(db.prepare('SELECT status FROM runs WHERE id = ?').get(first.runId).status, 'success');
+    assert.equal(sendMessage(chat.id, 'also later').queued, true);
+    drainQueues();
+    assert.equal(queuedMessages(chat.id).length, 2);
+    assert.equal(cli('busy'), '0');
+    cli('resume-new-work');
+    assert.equal(pausedSince(), null);
+    pauseNewWork(Date.now() + 2 * MINUTE);
+    assert.equal(pausedSince(), null);
+    pauseNewWork(Date.now() + MINUTE, 120);
+    const start = pausedSince();
+    assert.ok(start <= Date.now());
+    assert.equal(pausedSince(start + 134 * MINUTE), start);
+    assert.equal(pausedSince(start + 135 * MINUTE), null);
+    db.prepare("UPDATE chat_queue SET held_reason = 'Paused for an update.' WHERE project_id = ?").run(chat.id);
+    pauseNewWork(Date.now() - 90 * MINUTE);
+    drainQueues();
+    assert.ok(activeRunId(chat.id));
+    await until(() => !activeRunId(chat.id) && !queuedMessages(chat.id).length, 'waiting messages finish');
+    pauseNewWork();
+    recoverInterruptedRuns();
+    assert.equal(pausedSince(), null);
+  } finally {
+    resumeNewWork();
+  }
+});
+
+test('schedules due during a pause run once that day, even across a restart', async () => {
+  const { fire, runPostponed } = await import('../src/scheduler.js');
+  const { pauseNewWork, resumeNewWork } = await import('../src/settings.js');
+  const p = project();
+  setProjectFields(p.id, { enabled: 1 });
+  pauseNewWork();
+  fire(p.id);
+  fire(p.id);
+  runPostponed();
+  assert.equal(activeRunId(p.id), null);
+  recoverInterruptedRuns();
+  runPostponed();
+  assert.ok(activeRunId(p.id));
+  await until(() => !activeRunId(p.id), 'postponed session ends');
+  runPostponed();
+  assert.equal(activeRunId(p.id), null);
+  pauseNewWork();
+  fire(p.id, new Date(Date.now() - 24 * HOUR));
+  resumeNewWork();
+  runPostponed();
+  assert.equal(activeRunId(p.id), null);
 });
 
 test('the sweep writes the note only when it changes, never for a short wait, and switches it off when it must', () => {

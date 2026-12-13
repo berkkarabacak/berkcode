@@ -1,5 +1,6 @@
+import { compareVersions } from './agents/newestModel.js';
 import Anthropic from '@anthropic-ai/sdk';
-import { getSetting } from './settings.js';
+import { getSetting, saveClaudeChoice } from './settings.js';
 
 const FALLBACK_MODELS = [
   { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' },
@@ -34,25 +35,44 @@ export async function testKey(apiKey) {
   }
 }
 
-/** Picks a sensible default: Sonnet 5.5 if offered, otherwise the newest Sonnet, otherwise the newest model. */
-export function pickDefaultModel(models) {
-  const ids = models.map((m) => m.id);
-  if (ids.includes('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
-  return ids.find((id) => id.includes('sonnet')) ?? ids[0] ?? null;
+export function newestSonnet(models) {
+  const choices = models.filter(m => m.id.startsWith('claude-sonnet-'));
+  const dated = choices.every(m => Number.isFinite(Date.parse(m.created_at)));
+  const version = m => (m.id.match(/\d+/g) ?? []).map(Number);
+  return choices.sort((a, b) => (dated && Date.parse(b.created_at) - Date.parse(a.created_at))
+    || compareVersions(version(b), version(a)))[0]?.id ?? FALLBACK_MODELS[0].id;
 }
 
-export async function listModels() {
+export function claudeDefaultModel() {
+  const saved = getSetting('default_model');
+  return saved && saved !== 'newest-sonnet' ? saved : FALLBACK_MODELS[0].id;
+}
+
+function applyCatalog(models) {
+  if (getSetting('claude_default_choice') !== 'newest-sonnet') return;
+  const id = newestSonnet(models);
+  if (id !== claudeDefaultModel()) saveClaudeChoice('newest-sonnet', id);
+}
+
+export async function listModels({ refresh = false } = {}) {
   const apiKey = getSetting('api_key');
   if (!apiKey) return { models: FALLBACK_MODELS, source: 'default' };
-  if (modelCache.models && modelCache.key === apiKey && Date.now() - modelCache.at < 3600_000) {
-    return { models: modelCache.models, source: 'api' };
+  const cached = modelCache.key === apiKey && modelCache.models;
+  if (!refresh && cached && Date.now() - modelCache.at < 3600_000) {
+    applyCatalog(cached);
+    return { models: cached, source: 'api' };
   }
   try {
     const models = [];
-    for await (const m of client(apiKey).models.list({ limit: 100 })) models.push({ id: m.id, display_name: m.display_name });
-    modelCache = { at: Date.now(), key: apiKey, models };
+    for await (const m of client(apiKey).models.list({ limit: 100 })) models.push({ id: m.id, display_name: m.display_name, created_at: m.created_at });
+    if (!models.length) throw new Error('Empty model catalog.');
+    if (getSetting('api_key') === apiKey) {
+      modelCache = { at: Date.now(), key: apiKey, models };
+      applyCatalog(models);
+    }
     return { models, source: 'api' };
   } catch (err) {
+    if (cached) return { models: cached, source: 'cache', error: explain(err) };
     return { models: FALLBACK_MODELS, source: 'default', error: explain(err) };
   }
 }

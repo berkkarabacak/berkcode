@@ -348,6 +348,8 @@ test('a backup holds the settings and every project with its memory, and never a
   assert.ok(manifest.left_out.not_included.some((t) => /logins of ChatGPT .*, Kimi and Antigravity/.test(t)));
 
   const settings = JSON.parse(entries.get('settings.json'));
+  assert.equal(settings.default_model, 'claude-sonnet-5-5');
+  assert.equal(settings.claude_default_choice, 'newest-sonnet');
   assert.equal(settings.default_turn_limit, 0);
   assert.equal(settings.monthly_cap_usd, 200);
   assert.equal(settings.stuck_minutes, 45);
@@ -1034,6 +1036,23 @@ test('a legacy backup without a Gemini project gives no Gemini notice', async ()
   const report = await ok(target, 'POST', '/api/backup/import', { raw });
   assert.deepEqual(report.imported.map(({ agent }) => agent), ['kimi']);
   assert.doesNotMatch(JSON.stringify(report), /Gemini/i);
+});
+
+test('old Claude backups restore a concrete model and Settings writes both keys', async () => {
+  const entries = await unzip(backups.plain);
+  const api = choice => ok(target, 'PUT', '/api/settings', { json: { default_model: choice } });
+  for (const old of ['claude-haiku-5-5', 'claude-sonnet-5-5']) {
+    entries.set('settings.json', Buffer.from(JSON.stringify({ default_model: old })));
+    const raw = await zipBuffer(zip => {
+      for (const [name, data] of entries) zip.addBuffer(data, name);
+    });
+    await ok(target, 'POST', '/api/backup/import', { raw });
+    const settings = await ok(target, 'GET', '/api/settings');
+    assert.equal(settings.default_model, old);
+    assert.equal(settings.claude_default_choice, old.includes('haiku') ? old : 'newest-sonnet');
+  }
+  assert.equal((await api('claude-sonnet-5-5')).claude_default_choice, 'claude-sonnet-5-5');
+  assert.equal((await api('newest-sonnet')).default_model, 'claude-sonnet-5-5');
 });
 
 test('Gemini projects restore with their model, files and memory and give one notice', async () => {

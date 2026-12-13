@@ -2,6 +2,9 @@
 // account, so the work is covered by the ChatGPT subscription. Each prompt is one "codex exec" process; follow-up
 // messages continue the same Codex thread with "codex exec resume <thread>". The project memory is attached as an MCP
 // server over HTTP (src/mcpHttp.js), and the app's standing rules go in as developer instructions.
+import { recentlyRefused, rememberRefusal } from './modelRefusal.js';
+
+import { checkFailure, modelRefused } from './checkFailure.js';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -20,6 +23,17 @@ import { MEMORY_SERVER, MEMORY_TOOL, SEARCH_TOOL } from '../memoryTools.js';
 import { describeToolUse, clip } from '../logFormat.js';
 import { redact } from '../redact.js';
 import { NO_STEPS, addUsage, codexStepKind, usageSince } from '../activity.js';
+
+// The session decision and exec must agree when a pin disappeared or the plan refused it.
+export function codexModelChoice(status, pin, home, apiKey) {
+  const offered = status?.models ?? [];
+  const missing = Boolean(pin && offered.length && !offered.some(m => m.id === pin));
+  const requested = (!missing && pin) || status?.preferredModel || null;
+  const cliDefault = offered.find(m => m.isDefault) ?? offered[0];
+  const refusalKey = `codex_refused:${apiKey ? 'api' : home ?? 'main'}:${requested}`;
+  const refused = requested && recentlyRefused(refusalKey);
+  return { missing, requested, cliDefault, refusalKey, refused, actual: refused ? cliDefault?.id : requested };
+}
 
 /** Extra rules for Codex, on top of the app's standing rules. */
 export const CODEX_RULES = [
@@ -42,12 +56,12 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
     ...c('developer_instructions', toml(instructions)),
-    ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
-    ...c(`mcp_servers.${MEMORY_SERVER}.startup_timeout_sec`, '30'),
-    ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
-    ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
-    // The memory tools are offered to the model directly, not only through a tool search.
-    ...c('features.tool_search_always_defer_mcp_tools', 'false'),
+    ...(memoryUrl ? [
+      ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
+      ...c(`mcp_servers.${MEMORY_SERVER}.startup_timeout_sec`, '30'),
+      ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
+      ...c(`mcp_servers.${MEMORY_SERVER}.default_tools_approval_mode`, '"approve"'),
+    ] : []),
     // Each project has its own memory in the app: Codex's own memories would carry things from one project to another.
     ...c('memories.generate_memories', 'false'),
     ...c('memories.use_memories', 'false'),
@@ -94,7 +108,7 @@ function codexUsage(usage) {
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runCodexConversation({ ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
   const statusCheck = apiKey ? openAiStatus : codexStatus;
@@ -118,15 +132,18 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     return out;
   }
 
-  // The model and reasoning level: what the project chose, if this login offers it, else Codex's default.
+  // Honor listed pins, otherwise use the newest version in the CLI default's family and variant.
   const agentName = apiKey ? 'OpenAI API' : 'ChatGPT';
   const offered = status?.models ?? [];
-  let model = limits.model || null;
-  if (model && offered.length && !offered.some((m) => m.id === model)) {
-    log('warning', `${agentName} does not offer the model "${model}" right now, so its default model is used.`);
+  const { missing, requested, cliDefault, refusalKey, refused } = codexModelChoice(status, limits.model, home, apiKey);
+  let model = requested;
+  if (missing) log('warning', `${agentName} does not offer the model "${limits.model}" right now. Using the newest model in its default line.`);
+  if (refused) {
+    out.usedDefaultAfterRefusal = true;
+    log('warning', `${agentName} recently refused "${model}" on this account. Using the Codex default for this session.`);
     model = null;
   }
-  const info = offered.find((m) => m.id === model) ?? offered.find((m) => m.isDefault) ?? null;
+  const info = model ? offered.find(m => m.id === model) : cliDefault;
   let effort = limits.effort || null;
   if (effort && info?.efforts?.length && !info.efforts.includes(effort)) {
     log('warning', `The model ${info.name} has no "${effort}" reasoning level, so its default (${info.defaultEffort ?? 'its own'}) is used.`);
@@ -134,8 +151,8 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
   }
   out.model = model ?? info?.id ?? null;
 
-  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const instructions = `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const instructions = checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
   const env = codexEnv(home, { apiKey });
 
   let current = null;
@@ -265,7 +282,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       seen = new Map();
       turnNo++;
       lastEventAt = Date.now();
-      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant.url, instructions, resumeId: threadId })], {
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId })], {
         cwd: folder,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -286,7 +303,9 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
         let ev;
         try {
           ev = JSON.parse(line);
+          if (!ev || typeof ev.type !== 'string') throw new Error('Invalid event');
         } catch {
+          turn.invalidEvent = true;
           return;
         }
         // Stopped by the app: what it still reports while it ends is not shown (nor counted).
@@ -395,7 +414,24 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     let first = true;
     const threadTotals = new Map();
     while (text && !ctx.stopReason) {
-      const turn = await runTurn(text, threadId);
+      const before = out.turns;
+      let turn = await runTurn(text, threadId);
+      // A plan rejection precedes work. Never replay a turn that has already run tools.
+      if (model && !turn.completed && !turn.usage && before === out.turns && !ctx.stopReason &&
+          !limitOf(turn) && modelRefused(problemOf(turn))) {
+        out.usedDefaultAfterRefusal = true;
+        log('warning', `${agentName} refused "${model}" on this account. Retrying once with the Codex default and skipping the refused model for 24 hours.`);
+        try {
+          rememberRefusal(refusalKey, checkOnly);
+        } catch {
+          log('warning', 'Could not save the model refusal. The next session may try it again.');
+        }
+        model = null; // Omit --model for this and all later turns of the session.
+        out.model = cliDefault?.id ?? null;
+        if (effort && cliDefault?.efforts?.length && !cliDefault.efforts.includes(effort)) effort = null;
+        announced = false;
+        turn = await runTurn(text, threadId);
+      }
       // The turn has ended: its steps that never reported an end end now. Its tokens: what the thread used since the
       // previous reading (in this run, or at the end of the run that left this thread).
       steps.closeOpen();
@@ -462,6 +498,10 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
       const billing = apiKey ? `about $${(out.costTotal ?? 0).toFixed(6)} from your OpenAI credits` : 'included in your ChatGPT subscription';
       log('result', `${outcome === 'success' ? 'Finished' : `Ended (${outcome.replace('_', ' ')})`} · ${out.turns} steps · ${billing}`);
       if (outcome === 'error') {
+        if (checkOnly) {
+          out.checkFailure = checkFailure(problemOf(turn));
+          if (out.checkFailure === 'inconclusive' && (turn.invalidEvent || turn.code === 0)) out.checkFailure = 'unreadable events';
+        }
         fail(problemOf(turn), usageLimit);
         break;
       }
@@ -474,7 +514,7 @@ export async function runCodexConversation({ ctx, projectId, folder, limits, pro
     if (!out.outcomes.length) out.outcomes.push('error');
     fail(err.message);
   } finally {
-    grant.revoke();
+    grant?.revoke();
     ctx.abort.signal.removeEventListener('abort', onAbort);
     ctx.conversation = null;
     if (current) stop(current);

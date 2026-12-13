@@ -87,14 +87,19 @@ export function restAccount(account, resetAt, at = Date.now()) {
 
 /** feat/agent-stand-in: a session that worked on the account ends its back-off: the next unknown rest is an hour again. */
 export function endRestBackOff(accountId, at = Date.now()) {
-  db.prepare('UPDATE agent_accounts SET rest_minutes = NULL WHERE id = ? AND rest_minutes IS NOT NULL AND (rest_until IS NULL OR rest_until <= ?)').run(accountId, at);
+  db.prepare('UPDATE agent_accounts SET rest_minutes = NULL, rest_until = NULL, reset_known = 0 WHERE id = ? AND (rest_minutes IS NOT NULL OR rest_until IS NOT NULL) AND (rest_until IS NULL OR rest_until <= ?)').run(accountId, at);
 }
 
 function checkAccount(account, refresh = false) {
   return checks.get(account.agent).status({ refresh, home: extraAccountHome(account) });
 }
 
+export function sessionAccountStatus(account) {
+  return checks.get(account.agent).status({ home: extraAccountHome(account), waitForFresh: true });
+}
+
 export function refreshAccountStatus(account) {
+  // After login, readers must await the shared check instead of seeing the old sign-in state.
   checks.get(account.agent).invalidate(extraAccountHome(account));
   return checkAccount(account, true);
 }

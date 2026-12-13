@@ -1,7 +1,7 @@
 import { getSetting } from './settings.js';
 import { monthlyCapReached } from './projects.js';
 import { subscriptionStatus } from './accounts.js';
-import { listModels } from './anthropicApi.js';
+import { listModels, claudeDefaultModel } from './anthropicApi.js';
 import { listOpenRouterModels } from './openrouterApi.js';
 import { openAiStatus } from './agents/codexInfo.js';
 import { agentProblem, AGENT_PROBLEMS, EFFORTS } from '../public/js/agents.js';
@@ -86,7 +86,7 @@ export function paidAgentStatus(agent) {
   return {
     ready: Boolean(getSetting(key)),
     paused_by_cap: monthlyCapReached(agent),
-    ...(agent === 'claude' && { default_model: getSetting('default_model') }),
+    ...(agent === 'claude' && { default_model: claudeDefaultModel() }),
   };
 }
 

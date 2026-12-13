@@ -2,7 +2,7 @@
 // projects. Only the newest 50 session rows are read individually.
 import { db } from './db.js';
 import { attributionText } from './attribution.js';
-import { getSetting } from './settings.js';
+import { claudeDefaultModel } from './anthropicApi.js';
 
 // feat/activity-log: 90days is for the activity report (src/dailyStats.js).
 export const USAGE_PERIODS = new Set(['today', '7days', '30days', '90days']);
@@ -47,7 +47,7 @@ export function workingNow() {
     WHERE (r.id IS NOT NULL OR q.id IS NOT NULL) AND p.agent != 'gemini'
     ORDER BY r.id IS NULL, COALESCE(r.started_at, q.created_at)
   `).all();
-  const defaultClaudeModel = getSetting('default_model');
+  const defaultClaudeModel = claudeDefaultModel();
   return rows.map((row) => {
     const running = row.run_id != null;
     const agent = row.run_agent ?? row.project_agent;

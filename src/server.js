@@ -22,7 +22,7 @@ import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIB
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
 import { redact } from './redact.js';
-import { getSetting, setSetting, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
+import { getSetting, setSetting, saveClaudeChoice, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
 import { writeShareCopy, applyCopySettings, SHARE_FILE_NAME } from './shareCopy.js';
@@ -51,7 +51,7 @@ import {
   exportMemory, importMemory, normalizePath, MemoryError,
 } from './memory.js';
 import {
-  startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, freshSessionReason,
+  startRun, stopRun, stopAllRuns, activeRunId, activeConversationId, projectFolderBusy, withIdleProject, recoverInterruptedRuns, drainQueues, freshSessionReason,
   sendMessage, queuedMessages, clearQueue, removeQueued, releaseQueued, MAX_MESSAGE_LENGTH,
 } from './runner.js';
 // feat/agent-stand-in: the availability watcher lets messages go that waited for an agent, and gives idle projects
@@ -66,7 +66,7 @@ import {
 import { startScheduler, refreshSchedule, removeSchedule, previewSchedule, nextRunFor, describeSchedule, scheduleToCron } from './scheduler.js';
 import { isGitRepo, restoreFolder, restorePointAvailable, removeRestorePoints, listFiles } from './restorePoints.js';
 import { inspectProjectFiles } from './projectFiles.js';
-import { testKey, listModels, pickDefaultModel } from './anthropicApi.js';
+import { testKey, listModels, newestSonnet } from './anthropicApi.js';
 import { setStartWithWindows, syncStartWithWindows, startWithWindowsHere } from './autostart.js';
 import { trayStatus } from './status.js';
 import { initTray, startTray, trayAvailable, trayCheckedIn, trayShuttingDown } from './tray.js';
@@ -482,6 +482,13 @@ async function updateSettingsFromBody(input) {
   // The web version has no Windows start-up, no icon next to the clock and a fixed port.
   if (SERVER_MODE) for (const key of ['start_with_windows', 'tray_icon', 'port']) delete body[key];
   for (const [key, value] of Object.entries(body)) {
+    if (key === 'claude_default_choice' || key === 'default_model') {
+      if (key === 'default_model' && Object.hasOwn(body, 'claude_default_choice')) continue;
+      const choice = String(value ?? '').trim() || 'newest-sonnet';
+      const resolved = choice === 'newest-sonnet' ? newestSonnet((await listModels()).models) : choice;
+      saveClaudeChoice(choice, resolved);
+      continue;
+    }
     if (key === 'api_key') {
       const v = String(value ?? '').trim();
       if (v) {
@@ -521,7 +528,10 @@ app.post('/api/budget/resume', wrap(() => {
   emit('projects-changed', {});
 }));
 
-app.get('/api/models', wrap(() => listModels()));
+app.get('/api/models', wrap(async () => {
+  const catalog = await listModels();
+  return { ...catalog, newestSonnet: newestSonnet(catalog.models) };
+}));
 
 /**
  * Opens a visible PowerShell window to install Kimi Code CLI (official installer) or to log in to it.
@@ -632,7 +642,7 @@ app.delete(accountLogin, browserLogin(cancelLogin));
 
 app.get('/api/templates', wrap(() => ({ brief: BRIEF_TEMPLATE, task_prompt: DEFAULT_TASK_PROMPT })));
 
-app.get('/api/diagnostics', wrap(() => diagnostics()));
+app.get('/api/diagnostics', wrap(async () => ({ ...await diagnostics(), paused_since: pausedSince() })));
 
 app.post('/api/open', wrap((req) => {
   desktopOnly();
@@ -982,7 +992,7 @@ app.post('/api/projects/:id/chat', wrap(async (req, res) => {
   if (!message) throw httpError(400, 'Write a message first.');
   if (message.length > MAX_MESSAGE_LENGTH) throw httpError(400, `The message is too long (${message.length} characters, the limit is ${MAX_MESSAGE_LENGTH}).`);
   // Starting the agent needs it to be ready; a message that only joins the queue does not.
-  if (!activeRunId(p.id)) await ensureAgentReady(p);
+  if (!activeRunId(p.id) && !pausedSince()) await ensureAgentReady(p);
   const r = sendMessage(p.id, message, { newConversation: Boolean(req.body?.new_conversation), attribution: requestAttribution(req) });
   if (r.status === 'skipped') throw httpError(409, `The message was not sent: ${r.reason.replace(/^skipped: /, '')}.`);
   // feat/agent-stand-in: accepted, but it waits until its agent is back (or another agent can take it).
@@ -1611,18 +1621,6 @@ async function shutdown(code = 0) {
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => shutdown(0));
 
-async function checkDefaultModel() {
-  const { models, source } = await listModels();
-  if (source !== 'api' || !models.length) return;
-  const current = getSetting('default_model');
-  if (models.some((m) => m.id === current)) return;
-  const pick = pickDefaultModel(models);
-  if (pick) {
-    setSetting('default_model', pick);
-    console.log(`The default model "${current}" is not available for this API key; using "${pick}" instead.`);
-  }
-}
-
 async function start() {
 const portArg = args.find((a) => a.startsWith('--port='));
 const firstPort = Number(portArg?.split('=')[1]) || Number(process.env.PORT) || getSetting('port') || 4280;
@@ -1691,8 +1689,14 @@ try {
 }
 
 // feat/activity-log: the heartbeat left before this start dates the downtime and the steps the restart cut off.
+try {
+  migrateSonnetDefault();
+} catch (error) {
+  console.warn('Could not migrate the Claude model setting:', error.message);
+}
 recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
+setInterval(drainQueues, 5_000).unref();
 startScheduler();
 // feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can
 // take them, and gives idle projects back to their own agent. Its first look is now, after the interrupted runs were
@@ -1717,7 +1721,7 @@ setInterval(dailyBackup, 3600_000).unref();
 const historyDelay = Number(process.env.RUNNER_HISTORY_DELAY_MS || 10_000);
 setTimeout(() => catchUpDays(), Number.isFinite(historyDelay) ? Math.max(0, historyDelay) : 10_000).unref();
 setInterval(snapshotRecentDays, 3600_000).unref();
-checkDefaultModel().catch(() => {});
+listModels().catch(() => {});
 }
 
 if (process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url))) await start();

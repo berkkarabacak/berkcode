@@ -1,5 +1,7 @@
 // Finds Kimi Code CLI and checks it is ready (installed, logged in, which models it offers).
 // The check opens a session without sending a prompt, so it does not use any subscription quota.
+import { checkFailure } from './checkFailure.js';
+import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,9 +13,6 @@ import { killTree } from './processes.js';
 import { statusCache } from './statusCache.js';
 
 const execFileAsync = promisify(execFile);
-
-/** Preferred Kimi models, best first: K3.1 Pro, then K3, then K2.8. */
-export const PREFERRED_KIMI_MODELS = ['kimi-code/k3.1-pro', 'kimi-code/k3', 'kimi-code/kimi-for-coding'];
 
 export const ACP_CLIENT_CAPABILITIES = { fs: { readTextFile: false, writeTextFile: false }, terminal: false };
 
@@ -63,8 +62,8 @@ export function kimiSetupScript(action, kimiPath = null) {
   return lines.join('\n');
 }
 
-export function pickKimiModel(available) {
-  return PREFERRED_KIMI_MODELS.find((m) => available.includes(m)) ?? available[0] ?? null;
+export function pickKimiModel(available, current) {
+  return newestModel(available, current);
 }
 
 export function modelOptionsFrom(configOptions) {
@@ -90,6 +89,17 @@ export function kimiEnv(home) {
   return { ...process.env, KIMI_CODE_HOME: home, KIMI_CODE_NO_AUTO_UPDATE: '1' };
 }
 
+export async function initializeKimi(rpc, timeout) {
+  try {
+    const reply = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, timeout);
+    if (reply?.protocolVersion !== 1) throw new Error('Unsupported ACP version.');
+    return reply;
+  } catch (error) {
+    error.probeFailure = checkFailure(error, true);
+    throw error;
+  }
+}
+
 async function probe(cmd, home) {
   const dir = home ? path.join(home, 'check') : path.join(DATA_DIR, 'kimi-check');
   fs.mkdirSync(dir, { recursive: true });
@@ -101,7 +111,7 @@ async function probe(cmd, home) {
   });
   const rpc = new JsonRpcConnection(child);
   try {
-    const handshake = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 45_000);
+    const handshake = await initializeKimi(rpc, 45_000);
     const version = kimiVersion(handshake?.agentInfo?.version);
     let session;
     try {
@@ -150,11 +160,10 @@ async function check(home) {
       loggedIn: result.loggedIn,
       models: result.models,
       currentModel: result.current ?? null,
-      preferredModel: pickKimiModel(ids),
-      hasK31: ids.includes('kimi-code/k3.1-pro'),
+      preferredModel: pickKimiModel(ids, result.current),
       message: result.loggedIn ? 'Ready.' : 'Kimi Code CLI is installed but not signed in. Under Settings → Kimi, press "Sign in".',
     };
   } catch (err) {
-    return { installed: true, path: cmd.command, version: await commandVersion(cmd, home), loggedIn: false, models: [], message: `Kimi Code CLI did not respond: ${err.message}` };
+    return { installed: true, path: cmd.command, version: await commandVersion(cmd, home), loggedIn: false, models: [], probeFailure: err.probeFailure ?? checkFailure(err), message: `Kimi Code CLI did not respond: ${err.message}` };
   }
 }

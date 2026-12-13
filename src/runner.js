@@ -1,12 +1,13 @@
 // The run lifecycle shared by all agents: lock, checks, restore point, prompt, limits, progress check,
 // change tracking and bookkeeping. The conversation itself is done by an agent adapter (src/agents/*).
 // A run is started by the schedule, by "Run now", or by a message the owner types in the chat.
+import { listModels, newestSonnet, claudeDefaultModel } from './anthropicApi.js';
 import fs from 'node:fs';
 import { db, now, checkpoint, transaction } from './db.js';
 import { attributionFields, attributionFromRow, attributionText, defaultAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { emit } from './events.js';
 import { samePath } from './paths.js';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, setSetting, pausedSince, resumeNewWork } from './settings.js';
 import { redact, redactOpenRouter } from './redact.js';
 import { prepareGitHubRun, saveToGitHub } from './github.js';
 import { finalMessage } from './replies.js';
@@ -18,14 +19,15 @@ import { createRestorePoint, fingerprintFolder, diffFingerprints } from './resto
 import { createSteps, finishRunActivity, closeInterruptedSteps, runEndReason, setEndReason, stopEndReason, sessionUsageOf } from './activity.js';
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
-import { runCodexConversation } from './agents/codex.js';
+import { openAiStatus } from './agents/codexInfo.js';
+import { codexModelChoice, runCodexConversation } from './agents/codex.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
 import { runOpenAiConversation } from './agents/openai.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
-import { accountsFor, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
+import { accountsFor, sessionAccountStatus, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 import { recordCodexReading } from './credits.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
 import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX, rewordWaiting } from './availability.js';
@@ -257,7 +259,7 @@ function queueAtFront(projectId, text, by, heldReason = null, queuedAt = null) {
 /** Starts a run with the first waiting message if the agent is free. Returns the run, or null. */
 export function sendNextQueued(projectId) {
   projectId = Number(projectId);
-  if (stopping || projectFolderBusy(projectId)) return null;
+  if (stopping || projectFolderBusy(projectId) || pausedSince()) return null;
   const next = firstWaiting.get(projectId);
   if (!next) return null;
   let r;
@@ -309,7 +311,7 @@ export function sendMessage(projectId, text, { newConversation = false, attribut
     releaseWaitingForAgent(projectId);
     return { queued: true, item };
   }
-  if (projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
+  if (pausedSince() || projectFolderBusy(projectId) || firstWaiting.get(projectId)) {
     const reason = projectRunBlock(getProject(projectId)?.agent);
     if (reason) throw new Error(reason);
     const item = queueMessage(projectId, text, { newConversation, attribution });
@@ -491,7 +493,7 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
     const last = db
       .prepare('SELECT model, effort FROM runs WHERE project_id = ? AND session_id = ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1')
       .get(project.id, project.session_id);
-    if (last && project.model && last.model !== project.model) return 'the model was changed';
+    if (project.agent === 'openrouter' && last && project.model && last.model !== project.model) return 'the model was changed';
     if (last && limits.effort && last.effort && last.effort !== limits.effort) return 'the thinking effort was changed';
   }
   return null;
@@ -546,6 +548,11 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   if (reason) throw new Error(reason);
   const by = attributionFields(attribution === undefined ? defaultAttribution(trigger) : attribution);
 
+  const paused = () => {
+    if (message && queueId == null && !restart) return { queued: true, item: queueMessage(projectId, message, { newConversation, attribution }) };
+    return waitingResult({ agent: project.agent, reason: 'update', text: 'Paused for an update.' });
+  };
+  if (pausedSince()) return paused();
   if (active.has(projectId)) return recordSkipped(project, trigger, 'skipped: previous run still active', by);
   if (folderOperations.has(projectId)) return recordSkipped(project, trigger, 'skipped: project folder is busy', by);
   // feat/agent-stand-in: while the project's agent is out of usage or credit, another agent does the run, or the
@@ -594,7 +601,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
   }
 
   message = message ? redactOpenRouter(String(message)) : null;
-  const { runId, conversationId, freshReason, initialLog } = transaction(() => {
+  // Serialize the last pause check and the running row with pause-new-work in the other process.
+  const started = transaction(() => {
+    if (pausedSince()) return null;
     if (newConversation && (!project.fresh_pending || project.fresh_after_failure)) {
       setProjectFields(projectId, { fresh_pending: 1 });
       project = getProject(projectId);
@@ -618,7 +627,9 @@ export function startRun(projectId, trigger = 'manual', { message = null, newCon
       if (queueId != null) noteDelivery(queueId, runId, initialLog.seq);
     }
     return { runId, conversationId, freshReason, initialLog };
-  });
+  }, 'IMMEDIATE');
+  if (!started) return paused();
+  const { runId, conversationId, freshReason, initialLog } = started;
 
   const ctx = {
     runId,
@@ -826,6 +837,17 @@ async function executeRun(project, runId, ctx, initialLog) {
     // feat/agent-stand-in: say in the chat why another agent answers.
     if (ctx.agentChanged) log('system', ctx.agentChanged.note);
     if (project.agent === 'claude' && !getSetting('api_key')) throw new RunError('No Claude API key is set. Open Settings and enter your API key.');
+    if (project.agent === 'claude') {
+      const catalog = await listModels();
+      model = project.model || claudeDefaultModel();
+      if (catalog.source === 'api' && !catalog.models.some(m => m.id === model)) {
+        const fallback = newestSonnet(catalog.models);
+        log('warning', `Claude no longer lists "${model}". Using ${fallback} for this session.`);
+        model = fallback;
+      }
+      limits.model = model;
+      db.prepare('UPDATE runs SET model = ? WHERE id = ?').run(model, runId);
+    }
     if (project.agent === 'openrouter' && !getSetting('openrouter_key')) throw new RunError(OPENROUTER_NO_KEY);
     if (project.agent === 'openai' && !getSetting('openai_key')) throw new RunError(OPENAI_NO_KEY);
     let stat = null;
@@ -876,12 +898,32 @@ async function executeRun(project, runId, ctx, initialLog) {
     before = fingerprintFolder(project.folder);
 
     const fresh = getProject(projectId);
-    const freshReason = ctx.freshReason;
+    let freshReason = ctx.freshReason;
     const previousSession = freshReason ? null : (ctx.restart ? ctx.restart.sessionId : fresh.session_id);
     const previousAccount = ctx.restart ? ctx.restart.accountId : fresh.session_account_id;
     let accountChanged = Boolean(previousSession && account &&
       (previousAccount == null ? !account.is_main : previousAccount !== account.id));
     let resumeId = accountChanged ? null : previousSession;
+    // ACP's loaded session reports its old model. Compare with the current catalog
+    // for the selected account, including any fallback for a missing or refused pin.
+    let modelChanged = false;
+    const acp = ['kimi', 'antigravity'].includes(project.agent);
+    const pinnedCodex = limits.model && ['codex', 'openai'].includes(project.agent);
+    if (resumeId && (acp || pinnedCodex)) {
+      const previous = db.prepare(`SELECT model FROM runs WHERE project_id = ? AND session_id = ?
+        AND id < ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1`).get(projectId, resumeId, runId);
+      const apiKey = project.agent === 'openai';
+      const probe = apiKey ? openAiStatus({ waitForFresh: true }) : sessionAccountStatus(account);
+      const status = await unlessAbandoned(probe.catch(() => null), ctx);
+      const wanted = pinnedCodex
+        ? codexModelChoice(status, limits.model, account ? extraAccountHome(account) : undefined, apiKey).actual
+        : status?.models?.some(m => m.id === limits.model) ? limits.model : status?.preferredModel;
+      if (previous && wanted && previous.model !== wanted) {
+        modelChanged = true;
+        freshReason = `the model changed from ${previous.model} to ${wanted}`;
+        resumeId = null;
+      }
+    }
     const baseline = resumeId && resumeId === fresh.session_id ? fresh.session_cost_total || 0 : 0;
 
     // Claude gets the standing rules through its system prompt and ChatGPT as developer instructions; Kimi has no such
@@ -895,7 +937,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       // The agent ended its turn without working on the message handed over: it goes back to the queue, and the session
       // goes on to the progress check.
       if (handOver) returnHandOver();
-      const queued = leftOver == null ? firstWaiting.get(projectId) : null;
+      const queued = leftOver == null && !pausedSince() ? firstWaiting.get(projectId) : null;
       if (queued && !queued.new_conversation) {
         const entry = log('user', queued.text, queued.id);
         queueChanged(projectId);
@@ -925,6 +967,7 @@ async function executeRun(project, runId, ctx, initialLog) {
         usedLabels.push(account.label);
         recordRunAccounts.run(usedLabels.join(' → '), runId);
       }
+      ctx.rememberModel = id => db.prepare('UPDATE runs SET model = ? WHERE id = ?').run(id, runId);
       ctx.rememberSession = (id) => recordSession.run(id, account?.id ?? null, runId);
       ctx.rememberSession(resumeId);
 
@@ -936,7 +979,7 @@ async function executeRun(project, runId, ctx, initialLog) {
       const githubNote = githubRun ? githubRun.prompt + '\n\n' : '';
       const buildFreshPrompt = (current) => {
         const restarting = restartTurn();
-        const handoff = accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
+        const handoff = modelChanged || accountChanged || restarting || ctx.agentChanged ? handoffContext(projectId, ctx, inFlight.seq) : '';
         const request = restarting && inFlight.message ? `${RESTART_PROMPT}\n\nOriginal request:\n${inFlight.message}` : inFlight.message;
         const task = request ? buildChatPrompt(current, request) : buildPrompt(current, { trigger: ctx.trigger });
         return githubNote + (project.agent === 'kimi' ? kimiRules : '') +
@@ -1298,6 +1341,7 @@ function requeueAfterOutage({ project, runId, ctx, inFlight, outage, didSteps })
 /** Resume the last turn of every interrupted run that has no replacement yet. */
 export function recoverInterruptedRuns() {
   if (stopping) return;
+  resumeNewWork();
   // feat/activity-log: steps cut off by the restart end at their run's last sign of life, not now.
   closeInterruptedSteps();
   // A crash or forced process exit can leave a run marked as running.
@@ -1355,6 +1399,16 @@ export function recoverInterruptedRuns() {
     if (held) queueChanged(run.project_id);
     // feat/idle-projects: the interrupted work could not go on; the project is idle.
     noteIfIdle(run.project_id);
+  }
+  drainQueues();
+}
+
+// A CLI resume or an expired pause has no in-process event to wake waiting messages.
+export function drainQueues() {
+  if (stopping || pausedSince()) return;
+  // A pause can arrive between startup recovery and a restart attempt.
+  for (const row of db.prepare("UPDATE chat_queue SET held_reason = NULL WHERE held_reason = 'Paused for an update.' RETURNING project_id").all()) {
+    queueChanged(row.project_id);
   }
   for (const { project_id } of db.prepare('SELECT DISTINCT project_id FROM chat_queue WHERE held_reason IS NULL ORDER BY project_id').all()) {
     sendNextQueued(project_id);

@@ -60,6 +60,7 @@ token_header() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import json, sys; t = json.load(open(sys.argv[1])); open(sys.argv[2], "w").write("Authorization: Bearer %s\n" % t["token"]); print(t["id"])' "$1" "$2"
   else
+    # shellcheck disable=SC2016 # The template literal belongs to JavaScript.
     node -e 'const fs = require("fs"); const t = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); fs.writeFileSync(process.argv[2], `Authorization: Bearer ${t.token}\n`); console.log(t.id)' "$1" "$2"
   fi
 }
@@ -101,6 +102,16 @@ if [ -r "$PASSWORD_FILE" ]; then
   check "after signing out the session is over" 401 "$(req GET /api/projects -H "Cookie: $cookie")"
 else
   echo "SKIP  signing in: $PASSWORD_FILE cannot be read here (run as root on the server, or set PASSWORD_FILE)"
+fi
+
+if [ "${SKIP_AGENT_CHECK:-0}" != 1 ] && [ "${BASE%/}" = "http://127.0.0.1:${PORT:-4280}" ]; then
+  result=0
+  docker exec "${NAME:-agent-runner}" node src/cli.js agent-check --changed || result=$?
+  case "$result" in
+    0) echo "OK    changed agents replied" ;;
+    2) echo "SKIP  no available agents need checking" ;;
+    *) echo "FAIL  agent check"; failed=$((failed + 1)) ;;
+  esac
 fi
 
 echo

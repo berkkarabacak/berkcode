@@ -66,7 +66,7 @@ const option = (id, category, currentValue, values) => ({
   options: values.map(([value, name]) => ({ value, name })),
 });
 const configOptions = () => [
-  option('which-model', 'model', session.model, [['fixture-neon', 'Fixture Neon'], ['fixture-flash', 'Fixture Flash']]),
+  option('which-model', 'model', session.model, [...(process.env.FAKE_AGY_UPGRADE ? [['gemini-4-hydrogen', 'Hydrogen'], ['gemini-4.1-hydrogen', 'Hydrogen 4.1']] : []), ['fixture-neon', 'Fixture Neon'], ['fixture-flash', 'Fixture Flash']]),
   option('reasoning', 'thought_level', session.thinking, [['low', 'Low'], ['high', 'High'], ['minimal', 'Minimal']]),
   option('mode', null, session.mode, [['auto', 'Auto'], ['plan', 'Plan']]),
 ];
@@ -145,7 +145,7 @@ async function handle(method, params) {
       session = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (method === 'session/load') say('replayed history should be hidden');
     } else {
-      session = { model: 'fixture-neon', thinking: 'low', mode: 'plan', turn: 0 };
+      session = { model: process.env.FAKE_AGY_UPGRADE ? 'gemini-4-hydrogen' : 'fixture-neon', thinking: 'low', mode: 'plan', turn: 0 };
       fs.mkdirSync(sessions, { recursive: true });
       fs.writeFileSync(path.join(sessions, sessionId), JSON.stringify(session));
     }
@@ -169,6 +169,12 @@ async function handle(method, params) {
   }
   assert.equal(method, 'session/prompt');
   assert.equal(params.sessionId, sessionId);
+  if (params.prompt[0].text === 'Reply with exactly: OK') {
+    assert.ok(!access);
+    if (session.model === process.env.FAKE_CHECK_REFUSE) throw error(-32603, 'Model not supported on this plan');
+    say('OK');
+    return { stopReason: 'end_turn' };
+  }
   assert.ok(access);
   cancelled = false;
   const text = params.prompt[0].text;

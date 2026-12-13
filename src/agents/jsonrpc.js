@@ -32,7 +32,9 @@ export class JsonRpcConnection {
     let msg;
     try {
       msg = JSON.parse(line);
+      if (!msg || typeof msg !== 'object') throw new Error('Invalid event');
     } catch {
+      // A CLI can print a banner or blank line between JSON-RPC messages.
       return;
     }
     if (msg.method) {

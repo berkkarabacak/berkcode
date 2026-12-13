@@ -163,6 +163,26 @@ test('tool allowlist, safe reads and navigation reject secrets, deletion and unk
   assert.match(deleted.error, /must be done by hand/);
 });
 
+test('voice selects newest Sonnet and undo restores the choice even through the old setting name', async () => {
+  const pick = async values => {
+    const proposal = await propose([{ type: 'settings', values }]);
+    await tool('apply_change', { change_id: proposal.change_id });
+  };
+  const read = async () => (await tool('get_settings')).settings.claude_default_choice;
+  assert.match((await read()).note, /newest-sonnet/);
+  await pick({ default_model: 'claude-haiku-5-5' });
+  assert.equal((await read()).value, 'claude-haiku-5-5');
+  await tool('undo_last_change');
+  assert.equal((await read()).value, 'newest-sonnet');
+  await pick({ claude_default_choice: 'claude-haiku-5-5' });
+  await pick({ claude_default_choice: 'newest Sonnet' });
+  assert.equal((await read()).value, 'newest-sonnet');
+  assert.equal((await read()).current_model, 'claude-sonnet-5-5');
+  await tool('undo_last_change');
+  assert.equal((await read()).current_model, 'claude-haiku-5-5');
+  await pick({ claude_default_choice: 'newest-sonnet' });
+});
+
 test('a hard-task proposal applies once and undo restores the complete previous level', async () => {
   await tool('apply_change', { change_id: 'change_not_proposed' }, 400);
   const before = JSON.parse((await call('GET', '/api/settings')).task_levels);

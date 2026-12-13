@@ -1,8 +1,9 @@
 // Drives Antigravity over ACP and attaches project memory for the lifetime of the run.
+import { checkFailure } from './checkFailure.js';
 import { stripVTControlCharacters } from 'node:util';
 import {
   ANTIGRAVITY_MISSING, ANTIGRAVITY_SIGN_IN, antigravityCommand, antigravityHome,
-  antigravityOption, antigravityChoices, isAntigravityAuthError, invalidateAntigravityStatus,
+  antigravityOption, antigravityChoices, preferredAntigravityModel, isAntigravityAuthError, invalidateAntigravityStatus,
   restoreAntigravityToken, saveAntigravityToken, openAntigravity, initializeAntigravity, closeAntigravity,
 } from './antigravityInfo.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
@@ -18,7 +19,7 @@ const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_ca
 const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
 
 export async function runAntigravityConversation({
-  ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  ctx, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
   onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
@@ -27,9 +28,10 @@ export async function runAntigravityConversation({
   if (!cmd) return { ...out, fatal: true, error: ANTIGRAVITY_MISSING };
 
   const profile = home ?? antigravityHome();
-  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const grantKey = grant.url.split('/').at(-1);
-  const safe = (value) => redact(String(value ?? '').replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]')
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const grantKey = grant?.url.split('/').at(-1);
+  const stripGrant = text => grant ? text.replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]') : text;
+  const safe = (value) => redact(stripGrant(String(value ?? ''))
     .replace(/https?:\/\/127\.0\.0\.1:\d+\/mcp\/\w*/gi, '[memory address]')
     .replace(/\b(?:ya29\.[\w.-]+|1\/\/[\w.-]+|Bearer\s+[^\s"',;]+)/gi, '[redacted]'));
   const emit = (kind, value) => log(kind, safe(value));
@@ -143,6 +145,7 @@ export async function runAntigravityConversation({
   }, 1000);
 
   function fail(err, usageLimit = antigravityUsageLimit(err)) {
+    if (checkOnly && err) out.checkFailure = checkFailure(err);
     if (usageLimit) {
       out.usageLimit = usageLimit;
       out.interruptedSteps = steps;
@@ -168,7 +171,7 @@ export async function runAntigravityConversation({
 
     caps = await initializeAntigravity(rpc, 60_000);
     const append = caps._meta?.antigravity?.systemPrompt?.append;
-    const params = { cwd: folder, mcpServers: [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }],
+    const params = { cwd: folder, mcpServers: !grant ? [] : [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }],
       ...(append && systemAppend ? { _meta: { antigravity: { systemPrompt: { append: systemAppend } } } } : {}) };
     let config;
     if (resumeId && !ctx.stopReason) {
@@ -213,12 +216,16 @@ export async function runAntigravityConversation({
     let model, effort;
     if (!out.resumed) {
       model = await setOption('model', limits.model);
-      if (limits.model && !model) emit('warning', `Antigravity does not offer "${limits.model}" on this account. Using its default model.`);
+      if (!model && !useCliDefault) {
+        model = await setOption('model', preferredAntigravityModel(antigravityOption(config, 'model')));
+        if (limits.model) emit('warning', `Antigravity does not offer "${limits.model}". Using ${model || 'the default'}.`);
+      }
       effort = await setOption('thought_level', limits.effort);
       if (limits.effort && !effort) emit('warning', `Antigravity does not offer "${limits.effort}" thinking for this model. Using its default level.`);
       await setOption('mode', 'auto');
     }
     out.model = model ?? antigravityOption(config, 'model')?.currentValue ?? (out.resumed ? limits.model : null);
+    ctx.rememberModel?.(out.model);
     effort ??= antigravityOption(config, 'thought_level')?.currentValue;
     emit('system', `Antigravity ${out.resumed ? 'continues its previous session' : 'started a new session'} · model ${out.model ?? 'default'} · thinking ${effort ?? 'default'} · session ${sessionId}`);
 
@@ -245,7 +252,7 @@ export async function runAntigravityConversation({
         failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';
       out.outcomes.push(outcome);
       if (outcome === 'error') {
-        if (failure || usageLimit) fail(failure, usageLimit);
+        if (failure || usageLimit) fail(failure ?? response, usageLimit);
         else {
           out.error = `Antigravity ended the turn (${diagnostic(response?.stopReason ?? 'unknown reason')}).`;
           includeStderr = true;
@@ -262,6 +269,7 @@ export async function runAntigravityConversation({
   } catch (err) {
     flush();
     out.outcomes.push(ctx.stopReason ? 'cancelled' : 'error');
+    if (checkOnly) out.checkFailure = checkFailure(err, Boolean(connection && !caps));
     if (!ctx.stopReason) fail(err);
   } finally {
     clearInterval(flushTimer);
@@ -279,7 +287,7 @@ export async function runAntigravityConversation({
           .map((line) => clip(line, 500)).join('\n');
         if (tail) out.error += `\n${tail}`;
       }
-      grant.revoke();
+      grant?.revoke();
     }
   }
   return out;

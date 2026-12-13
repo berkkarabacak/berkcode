@@ -28,9 +28,11 @@ Older Gemini projects can still be opened, renamed and deleted, including after 
 | | ChatGPT | Kimi | Antigravity | OpenAI API | Claude | OpenRouter |
 | --- | --- | --- | --- | --- | --- | --- |
 | How it is paid | Your ChatGPT subscription | Your Kimi Code subscription | Your Google AI plan quota | Your OpenAI platform credits, per use | Your Anthropic API key, per use | Your OpenRouter credits, per use |
-| Default model | Codex's default with High reasoning | Best available Kimi model with Max thinking | Antigravity CLI's current model and thinking level | Codex's default with High reasoning | Claude Sonnet 5.5 | DeepSeek V4.1 Flash 1017 if available |
+| Default model | Automatic with High reasoning | Automatic with Max thinking | Automatic with the default thinking level | Automatic with High reasoning | Newest Sonnet (5.5 if unavailable) | DeepSeek V4.1 Flash 1017 if available |
 | Limits per session | Steps and time | Steps and time | Steps and time | Steps, time and money | Steps, time and money | Steps, time and money |
 | Chat, message queue, memory, schedules, Stop, restore points, run history | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+ChatGPT, OpenAI API, Kimi and Antigravity follow the program’s default model and choose a newer version only within the same family and variant. A project’s own model takes priority while it is available.
 
 All agents share the same project memory system. Each session reads what earlier sessions recorded and writes down what it did.
 

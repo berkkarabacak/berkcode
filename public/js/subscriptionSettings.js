@@ -1,4 +1,5 @@
 import { $, api, attempt, esc, modal } from './util.js';
+import { modelLabel, modelName } from './modelLabels.js';
 import { SETTINGS_PAGES } from './settingsCatalog.js';
 import { pageRow, settingRow, settingsSection } from './settingsUi.js';
 import { showAccountSettings } from './accounts.js';
@@ -57,7 +58,7 @@ export function statusRows(page, info) {
   if (!info.installed) return version;
   const plan = info.plan ? ` (${info.plan.charAt(0).toUpperCase()}${info.plan.slice(1)})` : '';
   const models = info.models || [];
-  const model = models.find(({ id }) => id === info.preferredModel)?.name || info.preferredModel || `${name} default`;
+  const model = modelLabel(modelName(models, info.preferredModel));
   return version + [
     pageRow(page, 'sign-in', {
       description: !info.loggedIn ? info.message : '',
@@ -65,8 +66,8 @@ export function statusRows(page, info) {
     }),
     pageRow(page, 'default-model', {
       control: info.loggedIn ? esc(model + reasoning) : '—',
-      detail: info.loggedIn && models.length ? `<details><summary>Available models</summary><p>${esc(models.map(({ name }) => name).join(', '))}</p></details>` : '',
-      ...(page === 'kimi' && info.loggedIn && !info.hasK31 ? { description: 'K3.1 Pro is missing from your model list. Sign in again to refresh it.' } : {}),
+      detail: `<p class="settings-note muted">The program's recommended model, moved to its newer versions as they appear.</p>` +
+        (info.loggedIn && models.length ? `<details><summary>Available models</summary><p>${esc(models.map(({ name }) => name).join(', '))}</p></details>` : ''),
     }),
   ].join('');
 }

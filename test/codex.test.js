@@ -191,7 +191,7 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(start.json, true);
   assert.equal(start.sandbox, 'danger-full-access');
   assert.equal(start.cwd, project.folder);
-  assert.equal(start.model, null, 'no model chosen: Codex uses its default');
+  assert.equal(start.model, 'gpt-5.6-sol', 'the preferred model is passed to exec');
   assert.equal(start.codexHome, codexHome());
   assert.equal(start.apiKeyInEnv, false);
   const c = start.config;
@@ -199,7 +199,7 @@ test('a ChatGPT run uses the shared memory, records its work and starts Codex as
   assert.equal(c.model_reasoning_effort, 'high');
   assert.match(c['mcp_servers.agent_memory.url'], /^http:\/\/127\.0\.0\.1:\d+\//);
   assert.equal(c['mcp_servers.agent_memory.default_tools_approval_mode'], 'approve');
-  assert.equal(c['features.tool_search_always_defer_mcp_tools'], false);
+  assert.equal(c['features.tool_search_always_defer_mcp_tools'], undefined);
   assert.equal(c['memories.generate_memories'], false);
   assert.equal(c['memories.use_memories'], false);
   assert.equal(c['history.persistence'], 'none');
@@ -228,6 +228,37 @@ test('the next ChatGPT run continues the same Codex thread', async () => {
   assert.equal(getProject(project.id).runs_on_session, 2);
 });
 
+test('Codex runs a newer variant, retries a plan refusal once, and remembers it for a day', async () => {
+  process.env.FAKE_CODEX_UPGRADE = '1';
+  try {
+    assert.equal((await codexStatus({ refresh: true })).preferredModel, 'gpt-5.7-sol');
+    const upgraded = await runAndWait(newProject('newest-sol').id);
+    assert.equal(upgraded.model, 'gpt-5.7-sol');
+    assert.equal(execStarts().at(-1).model, upgraded.model);
+    assert.equal((await runAndWait(newProject('unlisted-sol', { model: 'removed' }).id)).model, upgraded.model);
+    process.env.FAKE_CODEX_REFUSE = 'gpt-5.7-sol';
+    const before = execStarts().length;
+    const fallback = await runAndWait(newProject('fallback-sol').id);
+    assert.equal(fallback.status, 'success', fallback.error);
+    assert.equal(fallback.model, 'gpt-5.6-sol');
+    assert.deepEqual(execStarts().slice(before).map(s => s.model), ['gpt-5.7-sol', null]);
+    assert.ok(fallback.logs.some(l => /refused.*24 hours/.test(l.content)));
+    const key = 'codex_refused:main:gpt-5.7-sol';
+    const remaining = Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(key).value) - Date.now();
+    assert.ok(remaining > 86_000_000 && remaining <= 86_400_000);
+    delete process.env.FAKE_CODEX_REFUSE;
+    await runAndWait(newProject('remembered-sol').id);
+    assert.equal(execStarts().at(-1).model, null);
+    db.prepare("UPDATE settings SET value = '0' WHERE key = ?").run(key);
+    await runAndWait(newProject('retry-sol').id);
+    assert.equal(execStarts().at(-1).model, 'gpt-5.7-sol');
+  } finally {
+    delete process.env.FAKE_CODEX_REFUSE;
+    delete process.env.FAKE_CODEX_UPGRADE;
+    invalidateCodexStatus();
+  }
+});
+
 test('the chosen model and reasoning level are used when the ChatGPT plan offers them, else Codex’s defaults', async () => {
   const project = newProject('codex-model', { model: 'gpt-5.5', effort: 'xhigh' });
   const first = await runAndWait(project.id);
@@ -254,9 +285,10 @@ test('the chosen model and reasoning level are used when the ChatGPT plan offers
   const third = await runAndWait(project.id);
   assert.equal(third.status, 'success', third.error);
   start = execStarts().at(-1);
-  assert.equal(start.model, null);
+  assert.equal(start.model, 'gpt-5.6-sol');
   assert.equal(start.config.model_reasoning_effort, 'ultra', 'the default model has "ultra"');
   assert.equal(third.model, 'gpt-5.6-sol');
+  assert.equal((await runAndWait(project.id)).session_id, third.session_id);
   assert.ok(third.logs.some((l) => l.type === 'warning' && /does not offer the model "gpt-imaginary"/.test(l.content)));
 });
 

@@ -73,8 +73,8 @@ function paidAgentPage(page, context) {
   const config = PAID_PAGES[page];
   const claude = page === 'claude';
   const field = (id, key, options = {}) => instantRow(page, id, key, settings[key], { unit: 'USD', ...options });
-  const defaults = (claude ? instantRow(page, 'default-model', 'default_model', settings.default_model,
-    { options: modelOptions, detail: '<div class="field-msg bad" data-model-error role="status"></div>' }) : '') +
+  const defaults = (claude ? instantRow(page, 'default-model', 'claude_default_choice', settings.claude_default_choice,
+    { inputId: 'default_model', options: modelOptions, detail: '<div class="field-msg bad" data-model-error role="status"></div>' }) : '') +
     field('run-budget', config.budget, claude ? {} : { inputId: `${page}-run-budget` }) +
     (page === 'openai' ? field('voice-minutes', 'voice_minutes_per_day', { unit: 'minutes', inputId: 'voice-minutes-per-day' }) : '');
   const spending = pageRow(page, 'spending', {
@@ -354,6 +354,7 @@ function wireHelp(root, { shutdown, onRows }) {
   api('GET', '/api/diagnostics').then((d) => {
     const fact = (id, value) => pageRow('help', id, { control: value });
     diag.innerHTML = [
+      d.paused_since ? `<p class="settings-note">Paused for an update since ${new Date(d.paused_since).toTimeString().slice(0, 5)}</p>` : '',
       fact('app-version', esc(d.app_version)),
       fact('claude-engine', `${d.agent_engine.binaryFound ? '✓ ' : ''}Claude Agent SDK ${esc(d.agent_engine.version ?? 'missing')}`),
       fact('node-version', esc(d.node_version)),

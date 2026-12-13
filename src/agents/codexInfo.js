@@ -1,6 +1,8 @@
 // Finds OpenAI's Codex CLI and checks that it is ready: installed, signed in with a ChatGPT account (then it is the
 // "ChatGPT" agent, covered by the ChatGPT subscription), and which models it offers. The check talks to
 // "codex app-server" without starting a conversation, so it uses none of the subscription's quota.
+import { checkFailure } from './checkFailure.js';
+import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,8 +32,7 @@ const MESSAGES = {
  * Settings for every start of Codex. The login is kept as a file in the app's Codex home (data/codex/auth.json), so it
  * moves along with the app folder. The apps connected to the ChatGPT account (for example Gmail or Google Drive),
  * plugins, and control of the desktop or a browser are off: everybody who uses the app shares the owner's ChatGPT
- * account, and an agent only works on its project folder. Codex ignores settings it does not know, so older and newer
- * versions accept these.
+ * account, and an agent only works on its project folder. CI verifies these keys with the pinned CLI's exec parser.
  */
 export const CODEX_BASE_CONFIG = [
   'cli_auth_credentials_store="file"',
@@ -319,7 +320,7 @@ async function check(home, apiKey) {
   if (apiKey && !getSetting('openai_key')) return { ...base, loggedIn: false, models: [], preferredModel: null, message: notLoggedIn };
   try {
     const { account, models } = await probe(cmd, env);
-    const preferredModel = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
+    const preferredModel = newestModel(models, models.find((m) => m.isDefault)?.id);
     if ((!apiKey && account?.type === 'chatgpt') || (apiKey && account?.type === 'apiKey')) {
       return { ...base, loggedIn: true, plan: account.planType ?? null, models, preferredModel, message: 'Ready.' };
     }
@@ -329,8 +330,8 @@ async function check(home, apiKey) {
     return { ...base, loggedIn: false, models, preferredModel, message };
   } catch (err) {
     const signedIn = await loginStatus(cmd, env, apiKey);
-    if (signedIn !== null) return { ...base, loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : notLoggedIn };
-    return { ...base, loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
+    if (signedIn !== null) return { ...base, ...(checkFailure(err) === 'temporary' && { probeFailure: 'temporary' }), loggedIn: signedIn, models: [], preferredModel: null, message: signedIn ? 'Ready.' : notLoggedIn };
+    return { ...base, probeFailure: checkFailure(err), loggedIn: false, models: [], preferredModel: null, message: `Codex CLI did not respond: ${err.message}` };
   }
 }
 

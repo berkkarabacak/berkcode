@@ -14,6 +14,7 @@ import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
 import { runLogLineHtml, runTimingHtml, runTools, runWaited, stepTimesOf } from './js/activity.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
 import { agentStatusHtml, newProjectFormHtml, wireLevelPicker } from './js/newProject.js';
+import { modelName, modelLabel } from './js/modelLabels.js';
 import { parseTaskLevels } from './js/taskLevels.js';
 import { AGENTS, EFFORT_LABELS } from './js/agents.js';
 import { firstSettingsPage, settingsAvailable, SETTINGS_PAGES } from './js/settingsCatalog.js';
@@ -52,8 +53,14 @@ async function loadModels() {
 }
 
 function modelOptions(models, selected, includeDefault) {
+  const sonnet = state.models?.newestSonnet || 'claude-sonnet-5-5';
+  const name = modelName(models, sonnet);
+  const automatic = 'newest-sonnet';
   const ids = models.map((m) => m.id);
-  let html = includeDefault ? `<option value="">Use default (${esc(state.settings?.default_model)})</option>` : '';
+  const current = state.settings?.default_model;
+  let html = includeDefault ? `<option value="">${esc(modelLabel(modelName(models, current) || name, state.settings?.claude_default_choice))}</option>`
+    : `<option value="${automatic}" ${selected === automatic ? 'selected' : ''}>${esc(modelLabel(name, automatic))}</option>`;
+  if (!includeDefault) ids.push(automatic);
   if (selected && !ids.includes(selected)) html += `<option value="${esc(selected)}" selected>${esc(selected)}</option>`;
   html += models.map((m) => `<option value="${esc(m.id)}" ${m.id === selected ? 'selected' : ''}>${esc(m.display_name || m.id)} (${esc(m.id)})</option>`).join('');
   return html;
@@ -1809,7 +1816,6 @@ function loadAgent(agent, refresh = false) {
   return pending;
 }
 
-const kimiModelName = (kimi, id) => kimi?.models?.find((m) => m.id === id)?.name ?? id;
 
 /** The reasoning levels the chosen ChatGPT model offers (all of them while the model list is unknown). */
 function codexEffortOptions(codex, modelId, current, keepCurrent = false) {
@@ -1839,9 +1845,9 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
   if (agent === 'codex' || agent === 'openai') {
     const codex = info?.[agent];
     const models = codex?.models ?? [];
-    const best = codex?.preferredModel ? kimiModelName(codex, codex.preferredModel) : null;
+    const best = modelName(models, codex?.preferredModel);
     const current = project.model || '';
-    const options = [`<option value="">${agent === 'openai' ? 'OpenAI API' : 'Codex'} default${best ? ` (${esc(best)})` : ''}</option>`]
+    const options = [`<option value="">${esc(modelLabel(best))}</option>`]
       .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
       .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)}</option>`));
     return `<div class="row" style="gap:28px;align-items:flex-start">
@@ -1853,8 +1859,8 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
     const status = info?.antigravity;
     const models = status?.models ?? [];
     const current = project.model || '';
-    const preferred = kimiModelName(status, status?.preferredModel);
-    const options = [`<option value="">Antigravity default${preferred ? ` (${esc(preferred)})` : ''}</option>`]
+    const preferred = modelName(models, status?.preferredModel);
+    const options = [`<option value="">${esc(modelLabel(preferred))}</option>`]
       .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
       .concat(models.map(({ id, name }) => `<option value="${esc(id)}" ${id === current ? 'selected' : ''}>${esc(name)} (${esc(id)})</option>`));
     const selected = project.effort || '';
@@ -1867,15 +1873,14 @@ function agentOptionsHtml(agent, info, project = {}, fromLevel = false) {
   }
   const kimi = info?.kimi;
   const models = kimi?.models ?? [];
-  const best = kimi?.preferredModel ? kimiModelName(kimi, kimi.preferredModel) : 'Kimi default';
+  const best = modelName(models, kimi?.preferredModel);
   const current = project.model || '';
-  const options = [`<option value="">Best available (${esc(best)})</option>`]
+  const options = [`<option value="">${esc(modelLabel(best))}</option>`]
     .concat(current && !models.some((m) => m.id === current) ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
     .concat(models.map((m) => `<option value="${esc(m.id)}" ${m.id === current ? 'selected' : ''}>${esc(m.name)} (${esc(m.id)})</option>`));
   const effort = project.effort || 'max';
   return `<div class="row" style="gap:28px;align-items:flex-start">
-      <div><label>Kimi model</label><select name="model">${options.join('')}</select>
-        ${kimi && kimi.loggedIn && !kimi.hasK31 ? '<div class="muted small">K3.1 Pro is missing. <a href="#/settings/kimi">Sign in again from Kimi settings</a> to refresh the model list.</div>' : ''}</div>
+      <div><label>Kimi model</label><select name="model">${options.join('')}</select></div>
       <div><label>Thinking</label><select name="effort">${['max', 'high', 'low'].map((e) => `<option value="${e}" ${e === effort ? 'selected' : ''}>${EFFORT_LABELS.kimi[e]}</option>`).join('')}</select></div>
     </div>`;
 }
@@ -2675,6 +2680,7 @@ function saveSetting(method, url, body) {
     const updated = await api(method, url, body);
     stateRequest++;
     state.settings[key] = updated[key];
+    if (key === 'claude_default_choice') state.settings.default_model = updated.default_model;
     return updated;
   };
   const write = settingsWrites ? settingsWrites.then(save, save) : save();
@@ -2702,7 +2708,7 @@ async function renderSettings(route, focus) {
   const context = {
     ...state,
     port: location.port || 4280,
-    modelOptions: modelOptions(state.models?.models ?? [], state.settings.default_model, false),
+    modelOptions: modelOptions(state.models?.models ?? [], state.settings.claude_default_choice, false),
     loadAgent, loadTaskAgents: () => loadAgents(false, { recheck: true }), browseFolder, refreshSidebar, refresh, saveSetting,
     // feat/agent-stand-in: the latest availability, for parts of the page that redraw after /api/state changes.
     getAvailability: () => state.agentsAvailability,

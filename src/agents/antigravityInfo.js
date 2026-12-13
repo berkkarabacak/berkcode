@@ -1,3 +1,5 @@
+import { checkFailure } from './checkFailure.js';
+import { newestModel } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -159,6 +161,10 @@ export const antigravityOption = (options, category) =>
   options?.find((o) => o.type === 'select' && o.category === category) ??
   options?.find((o) => o.type === 'select' && o.id === category);
 
+export function preferredAntigravityModel(option) {
+  return newestModel(antigravityChoices(option), option?.currentValue) ?? option?.currentValue ?? null;
+}
+
 export function antigravityChoices(option) {
   return (option?.options ?? []).flatMap((entry) => entry.options ?? [entry])
     .filter((entry) => typeof entry.value === 'string').map(({ value, name }) => ({ id: value, name: name ?? value }));
@@ -206,10 +212,10 @@ async function check(home = antigravityHome()) {
     const model = antigravityOption(session.configOptions, 'model');
     const thinking = antigravityOption(session.configOptions, 'thought_level');
     return { ...status, loggedIn: true, models: antigravityChoices(model), thinkingLevels: antigravityChoices(thinking),
-      preferredModel: model?.currentValue ?? null, defaultEffort: thinking?.currentValue ?? null, message: 'Ready.' };
+      preferredModel: preferredAntigravityModel(model), defaultEffort: thinking?.currentValue ?? null, message: 'Ready.' };
   } catch (err) {
     return isAntigravityAuthError(err) ? status : {
-      ...status, message: 'Antigravity sign-in could not be checked. Check the CLI installation and press Check again.',
+      ...status, probeFailure: checkFailure(err, Boolean(connection && !caps)), message: 'Antigravity sign-in could not be checked. Check the CLI installation and press Check again.',
     };
   } finally {
     if (connection) await closeAntigravity(connection, caps, sessionId, { quick: true });

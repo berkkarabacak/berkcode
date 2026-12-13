@@ -1,3 +1,4 @@
+import { claudeDefaultModel } from './anthropicApi.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -317,7 +318,7 @@ export function effectiveLimits(project) {
   const subscription = isSubscription(project.agent);
   const efforts = EFFORTS[project.agent];
   return {
-    model: project.model || (project.agent === 'claude' ? getSetting('default_model') : null),
+    model: project.model || (project.agent === 'claude' ? claudeDefaultModel() : null),
     effort: project.agent === 'antigravity' ? serialize('effort', project.effort, project.agent) :
       efforts ? (efforts.options.includes(project.effort) ? project.effort : efforts.default) : null,
     providerSort: project.agent === 'openrouter' && OPENROUTER_PROVIDER_SORTS.includes(project.provider_sort) && project.provider_sort !== 'automatic' ? project.provider_sort : null,

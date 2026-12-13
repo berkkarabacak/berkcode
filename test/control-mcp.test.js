@@ -41,6 +41,9 @@ function startServer(name, extraEnv = {}) {
     KIMI_CODE_HOME: path.join(dir, 'main-kimi'),
     FAKE_KIMI_STATE: dir,
     RUNNER_CODEX_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs')]),
+    // The stand-in treats a pre-existing auth file as a paid login. Always use this test's homes.
+    RUNNER_CODEX_HOME: path.join(dir, 'data', 'codex'),
+    RUNNER_CODEX_API_HOME: path.join(dir, 'data', 'codex-api'),
     FAKE_CODEX_STATE: dir,
     RUNNER_ANTIGRAVITY_HOME: agyHome,
     RUNNER_ANTIGRAVITY_COMMAND: JSON.stringify([process.execPath, path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs')]),
@@ -284,6 +287,21 @@ test('a project is made, and a message gets its reply in the same call', async (
   firstConversation = r.session.conversation_id;
   const listed = await tool('list_projects');
   assert.equal(listed.find((p) => p.id === projectId).last_session.status, 'done');
+});
+
+test('send_message returns a queued ticket immediately during a deploy pause', async () => {
+  const db = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
+  try {
+    db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES ('update_pause', ?)").run(String(Date.now()));
+    const r = await tool('send_message', { project: projectId, message: 'wait for the update', wait_seconds: 30 });
+    assert.equal(r.status, 'queued');
+    assert.match(r.ticket, /^t_/);
+    assert.match(r.note, /Paused for an update/);
+  } finally {
+    db.prepare("DELETE FROM chat_queue WHERE project_id = ? AND text = 'wait for the update'").run(projectId);
+    db.prepare("DELETE FROM settings WHERE key = 'update_pause'").run();
+    db.close();
+  }
 });
 
 test('messages sent while the agent works wait in its queue, and each one gets its own reply', async () => {

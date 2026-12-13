@@ -1,11 +1,12 @@
 // Runs one Kimi session by driving Kimi Code CLI in ACP mode ("kimi acp"), using the owner's Kimi subscription.
 // The project memory is attached to the session as an MCP server over HTTP (see src/mcpHttp.js).
 import { spawn } from 'node:child_process';
+import { checkFailure } from './checkFailure.js';
 import { kimiUsageLimit } from './usageLimit.js';
 import { kimiRecord, kimiTurnTrouble } from './kimiRecord.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import {
-  ACP_CLIENT_CAPABILITIES, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
+  initializeKimi, kimiCommand, kimiEnv, pickKimiModel, modelOptionsFrom, currentOptionValue, isAuthError, killTree, invalidateKimiStatus,
 } from './kimiInfo.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
 import { MEMORY_SERVER } from '../memoryTools.js';
@@ -67,7 +68,7 @@ function mapStopReason(reason) {
  * Runs one Kimi session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runKimiConversation({ ctx, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runKimiConversation({ ctx, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, onTaken = () => {} }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
   const cmd = kimiCommand();
@@ -77,8 +78,8 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     return out;
   }
 
-  const grant = grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const mcpServers = [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }];
+  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const mcpServers = !grant ? [] : [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }];
   const env = {
     ...kimiEnv(home),
     KIMI_DISABLE_CRON: '1',
@@ -239,6 +240,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     return tail ? `\n${redact(tail.split('\n').slice(-3).join('\n'))}` : '';
   };
   const fail = (err, usageLimit = kimiUsageLimit(err)) => {
+    if (checkOnly && err) out.checkFailure = err.probeFailure ?? checkFailure(err);
     if (usageLimit) {
       out.usageLimit = usageLimit;
       out.interruptedSteps = stepsThisTurn;
@@ -249,6 +251,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     out.fatal = e.fatal;
     if (e.code === 'auth') invalidateKimiStatus(home);
     if (e.code === 'error') out.error += errorTail();
+    if (checkOnly && out.checkFailure === 'inconclusive') out.checkFailure = checkFailure(out.error);
   };
   /**
    * Kimi Code CLI quit by itself (the app did not stop it) during a prompt. `taken`: Kimi had started on it. A message
@@ -338,7 +341,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
   };
 
   try {
-    await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: ACP_CLIENT_CAPABILITIES }, 60_000);
+    await initializeKimi(rpc, 60_000);
 
     let configOptions = null;
     if (resumeId) {
@@ -371,8 +374,12 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     const offered = modelOptionsFrom(configOptions);
     if (!out.resumed) {
       // Model and thinking effort are chosen when a session starts; switching them inside a session hurts quality.
-      const wanted = limits.model || pickKimiModel(offered.map((m) => m.id));
-      if (wanted && offered.some((m) => m.id === wanted)) {
+      const listed = offered.some(m => m.id === limits.model);
+      const wanted = listed ? limits.model : pickKimiModel(offered.map(m => m.id), currentOptionValue(configOptions, 'model'));
+      if (limits.model && !listed) log('warning', `Kimi does not offer "${limits.model}". Using ${wanted || 'the default'}.`);
+      if (useCliDefault) {
+        out.model = currentOptionValue(configOptions, 'model');
+      } else if (wanted && offered.some((m) => m.id === wanted)) {
         await rpc.request('session/set_config_option', { sessionId, configId: 'model', value: wanted }, 30_000);
         out.model = wanted;
       } else {
@@ -387,6 +394,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     } else {
       out.model = currentOptionValue(configOptions, 'model') ?? limits.model ?? null;
     }
+    ctx.rememberModel?.(out.model);
     const modelName = offered.find((m) => m.id === out.model)?.name ?? out.model ?? 'default';
     log('system', `Kimi ${out.resumed ? 'continues its previous session' : 'started a new session'} · model ${modelName} · thinking ${limits.effort ?? 'default'} · session ${sessionId}`);
 
@@ -413,7 +421,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
       if (usageLimit && !forcedLimit && !ctx.stopReason) {
         flush();
         out.outcomes.push('error');
-        fail(null, usageLimit);
+        fail(response, usageLimit);
         break;
       }
       // Kimi may carry on by itself in a new turn; only judge the session once it has gone quiet.
@@ -475,7 +483,7 @@ export async function runKimiConversation({ ctx, projectId, folder, limits, prom
     fail(err);
   } finally {
     clearInterval(flushTimer);
-    grant.revoke();
+    grant?.revoke();
     ctx.abort.signal.removeEventListener('abort', onAbort);
     ctx.conversation = null;
     child.stdin.end();

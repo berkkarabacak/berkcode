@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
-import { db } from './db.js';
+import { db, transaction } from './db.js';
 import { SETTINGS_RANGES } from '../public/js/settingsRanges.js';
 import { DEFAULT_TASK_LEVELS, parseTaskLevels } from '../public/js/taskLevels.js';
 import { DEFAULT_STAND_IN_ORDER, parseStandInOrder } from '../public/js/availability.js';
@@ -14,6 +14,7 @@ export const DEFAULTS = {
   api_key_source: '',
   key_file_hash: '',
   default_model: 'claude-sonnet-5-5',
+  claude_default_choice: 'newest-sonnet',
   task_levels: JSON.stringify(DEFAULT_TASK_LEVELS),
   default_turn_limit: 50,
   default_budget_usd: 5,
@@ -139,6 +140,58 @@ export function setSetting(key, value) {
     return;
   }
   setStmt.run(key, String(normalize(key, value)));
+}
+
+export function legacyClaudeChoice(id) {
+  return !id || id === DEFAULTS.default_model ? 'newest-sonnet' : id;
+}
+
+// Older versions read only default_model. Never put the automatic choice in that key.
+export function saveClaudeChoice(choice, resolved) {
+  const id = choice === 'newest-sonnet' ? resolved : choice;
+  const concrete = id && id !== 'newest-sonnet' ? id : DEFAULTS.default_model;
+  transaction(() => {
+    setStmt.run('claude_default_choice', choice || 'newest-sonnet');
+    setStmt.run('default_model', concrete);
+    setStmt.run('claude_last_written_model', concrete);
+  }, 'IMMEDIATE');
+}
+
+export function migrateSonnetDefault() {
+  const saved = getStmt.get('default_model')?.value;
+  const choice = getStmt.get('claude_default_choice')?.value;
+  const last = getStmt.get('claude_last_written_model')?.value;
+  if (!choice) return saveClaudeChoice(legacyClaudeChoice(saved), saved);
+  // An older version only edits default_model. Without a recorded write we
+  // cannot distinguish an old edit from a stale value, so the choice wins.
+  if (last && saved && saved !== 'newest-sonnet' && saved !== last && saved !== choice) {
+    return saveClaudeChoice(saved);
+  }
+  if (!last || !saved || saved === 'newest-sonnet' || saved !== last || (choice !== 'newest-sonnet' && saved !== choice)) {
+    saveClaudeChoice(choice, saved);
+  }
+}
+
+// Shared with the deploy CLI. Keep this out of editable/exported settings.
+export function pauseNewWork(since = Date.now(), waitMinutes = 60) {
+  if (since > Date.now() + 60_000) return;
+  const minutes = Number.isSafeInteger(waitMinutes) ? Math.max(90, waitMinutes + 15) : 90;
+  transaction(() => {
+    setStmt.run('update_pause', String(Math.min(Date.now(), since)));
+    setStmt.run('update_pause_minutes', String(minutes));
+  }, 'IMMEDIATE');
+}
+
+export function resumeNewWork() {
+  db.prepare("DELETE FROM settings WHERE key IN ('update_pause', 'update_pause_minutes')").run();
+}
+
+export function pausedSince(now = Date.now()) {
+  const saved = Number(getStmt.get('update_pause')?.value);
+  if (!Number.isFinite(saved) || saved > now + 60_000) return null;
+  const since = Math.min(now, saved);
+  const minutes = Number(getStmt.get('update_pause_minutes')?.value) || 90;
+  return now < since + minutes * 60_000 ? since : null;
 }
 
 export function getAllSettings() {

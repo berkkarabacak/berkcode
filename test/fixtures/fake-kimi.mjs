@@ -146,7 +146,7 @@ function startOwnTurn(sid, ms, exits = false) {
 }
 
 const configOptions = (session) => [
-  { id: 'model', currentValue: session.model, options: [{ value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
+  { id: 'model', currentValue: session.model, options: [...(process.env.FAKE_KIMI_UPGRADE ? [{ value: 'kimi-code/k3.2-pro', name: 'K3.2 Pro' }] : []), { value: 'kimi-code/k3.1-pro', name: 'K3.1 Pro' }, { value: 'kimi-code/k3', name: 'K3' }] },
   { id: 'thinking', currentValue: session.thinking, options: [{ value: 'low' }, { value: 'high' }, { value: 'max' }] },
   { id: 'mode', currentValue: session.mode, options: [{ value: 'default' }, { value: 'auto' }] },
 ];
@@ -241,6 +241,13 @@ function crash() {
 async function work(params, prompted) {
   const state = loadState();
   const session = state.sessions[params.sessionId];
+  if (prompted === 'Reply with exactly: OK') {
+    if (session.model === process.env.FAKE_CHECK_REFUSE) throw new Error('Model not supported on this plan');
+    if (process.env.FAKE_CHECK_ERROR) throw new Error(process.env.FAKE_CHECK_ERROR);
+    const text = session.mcpUrl ? 'Memory is connected' : 'OK';
+    update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+    return { stopReason: 'end_turn' };
+  }
   let text = prompted;
   const sid = params.sessionId;
   if (text.startsWith('The app restarted while you were working.')) {
@@ -401,12 +408,13 @@ async function handle(msg) {
   const { method, params } = msg;
   switch (method) {
     case 'initialize':
+      if (process.env.FAKE_CHECK_HANDSHAKE) throw new Error(process.env.FAKE_CHECK_HANDSHAKE);
       return { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, authMethods: [{ id: 'login' }], agentInfo: { name: 'Fake Kimi', version } };
     case 'session/new': {
       if (process.env.FAKE_KIMI_AUTH === '1' && !fakeLoginReady(home)) throw Object.assign(new Error('Authentication required'), { code: -32000 });
       const [id, session] = changeState((state) => {
         const id = extra ? `session_fake_${path.basename(home)}_${++state.counter}` : `session_fake_${++state.counter}`;
-        state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3', thinking: 'high', mode: 'default' };
+        state.sessions[id] = { cwd: params.cwd, mcpUrl: params.mcpServers?.[0]?.url, model: 'kimi-code/k3.1-pro', thinking: 'high', mode: 'default' };
         return [id, state.sessions[id]];
       });
       return { sessionId: id, modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: configOptions(session) };
