@@ -274,16 +274,22 @@ checks (the "CI" workflow) is brought to this server by itself.
 
 ### Automatic agent updates
 
-GitHub checks stable releases of Codex CLI, Kimi CLI, Antigravity and the Claude Agent SDK every 30 minutes.
-To check sooner, run **Actions → Automatic agent updates** on `main`. Set the repository variable
-`AGENT_UPDATES=off` to disable both scheduled and manual checks.
+Leave updates off until the server can pause new work and check real agents. The bot needs read access to repository variables
+to recheck settings before pushing. If the built-in token lacks that permission, save a fine-grained token
+limited to this repository and that permission as the Actions secret `AGENT_UPDATES_VARIABLES_TOKEN`.
 
-The workflow runs full CI on `bot/agent-programs`. A failure leaves the old version running and opens one issue
-with the CI link. Close it to retry the same versions. A newer release gets a fresh check automatically.
-If `main` moved during testing, the next check starts over. Otherwise, after a pass, the bot pushes the tested
-commit directly to `main` and starts CI again to test and deploy. Both runs and any wait for active sessions add
-to the delivery time. With [#73](https://github.com/berkkarabacak/berkcode/pull/73) installed, deployment pauses
-new work, waits for running sessions and restores the previous version if a real agent check fails.
+The following GitHub repository variables control updates.
+
+- `AGENT_UPDATES=on` enables checks every 30 minutes and manual runs on `main`. Off or unset disables both.
+- `AGENT_UPDATES_MIN_AGE_HOURS` defaults to 6. Kimi's clock starts when the bot records a new version in
+  the closed issue **Agent updates: Kimi first seen**. The others use their publication time.
+- `AGENT_UPDATES_HOLD` skips a comma-separated list such as `kimi,claude-sdk`. Each run takes the first
+  eligible program, checking `codex`, `kimi`, `antigravity` and `claude-sdk` in that order.
+
+The bot runs full CI on a separate branch, pushes only if `main` is unchanged and updates are still on, then
+waits for CI and deployment on `main`. Failed jobs get one retry. A failure opens one issue per version with a
+run link. Close it to retry. Newer releases remain eligible. The next check makes one recovery attempt for a
+bot commit missing a successful deployment. A failed real agent check restores the previous server version.
 
 ## 8. Everyday
 

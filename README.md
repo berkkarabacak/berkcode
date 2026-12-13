@@ -220,14 +220,15 @@ Your projects and settings from the app on your computer move along with a backu
 
 ### Automatic agent updates
 
-Every 30 minutes, GitHub checks for stable releases of Codex CLI, Kimi CLI, Antigravity and the Claude Agent SDK.
-The server gets the update after the full tests pass on a separate branch and again on `main`. Allow time for
-GitHub's queue, the tests and any sessions still running.
+Updates are off by default. After [setup](deploy/HANDOVER.md#automatic-agent-updates), set the GitHub repository
+variable `AGENT_UPDATES=on` to check every 30 minutes. Each run updates at most one program, in order of Codex,
+Kimi, Antigravity, then Claude Agent SDK. Releases must be six hours old by default, counted from first sight
+for Kimi. Change the wait with `AGENT_UPDATES_MIN_AGE_HOURS`. Set `AGENT_UPDATES_HOLD=codex,kimi`, for example,
+to skip those two programs.
 
-If the branch tests fail, the old version keeps running. GitHub opens one issue for those versions. Close it to
-retry, or wait for a newer release. With the deployment checks from [#73](https://github.com/berkkarabacak/berkcode/pull/73),
-the server also tries the updated agents for real and restores the previous version if an agent fails.
-To turn off automatic agent updates, set the GitHub repository variable `AGENT_UPDATES=off`.
+GitHub tests the update on a separate branch and again on `main` before deployment. Failed checks open one issue
+for that version. Close it to retry, or wait for a newer release. A failed real agent check restores the previous
+server version. Set `AGENT_UPDATES=off` to stop updates.
 
 ## Connecting Claude Code, claude.ai or Claude Desktop
 
