@@ -99,6 +99,8 @@ export function sessionAccountStatus(account) {
 }
 
 export function refreshAccountStatus(account) {
+  // After login, readers must await the shared check instead of seeing the old sign-in state.
+  checks.get(account.agent).invalidate(extraAccountHome(account));
   return checkAccount(account, true);
 }
 

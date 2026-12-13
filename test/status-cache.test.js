@@ -18,4 +18,8 @@ test('session catalogs last ten minutes and pending refreshes survive invalidati
   assert.equal(await session(), 2);
   assert.equal(calls, 2);
   assert.equal(await cache.status({ home: 'other' }), 3);
+  cache.invalidate();
+  const afterLogin = cache.status({ refresh: true });
+  assert.deepEqual(await Promise.all([afterLogin, cache.status()]), [4, 4]);
+  assert.equal(calls, 4);
 });
