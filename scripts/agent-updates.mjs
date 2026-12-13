@@ -132,7 +132,7 @@ export async function checkUpdates({
   blocked = () => false, firstSeen = () => now, log = console.error,
   onFailure = (id, version, step, error) => { throw error; },
 } = {}) {
-  const hours = String(ageHours || '6').trim();
+  const hours = String(ageHours === '' ? '6' : ageHours).trim();
   if (!/^\d+(?:\.\d+)?$/.test(hours) || !Number.isFinite(Number(hours))) {
     throw new Error('Invalid AGENT_UPDATES_MIN_AGE_HOURS');
   }
@@ -168,7 +168,7 @@ export async function checkUpdates({
         continue;
       }
       newer.push(name);
-      target ??= { id, pin, version, published, tag: info.release?.tag_name };
+      target ??= { id, name, pin, version, published, tag: info.release?.tag_name };
     } catch (error) {
       await onFailure(id, version, step, error);
     }
@@ -221,7 +221,11 @@ export async function applyUpdate(target, {
     });
     stage('npm install');
     const before = files();
-    run('npm', ['install', `${sdk}@${version}`, '--save', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });
+    const env = { ...process.env };
+    delete env.GH_TOKEN;
+    delete env.GITHUB_TOKEN;
+    delete env.AGENT_UPDATES_VARIABLES_TOKEN;
+    run('npm', ['install', `${sdk}@${version}`, '--save', '--ignore-scripts'], { cwd: root, stdio: 'inherit', env });
     stage('SDK package and lockfile guard');
     checkSdkFiles(before, files(), version);
     return;

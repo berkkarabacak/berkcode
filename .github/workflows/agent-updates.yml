@@ -17,127 +17,85 @@ concurrency:
 
 jobs:
   update:
-    if: vars.AGENT_UPDATES != 'off' && github.ref == 'refs/heads/main'
+    # GitHub expression string comparisons ignore case. Missing is off.
+    if: vars.AGENT_UPDATES == 'on' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 355 # branch and main CI, including a retry of failed jobs
     env:
-      GH_TOKEN: ${{ github.token }}
-    defaults:
-      run:
-        shell: bash
+      AGENT_UPDATES: ${{ vars.AGENT_UPDATES }}
+      AGENT_UPDATES_MIN_AGE_HOURS: ${{ vars.AGENT_UPDATES_MIN_AGE_HOURS }}
+      AGENT_UPDATES_HOLD: ${{ vars.AGENT_UPDATES_HOLD }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        id: checkout
+        continue-on-error: true
         with:
           ref: main
-      - uses: actions/setup-node@v5
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        id: node
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
         with:
           node-version: 24
+          package-manager-cache: false
 
-      - name: Check stable releases
-        id: check
+      - name: Recover an undeployed main or select one eligible release
+        id: plan
+        if: steps.node.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/agent-update-workflow.mjs plan
+
+      - name: Recheck and apply only the selected update
+        id: apply
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.target != ''
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          # Only Antigravity needs gh api. npm never gets a token.
+          GH_TOKEN: ${{ steps.plan.outputs.program == 'antigravity' && github.token || '' }}
+        run: node scripts/agent-update-workflow.mjs apply
+
+      - name: Report apply errors or test, promote and verify deployment
+        id: publish
+        if: steps.plan.outcome == 'success' && steps.plan.outputs.target != ''
+        continue-on-error: true
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          APPLY_FAILURE: ${{ steps.apply.outputs.failure || (steps.apply.outcome != 'success' && 'apply') || '' }}
+          GH_TOKEN: ${{ github.token }}
+          AGENT_UPDATES_VARIABLES_TOKEN: ${{ secrets.AGENT_UPDATES_VARIABLES_TOKEN }}
+        run: node scripts/agent-update-workflow.mjs publish
+
+      # This path must also work if checkout failed and no local script is available.
+      - name: Report setup or unexpected runner failures
+        if: >-
+          steps.checkout.outcome == 'failure' || steps.node.outcome == 'failure' ||
+          steps.plan.outcome == 'failure' || steps.publish.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STEP: ${{ steps.checkout.outcome == 'failure' && 'checkout' || steps.node.outcome == 'failure' && 'Node setup' || steps.plan.outcome == 'failure' && 'planning' || 'publishing' }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        shell: bash
         run: |
-          report=$(node scripts/agent-updates.mjs --check)
-          echo "$report"
-          if jq -e '.newer | length == 0' <<< "$report" >/dev/null; then
-            exit 0
+          program="Updater unknown"
+          if [[ -n "$TARGET" ]]; then
+            program=$(jq -r '.name + " " + .version' <<< "$TARGET")
           fi
-
-          versions=$(jq -r '. as $r | [.newer[] | "\(.) \($r.latest[.])"] | join(", ")' <<< "$report")
-          title="Agent program update failed: $versions"
-          # Only the bot's own issues can block an update in this public repository.
+          title="Agent program update failed: $program"
+          body="Failed at $STEP. [View the run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
           issue=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" |
             jq -sr --arg title "$title" 'first(.[][] | select(.title == $title and .pull_request == null)) // {}')
-          if jq -e '.state == "open"' <<< "$issue" >/dev/null; then
-            echo "Skipping $versions while its failure issue is open."
-            exit 0
-          fi
           number=$(jq -r '.number // empty' <<< "$issue")
-          {
-            echo "report=$report"
-            echo "title=$title"
-            echo "issue=$number"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Prepare and push the update from main
-        if: steps.check.outputs.report != ''
-        env:
-          AGENT_UPDATE_CHECK: ${{ steps.check.outputs.report }}
-        run: |
-          git switch -C bot/agent-programs
-          node scripts/agent-updates.mjs --apply
-          changes=$(jq -r '. as $r | [.newer[] | "\(.) \($r.current[.]) → \($r.latest[.])"] | join(", ")' <<< "$AGENT_UPDATE_CHECK")
-          git add -- Dockerfile package.json package-lock.json
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m "Agent programs: $changes"
-          git push --force origin HEAD:bot/agent-programs
-
-      - name: Run full CI for the pushed commit
-        if: steps.check.outputs.report != ''
-        env:
-          TITLE: ${{ steps.check.outputs.title }}
-          ISSUE: ${{ steps.check.outputs.issue }}
-        run: |
-          sha=$(git rev-parse HEAD)
-          gh workflow run ci.yml --ref bot/agent-programs
-          for attempt in {1..30}; do
-            run_id=$(gh run list --workflow ci.yml --branch bot/agent-programs --event workflow_dispatch \
-              --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
-            if [[ -n "$run_id" ]]; then break; fi
-            echo "Waiting for CI to appear ($attempt/30)"
-            sleep 5
-          done
-          if [[ -z "$run_id" ]]; then
-            echo "::error::Could not find CI for $sha"
-            exit 1
+          if [[ -z "$number" ]]; then
+            gh issue create --title "$title" --body "$body"
+          elif [[ $(jq -r .state <<< "$issue") == closed ]]; then
+            gh issue reopen "$number"
+            gh issue edit "$number" --body "$body"
+          elif jq -e 'now - (.updated_at | fromdateiso8601) >= 86400' <<< "$issue" >/dev/null; then
+            gh issue comment "$number" --body "$body"
           fi
-
-          # A watcher error alone is not evidence that these versions failed CI.
-          gh run watch "$run_id" --exit-status --interval 20 || echo "Checking final CI result"
-          result=$(gh run view "$run_id" --json headSha,conclusion,url)
-          [[ $(jq -r .headSha <<< "$result") == "$sha" ]]
-          conclusion=$(jq -r .conclusion <<< "$result")
-          case "$conclusion" in
-            success) exit 0 ;;
-            failure|timed_out|startup_failure)
-              url=$(jq -r .url <<< "$result")
-              body="CI failed for $sha. [View the run]($url). Main was left unchanged. Close this issue to retry these versions."
-              if [[ -n "$ISSUE" ]]; then
-                gh issue reopen "$ISSUE" --comment "$body"
-              else
-                gh issue create --title "$TITLE" --body "$body"
-              fi
-              ;;
-            *) echo "::error::CI did not finish successfully ($conclusion)" ;;
-          esac
-          exit 1
-
-      - name: Promote the tested commit and start CI with deployment
-        if: steps.check.outputs.report != ''
-        run: |
-          base=$(git rev-parse HEAD^)
-          main_head() {
-            git ls-remote --exit-code origin refs/heads/main | cut -f1
-          }
-          main=$(main_head)
-          if [[ "$main" != "$base" ]]; then
-            echo "Main changed during CI. The next check will start from the new main."
-            exit 0
-          fi
-          # Never force main. A concurrent push can still win after ls-remote.
-          if ! git push origin HEAD:main; then
-            main=$(main_head)
-            if [[ "$main" == "$base" ]]; then exit 1; fi
-            if [[ "$main" != "$(git rev-parse HEAD)" ]]; then
-              echo "Main changed during the push. Skipping this update."
-              exit 0
-            fi
-          fi
-          # A push with GITHUB_TOKEN does not start the normal main workflow.
-          # After promotion the next version check will see no change to retry.
-          for attempt in 1 2 3; do
-            if gh workflow run ci.yml --ref main; then exit 0; fi
-            echo "Could not dispatch main CI (attempt $attempt/3)"
-            sleep 5
-          done
-          echo "::error::Main was updated. Start CI manually on main to test and deploy it."
-          exit 1
