@@ -1,7 +1,7 @@
 // Finds Kimi Code CLI and checks it is ready (installed, logged in, which models it offers).
 // The check opens a session without sending a prompt, so it does not use any subscription quota.
 import { checkFailure } from './checkFailure.js';
-import { newestModel } from './newestModel.js';
+import { newestModel, newestNumbered } from './newestModel.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,8 +62,16 @@ export function kimiSetupScript(action, kimiPath = null) {
   return lines.join('\n');
 }
 
+/**
+ * Kimi's own default, "kimi-for-coding", is an older model (K2.8) without a version number, so the newest rule could
+ * never move past it. Start from Kimi's newest numbered model instead (today "k3.1-pro"); a numbered default keeps
+ * the usual rule.
+ */
 export function pickKimiModel(available, current) {
-  return newestModel(available, current);
+  const numbered = /\d/.test(String(current ?? '').slice(String(current ?? '').lastIndexOf('/') + 1));
+  const provider = current?.includes('/') ? current.slice(0, current.lastIndexOf('/') + 1) : '';
+  const start = numbered ? current : newestNumbered(available, provider) ?? current;
+  return newestModel(available, start);
 }
 
 export function modelOptionsFrom(configOptions) {

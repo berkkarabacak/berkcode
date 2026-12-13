@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newestModel } from '../src/agents/newestModel.js';
+import { newestModel, newestNumbered } from '../src/agents/newestModel.js';
+import { pickKimiModel } from '../src/agents/kimiInfo.js';
 
 test('today’s ChatGPT, OpenAI API, Kimi and Antigravity catalogs retain their default lines', () => {
   const gpt = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol',
@@ -23,4 +24,18 @@ test('versions compare short numeric components and ignore dates, sizes and prov
   assert.equal(newestModel(['p99/latest', 'p99/k3'], 'p99/latest'), 'p99/latest');
   assert.equal(newestModel(['gpt-6.9', 'gpt-6.10', 'gpt-20261212', 'gpt-6.123'], 'gpt-6.9'), 'gpt-6.10');
   assert.equal(newestModel(['model-120b', 'model-8b'], 'model-8b'), 'model-8b');
+});
+
+test('Kimi: its own default "kimi-for-coding" (an older model without a number) gives way to the newest numbered model', () => {
+  const kimi = ['kimi-for-coding', 'kimi-for-coding-highspeed', 'k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed']
+    .map(name => 'kimi-code/' + name);
+  const current = 'kimi-code/kimi-for-coding';
+  assert.equal(pickKimiModel(kimi, current), 'kimi-code/k3.1-pro');
+  assert.equal(pickKimiModel([...kimi, 'kimi-code/k3.2-pro'], current), 'kimi-code/k3.2-pro');
+  assert.equal(pickKimiModel([...kimi, 'kimi-code/k3.5-turbo-preview', 'kimi-code/k4-mini'], current), 'kimi-code/k3.1-pro');
+  assert.equal(pickKimiModel([...kimi, 'other/k9-pro'], current), 'kimi-code/k3.1-pro');
+  // A numbered default keeps the usual rule, and a list with no numbers keeps the default.
+  assert.equal(pickKimiModel(kimi, 'kimi-code/k3.1-pro'), 'kimi-code/k3.1-pro');
+  assert.equal(pickKimiModel(['kimi-code/kimi-for-coding'], current), current);
+  assert.equal(newestNumbered(['a/latest', 'a/k3-mini']), null);
 });
