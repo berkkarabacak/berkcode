@@ -288,6 +288,7 @@ test('the chosen model and reasoning level are used when the ChatGPT plan offers
   assert.equal(start.model, 'gpt-5.6-sol');
   assert.equal(start.config.model_reasoning_effort, 'ultra', 'the default model has "ultra"');
   assert.equal(third.model, 'gpt-5.6-sol');
+  assert.equal((await runAndWait(project.id)).session_id, third.session_id);
   assert.ok(third.logs.some((l) => l.type === 'warning' && /does not offer the model "gpt-imaginary"/.test(l.content)));
 });
 

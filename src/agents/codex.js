@@ -37,6 +37,17 @@ function rememberRefusal(key, checkOnly) {
   }
 }
 
+// The session decision and exec must agree when a pin disappeared or the plan refused it.
+export function codexModelChoice(status, pin, home, apiKey) {
+  const offered = status?.models ?? [];
+  const missing = Boolean(pin && offered.length && !offered.some(m => m.id === pin));
+  const requested = (!missing && pin) || status?.preferredModel || null;
+  const cliDefault = offered.find(m => m.isDefault) ?? offered[0];
+  const refusalKey = `codex_refused:${apiKey ? 'api' : home ?? 'main'}:${requested}`;
+  const refused = requested && Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(refusalKey)?.value) > Date.now();
+  return { missing, requested, cliDefault, refusalKey, refused, actual: refused ? cliDefault?.id : requested };
+}
+
 /** Extra rules for Codex, on top of the app's standing rules. */
 export const CODEX_RULES = [
   `- The memory tools are the tools "memory" and "memory_search" of the MCP server "${MEMORY_SERVER}".`,
@@ -137,15 +148,10 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
   // Honor listed pins, otherwise use the newest version in the CLI default's family and variant.
   const agentName = apiKey ? 'OpenAI API' : 'ChatGPT';
   const offered = status?.models ?? [];
-  let model = limits.model || null;
-  if (model && offered.length && !offered.some((m) => m.id === model)) {
-    log('warning', `${agentName} does not offer the model "${model}" right now. Using the newest model in its default line.`);
-    model = null;
-  }
-  model ??= status?.preferredModel ?? null;
-  const cliDefault = offered.find(m => m.isDefault) ?? offered[0];
-  const refusalKey = `codex_refused:${apiKey ? 'api' : home ?? 'main'}:${model}`;
-  if (model && Number(db.prepare('SELECT value FROM settings WHERE key = ?').get(refusalKey)?.value) > Date.now()) {
+  const { missing, requested, cliDefault, refusalKey, refused } = codexModelChoice(status, limits.model, home, apiKey);
+  let model = requested;
+  if (missing) log('warning', `${agentName} does not offer the model "${limits.model}" right now. Using the newest model in its default line.`);
+  if (refused) {
     out.usedDefaultAfterRefusal = true;
     log('warning', `${agentName} recently refused "${model}" on this account. Using the Codex default for this session.`);
     model = null;

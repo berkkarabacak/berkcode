@@ -85,15 +85,20 @@ test('Kimi follows its CLI line across sessions and falls back when a pin disapp
   const p = newProject('kimi-upgrade');
   const first = await runAndWait(p.id);
   assert.equal(first.model, 'kimi-code/k3.1-pro');
+  await kimiStatus({ refresh: true });
   process.env.FAKE_KIMI_UPGRADE = '1';
   try {
+    assert.equal((await runAndWait(p.id)).session_id, first.session_id, 'a recent status is reused');
+    invalidateKimiStatus();
     const next = await runAndWait(p.id);
     assert.equal(next.model, 'kimi-code/k3.2-pro');
     assert.notEqual(next.session_id, first.session_id);
     assert.equal(next.conversation_id, first.conversation_id);
     assert.equal((await runAndWait(p.id)).session_id, next.session_id);
     updateProject(p.id, { model: 'kimi-code/gone' });
-    assert.equal((await runAndWait(p.id)).model, 'kimi-code/k3.2-pro');
+    const fallback = await runAndWait(p.id);
+    assert.equal(fallback.model, 'kimi-code/k3.2-pro');
+    assert.equal((await runAndWait(p.id)).session_id, fallback.session_id);
     assert.equal(getProject(p.id).model, 'kimi-code/gone');
   } finally {
     delete process.env.FAKE_KIMI_UPGRADE;

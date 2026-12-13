@@ -94,8 +94,11 @@ function checkAccount(account, refresh = false) {
   return checks.get(account.agent).status({ refresh, home: extraAccountHome(account) });
 }
 
+export function sessionAccountStatus(account) {
+  return checks.get(account.agent).status({ home: extraAccountHome(account), waitForFresh: true });
+}
+
 export function refreshAccountStatus(account) {
-  checks.get(account.agent).invalidate(extraAccountHome(account));
   return checkAccount(account, true);
 }
 

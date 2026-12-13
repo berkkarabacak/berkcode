@@ -19,14 +19,15 @@ import { createRestorePoint, fingerprintFolder, diffFingerprints } from './resto
 import { createSteps, finishRunActivity, closeInterruptedSteps, runEndReason, setEndReason, stopEndReason, sessionUsageOf } from './activity.js';
 import { runClaudeConversation } from './agents/claude.js';
 import { runKimiConversation, KIMI_RULES } from './agents/kimi.js';
-import { runCodexConversation } from './agents/codex.js';
+import { openAiStatus } from './agents/codexInfo.js';
+import { codexModelChoice, runCodexConversation } from './agents/codex.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
 import { runOpenRouterConversation } from './agents/openrouter.js';
 import { runOpenAiConversation } from './agents/openai.js';
 import { OPENROUTER_NO_KEY } from './openrouterApi.js';
 import { OPENAI_NO_KEY } from './openaiApi.js';
 import { quietLimitMs, repeatLimit, loopWatcher, loopWarning, loopError, quietWarning, quietError, unlessAbandoned } from './stuck.js';
-import { accountsFor, refreshAccountStatus, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
+import { accountsFor, sessionAccountStatus, endRestBackOff, extraAccountHome, isResting, restAccount, selectAccount } from './accounts.js';
 import { recordCodexReading } from './credits.js';
 // feat/agent-stand-in: another agent takes a project's new work while its own is out of usage or credit.
 import { plannedAgent, swapNote, agentAvailability, agentHold, setCreditHold, clearCreditHold, untilText, localWhen, outageText, HELD_WAITING_PREFIX, rewordWaiting } from './availability.js';
@@ -492,7 +493,7 @@ export function freshSessionReason(project, limits = effectiveLimits(project), {
     const last = db
       .prepare('SELECT model, effort FROM runs WHERE project_id = ? AND session_id = ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1')
       .get(project.id, project.session_id);
-    if (last && project.model && last.model !== project.model) return 'the model was changed';
+    if (project.agent === 'openrouter' && last && project.model && last.model !== project.model) return 'the model was changed';
     if (last && limits.effort && last.effort && last.effort !== limits.effort) return 'the thinking effort was changed';
   }
   return null;
@@ -903,14 +904,20 @@ async function executeRun(project, runId, ctx, initialLog) {
     let accountChanged = Boolean(previousSession && account &&
       (previousAccount == null ? !account.is_main : previousAccount !== account.id));
     let resumeId = accountChanged ? null : previousSession;
-    // ACP binds a model to the session. A loaded session's currentValue is its old
-    // model, so ask a fresh session on the same account what it would use today.
+    // ACP's loaded session reports its old model. Compare with the current catalog
+    // for the selected account, including any fallback for a missing or refused pin.
     let modelChanged = false;
-    if (resumeId && ['kimi', 'antigravity'].includes(project.agent)) {
+    const acp = ['kimi', 'antigravity'].includes(project.agent);
+    const pinnedCodex = limits.model && ['codex', 'openai'].includes(project.agent);
+    if (resumeId && (acp || pinnedCodex)) {
       const previous = db.prepare(`SELECT model FROM runs WHERE project_id = ? AND session_id = ?
         AND id < ? AND model IS NOT NULL ORDER BY id DESC LIMIT 1`).get(projectId, resumeId, runId);
-      const status = await unlessAbandoned(refreshAccountStatus(account).catch(() => null), ctx);
-      const wanted = status?.models?.some(m => m.id === limits.model) ? limits.model : status?.preferredModel;
+      const apiKey = project.agent === 'openai';
+      const probe = apiKey ? openAiStatus({ waitForFresh: true }) : sessionAccountStatus(account);
+      const status = await unlessAbandoned(probe.catch(() => null), ctx);
+      const wanted = pinnedCodex
+        ? codexModelChoice(status, limits.model, account ? extraAccountHome(account) : undefined, apiKey).actual
+        : status?.models?.some(m => m.id === limits.model) ? limits.model : status?.preferredModel;
       if (previous && wanted && previous.model !== wanted) {
         modelChanged = true;
         freshReason = `the model changed from ${previous.model} to ${wanted}`;

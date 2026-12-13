@@ -18,14 +18,17 @@ export function statusCache(check) {
   }
 
   return {
-    async status({ refresh: force = false, home } = {}) {
+    async status({ refresh: force = false, home, waitForFresh = false } = {}) {
       if (force || !cached.has(home)) return refresh(home);
-      if (age(home) >= 10 * 60_000) refresh(home).catch(() => {});
+      if (age(home) >= 10 * 60_000) {
+        if (waitForFresh) return refresh(home);
+        refresh(home).catch(() => {});
+      }
       return cached.get(home).value;
     },
     invalidate(home) {
       cached.delete(home);
-      pending.delete(home);
+      // A caller can still share a check that has already started.
     },
     peek: (home) => cached.get(home)?.value ?? null,
     age,
