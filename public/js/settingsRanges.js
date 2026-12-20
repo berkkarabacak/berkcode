@@ -1,5 +1,10 @@
 // The same numeric limits apply to the Settings form and to stored settings.
 export const SETTINGS_RANGES = {
+  picture_reserve: [0, 100],
+  picture_daily: [1, 100000],
+  picture_batch: [1, 8],
+  picture_parallel: [1, 3],
+  picture_days: [1, 3650],
   default_turn_limit: [0, 500],
   default_budget_usd: [0, 1000],
   default_max_minutes: [0, 24 * 60],

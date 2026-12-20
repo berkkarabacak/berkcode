@@ -7,6 +7,14 @@ import { DEFAULT_TASK_LEVELS, parseTaskLevels } from '../public/js/taskLevels.js
 import { DEFAULT_STAND_IN_ORDER, parseStandInOrder } from '../public/js/availability.js';
 
 export const DEFAULTS = {
+  picture_jobs: false,
+  picture_google: false,
+  picture_google_first: false,
+  picture_reserve: 25,
+  picture_daily: 100,
+  picture_batch: 4,
+  picture_parallel: 1,
+  picture_days: 7,
   api_key: '',
   github_token: '',
   openrouter_key: '',
@@ -79,7 +87,7 @@ export const DEFAULTS = {
   mail_last_attempt: '',
 };
 
-const BOOLEAN = new Set(['start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
+const BOOLEAN = new Set(['picture_jobs', 'picture_google', 'picture_google_first', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
 // Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
@@ -106,7 +114,7 @@ function normalize(key, value) {
     const n = Number(value);
     const [min, max] = SETTINGS_RANGES[key];
     if (!Number.isFinite(n)) return DEFAULTS[key];
-    return Math.min(max, Math.max(min, n));
+    return Math.min(max, Math.max(min, key.startsWith('picture_') ? Math.floor(n) : n));
   }
   if (BOOLEAN.has(key)) return value === true || value === 'true';
   if (key === 'stand_in_order') return JSON.stringify(parseStandInOrder(value));

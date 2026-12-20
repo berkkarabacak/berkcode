@@ -116,10 +116,14 @@ export function installAntigravityLogin(home, stagedHome) {
   return true;
 }
 
-export function openAntigravity(cmd, home, cwd, handlers = {}) {
+export function openAntigravity(cmd, home, cwd, handlers = {}, pictures = false) {
+  const env = antigravityEnv();
+  if (pictures) {
+    for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN/i.test(key)) delete env[key];
+  }
   const child = spawn(cmd.command, [...cmd.args, 'acp', '--process-per-session', '--dangerously-skip-permissions',
     '--disable-telemetry', '--log-file', os.devNull, ...antigravityHomeArgs(home)], {
-    cwd, env: antigravityEnv(), detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+    cwd, env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const stderrTail = [];
   child.stderr.setEncoding('utf8').on('data', (chunk) => {

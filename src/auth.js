@@ -1,7 +1,7 @@
 // Signing in, for the web version (server mode): each person has an account and a scrypt password hash. The original
 // shared password becomes the main owner's password and still works without an email. A signed-in browser holds a
 // random session token in a cookie, of which only the SHA-256 is stored. MCP clients and scripts use bearer tokens for
-// /api/mcp and the read-only API (/api/v1). Wrong passwords and wrong tokens are rate-limited per address and overall.
+// /api/mcp and the public API (/api/v1). Wrong passwords and wrong tokens are rate-limited per address and overall.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -465,7 +465,8 @@ export function browserSession(req) {
 export function requireOrigin(req, res, next) {
   const origin = req.get('origin');
   if (origin && !(SERVER_MODE ? acceptsOrigin(origin) : origin === appOrigin(req))) {
-    return res.status(403).json({ error: 'Forbidden' });
+    return res.status(403).json(imagePath(req.path)
+      ? { ...imageVersion, error: 'forbidden', message: 'Forbidden origin.' } : { error: 'Forbidden' });
   }
   next();
 }
@@ -493,6 +494,9 @@ export function bearerChallenge(resource, scope = 'read', error) {
   return `Bearer resource_metadata="${metadata}", scope="${scope}"${error ? `, error="${error}"` : ''}`;
 }
 
+export const imagePath = path => /^\/api\/v1\/images(?:\/|$)/i.test(path);
+export const imageVersion = { api_version: 'images-v1' };
+
 export function mountResourceAuth(app) {
   app.use((req, res, next) => {
     // Express ignores case and a trailing slash in route matching.
@@ -501,22 +505,28 @@ export function mountResourceAuth(app) {
     const publicApi = requestPath === PUBLIC_API_PATH || requestPath.startsWith(`${PUBLIC_API_PATH}/`);
     if (!mcp && !publicApi) {
       if (!SERVER_MODE && /^Bearer\s+(?:aro_at_|aro_rt_|arc_)/i.test(req.get('authorization') ?? '')) {
-        return res.status(401).json({ error: 'This token only opens the MCP server and read-only API.' });
+        return res.status(401).json({ error: 'This token only opens the MCP server and public API.' });
       }
       return next();
     }
     if (!SERVER_MODE && !isLoopback(req.socket.remoteAddress)) return res.sendStatus(403);
-    if (publicApi && req.method !== 'GET') {
+    const pictures = imagePath(requestPath);
+    if (pictures && !['GET','POST','DELETE'].includes(req.method)) {
+      return res.status(405).set('Allow', 'GET, POST, DELETE').json({ ...imageVersion, error: 'method_not_allowed', message: 'Use GET, POST or DELETE.' });
+    }
+    if (publicApi && !pictures && req.method !== 'GET') {
       return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
     }
 
-    const error = (message) => publicApi ? { error: message } : rpcError(message);
+    const error = (message) => pictures ? { ...imageVersion, error: res.statusCode === 429 ? 'rate_limited' : 'unauthorized', message } : publicApi ? { error: message } : rpcError(message);
     const resource = new URL(mcp ? MCP_PATH : PUBLIC_API_PATH, appOrigin(req));
-    const scope = mcp ? 'read write' : 'read';
+    const scope = mcp || pictures ? 'read write' : 'read';
     if (req.headers.authorization === undefined) {
       const session = publicApi && browserSession(req);
       if (session) {
+        if (pictures && session.role !== 'owner') return res.status(403).json({ ...imageVersion, error: 'forbidden', message: 'Only an Owner can use picture jobs.' });
         req.session = session;
+        if (pictures && req.method !== 'GET') return requireOrigin(req, res, next);
         return next();
       }
       return res.set('WWW-Authenticate', bearerChallenge(resource, scope)).status(401)

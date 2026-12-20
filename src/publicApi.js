@@ -1,3 +1,5 @@
+import { mountPictureApi } from './pictureApi.js';
+import { pictureStatus } from './pictureStore.js';
 import { db } from './db.js';
 import { appVersion } from './paths.js';
 import { getSetting } from './settings.js';
@@ -181,7 +183,7 @@ export async function statusFacts({ includeTaskLevels = false, detail = true, mo
       more: 'status with detail: true adds every model list, the idle projects with their reasons, the projects that keep going and the stuck check (models: true adds only the model lists).',
     });
     // Always there, even when empty, as in the detailed answer.
-    return { ...compact, working_now: working, projects_on_stand_in: projectsOnStandIn() };
+    return { ...compact, picture_jobs: pictureStatus(), working_now: working, projects_on_stand_in: projectsOnStandIn() };
   }
   return {
     app: `Claude Agent Runner ${appVersion()}${SERVER_MODE ? ' (web version)' : ''}`,
@@ -362,6 +364,7 @@ export function mountPublicApi(app, helpers) {
     const out = await handler(req, res);
     return ownerRequest(req) ? out : withoutOwnerFields(out);
   });
+  mountPictureApi(app);
   app.use('/api/v1', (req, res, next) => {
     if (req.method !== 'GET') return res.status(405).set('Allow', 'GET').json({ error: 'Method not allowed. This API is read-only; use GET.' });
     next();

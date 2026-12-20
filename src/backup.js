@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import yazl from 'yazl';
 import yauzl from 'yauzl';
 import { db, now } from './db.js';
-import { TMP_DIR, DATA_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
+import { TMP_DIR, DATA_DIR, PICTURE_DIR, PROJECTS_DIR, RESTORE_MARK, appVersion, isInside, samePath } from './paths.js';
 import { SERVER_MODE } from './serverMode.js';
 import { getSetting, setSetting, legacyClaudeChoice, saveClaudeChoice } from './settings.js';
 import {
@@ -76,6 +76,8 @@ export const SECRET_SETTINGS = {
 };
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [
+  // A restore must never enable picture generation or spend a different subscription's allowance.
+  'picture_jobs', 'picture_google', 'picture_google_first', 'picture_reserve', 'picture_daily', 'picture_batch', 'picture_parallel', 'picture_days',
   'api_key_source', 'port', 'web_address', 'start_with_windows', 'tray_icon', 'autostart_prompted', 'budget_paused_month', 'heartbeat',
   'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit', 'signup_mode',
   // Sign-in and email belong to this server's address and hold people's email addresses: they stay on the server.
@@ -95,6 +97,7 @@ const OTHER_SECRETS = {
   antigravity_login: 'The Google login (Antigravity CLI)',
 };
 const NOT_INCLUDED = [
+  'Picture jobs, their settings, references and pictures.',
   'Run history and conversations, and the daily activity history (it stays in app.db on this computer and in its daily copies).',
   "The agents' sessions: the first run of each project after a restore starts a fresh session, and the project memory carries the work over.",
   "The logins of ChatGPT (Codex CLI), OpenAI API, Kimi and Antigravity, the Claude, OpenRouter and OpenAI API keys, people's accounts, sign-in, invite and reset credentials, and the GitHub, Google and email keys of the web version.",
@@ -155,6 +158,7 @@ const NOT_A_BACKUP = 'This file is not a backup of Claude Agent Runner. Choose a
 function projectFiles(folder) {
   const files = [];
   const skipped = [];
+  if (samePath(folder, PICTURE_DIR) || isInside(folder, PICTURE_DIR)) return { found: false, files, skipped, bytes: 0 };
   const containsData = isInside(DATA_DIR, folder) || samePath(folder, DATA_DIR);
   let bytes = 0;
   const walk = (dir, rel) => {
@@ -167,7 +171,7 @@ function projectFiles(folder) {
     for (const item of items) {
       const relPath = rel ? `${rel}/${item.name}` : item.name;
       const full = path.join(dir, item.name);
-      if (containsData && (samePath(full, DATA_DIR) || (/^(?:openrouter|openai|github-client-secret|google-client-secret|smtp-password)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
+      if (containsData && (samePath(full, PICTURE_DIR) || samePath(full, DATA_DIR) || (/^(?:openrouter|openai|github-client-secret|google-client-secret|smtp-password)\.key(?:\.partial)?$/i.test(item.name) && samePath(dir, DATA_DIR)))) continue;
       let kind = item;
       if (item.isSymbolicLink()) {
         // On Windows a folder listing calls more things a link than are (files that OneDrive keeps in step, for

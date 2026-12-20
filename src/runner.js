@@ -1347,7 +1347,7 @@ export function recoverInterruptedRuns() {
   // A crash or forced process exit can leave a run marked as running.
   db.prepare("UPDATE runs SET status = 'interrupted', ended_at = ?, error = ? WHERE status = 'running'").run(now(), INTERRUPTED);
   const interrupted = db.prepare(`
-    SELECT r.* FROM runs r WHERE r.status = 'interrupted'
+    SELECT r.* FROM runs r WHERE r.status = 'interrupted' AND r.trigger != 'pictures'
     AND NOT EXISTS (SELECT 1 FROM runs next WHERE next.restart_from = r.id)
     ORDER BY r.id
   `).all();

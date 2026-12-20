@@ -1,0 +1,118 @@
+# Picture jobs (API images-v1)
+
+Subcrew makes pictures for another app with the picture tools included in the owner's subscriptions: ChatGPT (Codex signed in with a ChatGPT plan) and, once switched on, Google (Antigravity with a Google AI plan). It never uses an API key, a paid agent (OpenAI API, Claude, OpenRouter) or a stand-in. When the included allowance runs out, jobs stop and say so.
+
+Base: `<Subcrew address>/api/v1/images`. JSON, snake_case. Every answer has `api_version: "images-v1"`. Errors: `{"error":"<code>","message":"<plain words>", ...details}`. Times: ISO 8601 UTC.
+
+Auth: `Authorization: Bearer <token>`. Allowed: a script token an Owner makes under Settings → Claude Code, or an app grant with "Make changes". A read-only grant may only GET (403 `read_only`). Members and guests get 403. All other /api/v1 routes stay read-only.
+
+Switch: Settings → Picture jobs (off by default). While off, every route except GET /capabilities answers 503 `picture_jobs_off`.
+
+## GET /capabilities
+```json
+{"api_version":"images-v1","on":true,"default_provider":"chatgpt",
+ "providers":[
+  {"id":"chatgpt","agent":"codex","metered":false,"available":true,"unavailable_reason":null,"available_again_at":null,
+   "reference_images":true,"max_references_per_frame":5,"aspect_ratio":"best_effort","output_types":["image/png","image/jpeg","image/webp"],
+   "allowance":{"left_percent":80,"resets_at":"2026-12-27T10:21:41Z","confidence":"reported","reserve_percent":25}},
+  {"id":"google","agent":"antigravity","metered":false,"available":false,"unavailable_reason":"switched_off"}],
+ "limits":{"max_frames_per_job":120,"max_prompt_chars":4000,"max_reference_bytes":10485760,
+  "reference_types":["image/png","image/jpeg","image/webp"],"frames_per_session":4,"sessions_at_once":1,
+  "frames_per_day":100,"frames_today":12,"retention_hours":168}}
+```
+`unavailable_reason` is one of: `switched_off`, `out_of_usage`, `reserve`, `not_signed_in`, `app_paused`.
+
+## References
+- `POST /references`: the raw image bytes, `Content-Type: image/png|image/jpeg|image/webp`, at most 10 MB. Answers 201 `{"reference_id":"ref_…","media_type":"image/jpeg","bytes":182733,"width":1080,"height":1350,"sha256":"…","expires_at":"…"}`. The same bytes again answer 200 with the same id. Errors: 413 `too_large`, 415 `unsupported_type`, 400 `not_an_image`.
+- `GET /references/:id` returns the same metadata.
+- `DELETE /references/:id` answers 204, or 409 `in_use` while a queued or running job needs it.
+
+## POST /jobs
+```json
+{"client_job_id":"tl42-anchors-v1","provider":"auto","aspect_ratio":"3:4",
+ "frames":[{"frame_id":"age-030","prompt":"…","references":["ref_ab12"]},
+           {"frame_id":"age-060","prompt":"…","references":["ref_ab12","frame:age-030"]}]}
+```
+- `client_job_id`: required, 1-100 chars `[A-Za-z0-9._:-]`, unique in this Subcrew. Sending the same id and the same body again answers 200 with the existing job and starts no new work. The same id with a different body answers 409 `client_job_id_conflict` with `job_id`.
+- `provider`: `auto` (default: the first available provider in the owner's order), `chatgpt` or `google`. It is fixed when the job is made; a job never switches provider.
+- `aspect_ratio` is optional and best effort: `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16` or `16:9`. ChatGPT gets it as words in the prompt and Google as its aspect setting. Read the real width and height on each frame.
+- `frames`: 1 to 120. `frame_id` is unique in the job, `[A-Za-z0-9._-]{1,64}`. `index` is the frame's position in the array. Frames run in that order.
+- `references` (at most 5 per frame) can be:
+  - a `reference_id`;
+  - `frame:<frame_id>`, an earlier frame of the same job;
+  - `job:<job_id>/<frame_id>`, a finished frame of another job.
+  A frame whose referenced frame failed fails with `dependency_failed`.
+- Answers 202 `{"job_id":"img_…","client_job_id":"…","status":"queued","provider":"chatgpt","frames_total":2,"created_at":"…","poll_after_seconds":10}`.
+- Errors:
+  - 400 `invalid_request`, with `field`;
+  - 404 `reference_not_found`;
+  - 413 `too_many_frames`;
+  - 429 `allowance_exhausted`, with `provider`, `reason` (`usage_limit`, `reserve` or `daily_cap`), `left_percent` and `available_again_at`;
+  - 503 `no_image_provider`, with `providers:[{id, unavailable_reason}]`.
+
+## GET /jobs/:job_id (also GET /jobs?client_job_id=…)
+Optional `?wait_seconds=0..60` returns early when anything changes.
+```json
+{"api_version":"images-v1","job_id":"img_…","client_job_id":"…","provider":"chatgpt",
+ "status":"running","stop_reason":null,"available_again_at":null,"metered_usage":false,
+ "frames_total":2,"frames_done":1,"frames_failed":0,
+ "created_at":"…","started_at":"…","finished_at":null,"expires_at":null,
+ "frames":[
+  {"frame_id":"age-030","index":0,"status":"done","attempts":1,"image_url":"/api/v1/images/jobs/img_…/frames/age-030",
+   "media_type":"image/png","width":1254,"height":1254,"bytes":2704821,"sha256":"…","error":null,"message":null,"finished_at":"…"},
+  {"frame_id":"age-060","index":1,"status":"running","attempts":1,"image_url":null,"error":null}]}
+```
+- Job `status`:
+  - `queued` or `running`;
+  - `done`: every frame done;
+  - `partial`: some done, some failed;
+  - `failed`: none done;
+  - `stopped`: see `stop_reason`; frames that did not run are `not_run`;
+  - `cancelled`.
+- `stop_reason`: `allowance_exhausted` (with `available_again_at` when known), `daily_cap`, `no_image_provider`, `picture_jobs_off`.
+- Frame `status`: `queued`, `running`, `done`, `failed` or `not_run`.
+- Frame `error`, with the provider's words in `message`:
+  - `refused`: a content refusal; it is not retried;
+  - `generation_failed`: after 2 attempts;
+  - `invalid_output`;
+  - `reference_missing`;
+  - `dependency_failed`;
+  - `allowance_exhausted`.
+
+## GET /jobs/:job_id/frames/:frame_id
+Answers with the image bytes and the right Content-Type, `ETag: "<sha256>"` and `Cache-Control: private, max-age=3600`. While the frame is not done it answers 404 `frame_not_ready`. Links need the token. They do not expire by themselves; they stop working when the job is deleted or its retention ends.
+
+## Other job actions
+- `POST /jobs/:job_id/cancel`: queued frames become `not_run`, a running session is stopped, and finished frames stay. It is idempotent.
+- `POST /jobs/:job_id/retry`: queues every `failed` and `not_run` frame again, for example after the allowance refills. It answers 409 `job_running` while the job runs.
+- `DELETE /jobs/:job_id`: cancels the job and deletes its record and files at once. Answers 204.
+
+## Allowance rules
+- Before every session Subcrew checks four things: the switch is on, the provider is available, its usage left (weekly) is at least the reserve, and the frames made today are under the daily cap. If one fails, the job stops with `stop_reason`.
+- A usage or rate limit reported during a session stops the job with `allowance_exhausted`.
+- Subcrew never resumes a stopped job by itself and never moves it to another agent or a paid one. Call retry later.
+- `metered_usage` is always false. Subcrew refuses to run rather than use an API key.
+
+## Retention
+- Pictures and the job are deleted `retention_hours` (default 168) after the job finishes.
+- A reference is deleted 168 hours after its last use.
+- DELETE removes them at once.
+- The provider (OpenAI or Google) may keep its own copies under its own terms; Subcrew cannot delete those.
+
+## Making about 80 portraits
+1. Upload the reference once.
+2. Send a small anchors job, for example ages 30, 45, 60, 75 and 90, each frame referencing the upload. Check the anchors yourself.
+3. Send the in-between job. Each frame references the upload and the nearest anchors (`job:<anchors_job>/<frame_id>`). Send it in parts of about 20 frames and check `capabilities.limits` and allowance between parts.
+
+Expect about 30-45 seconds per frame with one session at a time.
+
+## curl
+```bash
+B=https://subcrew.example.com/api/v1/images; H="Authorization: Bearer $TOKEN"
+curl -H "$H" $B/capabilities
+curl -H "$H" -H "Content-Type: image/jpeg" --data-binary @face.jpg $B/references
+curl -H "$H" -H "Content-Type: application/json" -d @job.json $B/jobs
+curl -H "$H" "$B/jobs/img_123?wait_seconds=30"
+curl -H "$H" -o age-030.png $B/jobs/img_123/frames/age-030
+curl -H "$H" -X POST $B/jobs/img_123/cancel
+```

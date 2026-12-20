@@ -19,7 +19,7 @@ const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_ca
 const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
 
 export async function runAntigravityConversation({
-  ctx, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  ctx, pictures = false, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
   onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
@@ -28,7 +28,7 @@ export async function runAntigravityConversation({
   if (!cmd) return { ...out, fatal: true, error: ANTIGRAVITY_MISSING };
 
   const profile = home ?? antigravityHome();
-  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
   const grantKey = grant?.url.split('/').at(-1);
   const stripGrant = text => grant ? text.replaceAll(grant.url, '[memory address]').replaceAll(grantKey, '[redacted]') : text;
   const safe = (value) => redact(stripGrant(String(value ?? ''))
@@ -147,6 +147,7 @@ export async function runAntigravityConversation({
   function fail(err, usageLimit = antigravityUsageLimit(err)) {
     if (checkOnly && err) out.checkFailure = checkFailure(err);
     if (usageLimit) {
+      if (pictures) out.diagnostic = diagnostic(err?.message || lastAssistant);
       out.usageLimit = usageLimit;
       out.interruptedSteps = steps;
     } else if (isAntigravityAuthError(err)) {
@@ -163,7 +164,7 @@ export async function runAntigravityConversation({
 
   try {
     if (restoreAntigravityToken(profile)) log('system', 'Restored the saved Antigravity sign-in.');
-    connection = openAntigravity(cmd, profile, folder, { onNotification, onRequest });
+    connection = openAntigravity(cmd, profile, folder, { onNotification, onRequest }, pictures);
     rpc = connection.rpc;
     ctx.conversation = { interrupt: () => { if (sessionId) rpc.notify('session/cancel', { sessionId }); } };
     ctx.abort.signal.addEventListener('abort', onAbort);

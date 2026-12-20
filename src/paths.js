@@ -20,6 +20,7 @@ export function canonicalPath(p) {
 // Canonical, so the same app folder is always recognised, however the app was started (short names, links).
 export const APP_ROOT = canonicalPath(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 export const DATA_DIR = process.env.RUNNER_DATA_DIR ? path.resolve(process.env.RUNNER_DATA_DIR) : path.join(APP_ROOT, 'data');
+export const PICTURE_DIR = path.join(DATA_DIR, 'pictures');
 export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 export const DB_BACKUP_DIR = path.join(DATA_DIR, 'db-backups');
 export const LOG_DIR = path.join(DATA_DIR, 'logs');

@@ -70,7 +70,7 @@ export function bindInstantSetting(input, status, { request, onSaved }) {
     if (input.validity?.badInput || raw === '' || !Number.isFinite(value) || value < min || value > max) {
       return `Enter a number from ${min} to ${max}.`;
     }
-    return key === 'port' && !Number.isInteger(value) ? `Enter a whole number from ${min} to ${max}.` : '';
+    return (key === 'port' || key.startsWith('picture_')) && !Number.isInteger(value) ? `Enter a whole number from ${min} to ${max}.` : '';
   };
   const showNumberError = (error) => {
     if (error || showingNumberError) message(error, error ? 'bad' : '');

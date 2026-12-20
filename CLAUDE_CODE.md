@@ -64,7 +64,7 @@ New-Item -ItemType Directory -Force "$HOME\.claude\skills\agent-runner" | Out-Nu
 Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -OutFile "$HOME\.claude\skills\agent-runner\SKILL.md"
 ```
 
-## REST API (read-only)
+## REST API (read-only except Picture jobs)
 
 Use OAuth with the `/api/v1` resource to read the same state through version 1 of the REST API. For scripts, make a
 token in Settings → **Claude Code → Access tokens for scripts** and send it as `Authorization: Bearer <token>`.
@@ -93,6 +93,10 @@ the owner's: a demo guest's or a Member's browser session gets the rest without 
 `activity` shows how the agents spent their time (the same as the `activity` tool below), for `today`, `7d`, `30d`
 or `90d`, optionally for one `project` (its id) or one `agent`. Its slowest steps give only their kind and length,
 never their text.
+
+## Picture jobs
+
+An Owner can enable Settings → **Picture jobs**. Start with `GET /api/v1/images/capabilities` to check subscription availability, remaining allowance and limits. Use a script token or approve **Make changes** for the `/api/v1` resource to upload references, submit jobs, cancel, retry or delete. A read-only grant can check status and download results. See [Picture jobs](docs/IMAGE-JOBS.md) for the full contract and curl examples.
 
 ## Voice assistant
 

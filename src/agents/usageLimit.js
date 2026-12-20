@@ -57,7 +57,7 @@ const DURATION_PART = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m
  * A reset time written in a provider's message: "resets at 2026-12-09T03:00:00Z", "try again in 2h 30m", "available
  * again in 45 minutes". Kimi's monthly limit gives none ("Your quota will reset in the next cycle.").
  */
-function writtenResetTime(text, now) {
+export function writtenResetTime(text, now = Date.now()) {
   if (typeof text !== 'string') return NaN;
   const at = /\b(?:resets?|try again|available again)\b[^.\n]{0,30}?\b(?:at|on|after)\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}:?\d{2}))/i.exec(text)?.[1];
   if (at) {

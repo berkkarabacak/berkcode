@@ -104,7 +104,7 @@ export function parseCodexRateLimits(limits, at = Date.now()) {
     if (!window || typeof window !== 'object') continue;
     const used = Number(window.used_percent ?? window.usedPercent);
     if (!Number.isFinite(used)) continue;
-    const minutes = Number(window.window_minutes ?? window.windowMinutes);
+    const minutes = Number(window.window_minutes ?? window.windowMinutes ?? window.windowDurationMins);
     const absolute = toMs(window.resets_at ?? window.resetsAt);
     const relative = Number(window.resets_in_seconds ?? window.resetsInSeconds);
     let resetsAt = null;
@@ -408,7 +408,7 @@ function historyFor(agent, account, accountCount, now) {
 
 // ---------- Per agent ----------
 
-function accountCredit(agent, account, accountCount, now) {
+export function accountCredit(agent, account, accountCount, now) {
   if (account && isResting(account, now)) {
     return { kind: 'subscription', held: true, left_percent: 0, resets_at: iso(account.rest_until), available_again_at: iso(account.rest_until),
       until_known: Boolean(account.reset_known), confidence: 'reported', source: `The account ${account.label} is out of usage.`, updated_at: iso(now) };
