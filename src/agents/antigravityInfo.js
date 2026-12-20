@@ -121,7 +121,7 @@ export function openAntigravity(cmd, home, cwd, handlers = {}, pictures = false)
   if (pictures) {
     for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN/i.test(key)) delete env[key];
   }
-  const child = spawn(cmd.command, [...cmd.args, 'acp', '--process-per-session', '--dangerously-skip-permissions',
+  const child = spawn(cmd.command, [...cmd.args, 'acp', '--process-per-session', ...(pictures ? [] : ['--dangerously-skip-permissions']),
     '--disable-telemetry', '--log-file', os.devNull, ...antigravityHomeArgs(home)], {
     cwd, env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });

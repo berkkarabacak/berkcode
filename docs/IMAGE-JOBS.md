@@ -4,7 +4,7 @@ Subcrew makes pictures for another app with the picture tools included in the ow
 
 Base: `<Subcrew address>/api/v1/images`. JSON, snake_case. Every answer has `api_version: "images-v1"`. Errors: `{"error":"<code>","message":"<plain words>", ...details}`. Times: ISO 8601 UTC.
 
-Auth: `Authorization: Bearer <token>`. Allowed: a script token an Owner makes under Settings → Claude Code, or an app grant with "Make changes". A read-only grant may only GET (403 `read_only`). Members and guests get 403. All other /api/v1 routes stay read-only.
+Auth: `Authorization: Bearer <token>`. Allowed: a script token an Owner makes under Settings → Claude Code, or an app grant with "Make changes". Write access lets the app spend the subscription's picture allowance. A read-only grant may only GET (403 `read_only`). Members and guests get 403. All other /api/v1 routes stay read-only. Only owners see `picture_jobs` counts in compact `/api/v1/status` and MCP `status`.
 
 Switch: Settings → Picture jobs (off by default). While off, every route except GET /capabilities answers 503 `picture_jobs_off`.
 
@@ -20,10 +20,10 @@ Switch: Settings → Picture jobs (off by default). While off, every route excep
   "reference_types":["image/png","image/jpeg","image/webp"],"frames_per_session":4,"sessions_at_once":1,
   "frames_per_day":100,"frames_today":12,"retention_hours":168}}
 ```
-`unavailable_reason` is one of: `switched_off`, `out_of_usage`, `reserve`, `not_signed_in`, `app_paused`.
+`unavailable_reason` is one of: `switched_off`, `out_of_usage`, `reserve`, `not_signed_in`, `app_paused`. Subcrew shares the Codex sign-in and usage check for up to 60 seconds per account. Picture holds take effect immediately.
 
 ## References
-- `POST /references`: the raw image bytes, `Content-Type: image/png|image/jpeg|image/webp`, at most 10 MB. Answers 201 `{"reference_id":"ref_…","media_type":"image/jpeg","bytes":182733,"width":1080,"height":1350,"sha256":"…","expires_at":"…"}`. The same bytes again answer 200 with the same id. Errors: 413 `too_large`, 415 `unsupported_type`, 400 `not_an_image`.
+- `POST /references`: the raw image bytes, `Content-Type: image/png|image/jpeg|image/webp`, at most 10 MB, 8192 pixels per side and 40 megapixels (40,000,000 pixels) total. Answers 201 `{"reference_id":"ref_…","media_type":"image/jpeg","bytes":182733,"width":1080,"height":1350,"sha256":"…","expires_at":"…"}`. The same bytes again answer 200 with the same id. Errors: 413 `too_large`, 415 `unsupported_type`, 400 `not_an_image`, 400 `too_large_dimensions`.
 - `GET /references/:id` returns the same metadata.
 - `DELETE /references/:id` answers 204, or 409 `in_use` while a queued or running job needs it.
 
@@ -33,15 +33,15 @@ Switch: Settings → Picture jobs (off by default). While off, every route excep
  "frames":[{"frame_id":"age-030","prompt":"…","references":["ref_ab12"]},
            {"frame_id":"age-060","prompt":"…","references":["ref_ab12","frame:age-030"]}]}
 ```
-- `client_job_id`: required, 1-100 chars `[A-Za-z0-9._:-]`, unique in this Subcrew. Sending the same id and the same body again answers 200 with the existing job and starts no new work. The same id with a different body answers 409 `client_job_id_conflict` with `job_id`.
+- `client_job_id`: required, `^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$`, unique in this Subcrew. Sending the same id and the same body again answers 200 with the existing job and starts no new work. The same id with a different body answers 409 `client_job_id_conflict` with `job_id`.
 - `provider`: `auto` (default: the first available provider in the owner's order), `chatgpt` or `google`. It is fixed when the job is made; a job never switches provider.
 - `aspect_ratio` is optional and best effort: `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16` or `16:9`. ChatGPT gets it as words in the prompt and Google as its aspect setting. Read the real width and height on each frame.
-- `frames`: 1 to 120. `frame_id` is unique in the job, `[A-Za-z0-9._-]{1,64}`. `index` is the frame's position in the array. Frames run in that order.
+- `frames`: 1 to 120. `frame_id` is unique in the job, `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Both ids must begin with a letter or digit. `index` is the frame's position in the array. Frames run in that order. Subcrew names output files by index so `A`, `a`, `CON` and `NUL` all work as distinct frame ids.
 - `references` (at most 5 per frame) can be:
   - a `reference_id`;
   - `frame:<frame_id>`, an earlier frame of the same job;
   - `job:<job_id>/<frame_id>`, a finished frame of another job.
-  A frame whose referenced frame failed fails with `dependency_failed`.
+  A frame whose dependency is `failed` or `not_run` fails with `dependency_failed`.
 - Answers 202 `{"job_id":"img_…","client_job_id":"…","status":"queued","provider":"chatgpt","frames_total":2,"created_at":"…","poll_after_seconds":10}`.
 - Errors:
   - 400 `invalid_request`, with `field`;
@@ -71,10 +71,10 @@ Optional `?wait_seconds=0..60` returns early when anything changes.
   - `cancelled`.
 - `stop_reason`: `allowance_exhausted` (with `available_again_at` when known), `daily_cap`, `no_image_provider`, `picture_jobs_off`.
 - Frame `status`: `queued`, `running`, `done`, `failed` or `not_run`.
-- Frame `error`, with the provider's words in `message`:
-  - `refused`: a content refusal; it is not retried;
+- For each frame `error`, `message` contains a fixed explanation and up to 300 characters of redacted provider text.
+  - `refused` for a content refusal. Subcrew does not retry it automatically, including after a restart.
   - `generation_failed`: after 2 attempts;
-  - `invalid_output`;
+  - `invalid_output` for missing, multiple or invalid images, or mismatched reference paths, after at most two attempts.
   - `reference_missing`;
   - `dependency_failed`;
   - `allowance_exhausted`.
@@ -89,14 +89,16 @@ Answers with the image bytes and the right Content-Type, `ETag: "<sha256>"` and 
 
 ## Allowance rules
 - Before every session Subcrew checks four things: the switch is on, the provider is available, its usage left (weekly) is at least the reserve, and the frames made today are under the daily cap. If one fails, the job stops with `stop_reason`.
-- A usage or rate limit reported during a session stops the job with `allowance_exhausted`.
+- A session is a scheduled batch. Each frame gets a fresh turn. Codex has no shell, and Subcrew gives Antigravity no terminal or file system client tools. Subcrew requires exactly one image per successful turn, checks the reference paths against the frame when the tool exposes its arguments, and copies the result itself.
+- A picture tool limit stops the job with `allowance_exhausted` and places a picture-only hold on that provider until the reported reset, or for 60 minutes if unknown. Capabilities report `out_of_usage` and `available_again_at`. Coding can continue.
+- Only a Codex session usage limit can rest the ChatGPT account. The same reset and backoff rules apply as for coding sessions.
 - Subcrew never resumes a stopped job by itself and never moves it to another agent or a paid one. Call retry later.
 - `metered_usage` is always false. Subcrew refuses to run rather than use an API key.
 
 ## Retention
 - Pictures and the job are deleted `retention_hours` (default 168) after the job finishes.
 - A reference is deleted 168 hours after its last use.
-- DELETE removes them at once.
+- DELETE removes them at once. After copying a result, Subcrew deletes the original reported by Codex inside its `generated_images` folder. DELETE and the hourly sweep retry cleanup of leftover picture files.
 - The provider (OpenAI or Google) may keep its own copies under its own terms; Subcrew cannot delete those.
 
 ## Making about 80 portraits

@@ -26,6 +26,7 @@ const { backupInfo } = await import('../src/backup.js');
 const { getProject } = await import('../src/projects.js');
 const store = await import('../src/pictureStore.js');
 const queue = await import('../src/pictureQueue.js');
+const { invalidateCodexStatus } = await import('../src/agents/codexInfo.js');
 const { picturePrompt } = await import('../src/pictureProviders.js');
 
 const server = app.listen(0, '127.0.0.1');
@@ -76,6 +77,7 @@ async function finished({ job_id, code }) {
 }
 const initiallyOff = !getSetting('picture_jobs');
 beforeEach(() => {
+  invalidateCodexStatus();
   delete process.env.PICTURE_AUTH;
   delete process.env.PICTURE_USED;
   resumeNewWork();
@@ -86,7 +88,7 @@ beforeEach(() => {
   setSetting('picture_google', false);
   setSetting('picture_google_first', false);
   setSetting('picture_batch', 4);
-  db.exec("UPDATE agent_accounts SET rest_until=NULL,reset_known=0; DELETE FROM picture_usage");
+  db.exec("UPDATE agent_accounts SET rest_until=NULL,reset_known=0; DELETE FROM picture_holds; DELETE FROM picture_usage");
 });
 after(async () => {
   await queue.shutdownPictures();
@@ -134,6 +136,14 @@ test('upload, deduplication, order, references, idempotency, polling and private
   assert.equal((await upload(Buffer.alloc(10 * 1024 * 1024 + 1))).error, 'too_large');
   assert.equal((await call('POST', '/references', png, script, 'text/plain')).error, 'unsupported_type');
   assert.equal((await upload(Buffer.from('no'))).error, 'not_an_image');
+  for (const [width, height] of [[8193, 1], [1, 8193], [8000, 5001]]) {
+    const large = Buffer.from(png);
+    large.writeUInt32BE(width, 16);
+    large.writeUInt32BE(height, 20);
+    const rejected = await upload(large);
+    assert.equal(rejected.code, 400);
+    assert.equal(rejected.error, 'too_large_dimensions');
+  }
   const ref = await upload(png);
   assert.equal(ref.code, 201);
   assert.equal(ref.width, 1);
@@ -171,6 +181,12 @@ test('upload, deduplication, order, references, idempotency, polling and private
   other.frames[0].references = [ref.reference_id, 'job:' + job.job_id + '/f1'];
   assert.equal((await finished(await submit(other))).status, 'done');
   assert.equal(sessions().at(-1).frames[0].referenced_image_paths.length, 2);
+  // A finished picture saved before the filenames changed keeps its download URL.
+  const legacy = store.frameOf(job.job_id, 'f0');
+  fs.renameSync(store.outputPath(legacy), path.join(store.folderOf(job.job_id), 'out', 'f0.png'));
+  const old = await fetch(origin + done.frames[0].image_url, { headers: script });
+  assert.equal(old.status, 200);
+  assert.deepEqual(Buffer.from(await old.arrayBuffer()), png);
   assert.equal((await call('DELETE', refPath)).code, 204);
   const retry = await call('POST', '/jobs/' + job.job_id + '/retry');
   assert.equal(retry.status, 'done');
@@ -186,9 +202,9 @@ test('refusal and dependencies, missing or invalid output, and a CLI-reported im
   body.frames[1].references = ['frame:f0'];
   const job = await finished(await submit(body));
   assert.equal(job.status, 'failed');
-  assert.deepEqual(job.frames.map(f => f.error), ['refused','dependency_failed','invalid_output','generation_failed']);
+  assert.deepEqual(job.frames.map(f => f.error), ['refused','dependency_failed','invalid_output','invalid_output']);
   assert.deepEqual(job.frames.map(f => f.attempts), [1,0,2,2]);
-  assert.equal(job.frames[0].message, 'Content refused.');
+  assert.equal(job.frames[0].message, 'The provider refused this picture. Content refused.');
   const reported = await finished(await submit(make('cli','reported','refuse')));
   assert.equal(reported.status, 'partial');
   assert.equal(reported.frames[0].status, 'done');
@@ -202,15 +218,31 @@ test('reserve, usage limits during a session and daily cap stop work', async () 
   queue.wakePictures();
   assert.equal((await finished(held)).stop_reason, 'allowance_exhausted');
   process.env.PICTURE_USED = '75';
+  invalidateCodexStatus();
   const stopped = await finished(await submit(make('limit','one','limit','three')));
   assert.equal(stopped.stop_reason, 'allowance_exhausted');
   assert.deepEqual(stopped.frames.map(f => f.status), ['done','failed','not_run']);
   assert.ok(Date.parse(stopped.available_again_at) > Date.now());
   assert.equal((await submit(make('limit2','no'))).reason, 'usage_limit');
-  db.exec('UPDATE agent_accounts SET rest_until=NULL');
+  assert.ok(Math.abs(Date.parse(stopped.available_again_at) - Date.now() - 3600000) < 10000);
+  const capabilities = await call('GET', '/capabilities');
+  assert.equal(capabilities.providers[0].unavailable_reason, 'out_of_usage');
+  assert.equal(capabilities.providers[0].available_again_at, stopped.available_again_at);
+  assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
+  db.exec('DELETE FROM picture_holds');
+  const known = await finished(await submit(make('known','known limit')));
+  assert.ok(Math.abs(Date.parse(known.available_again_at) - Date.now() - 1800000) < 10000);
+  assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
+  db.exec('DELETE FROM picture_holds');
   const failed = await finished(await submit(make('runner','runner limit')));
   assert.equal(failed.stop_reason, 'allowance_exhausted');
+  assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, Date.parse(failed.available_again_at));
   assert.ok(Date.parse(failed.available_again_at) - Date.now() <= 120000);
+  db.exec('UPDATE agent_accounts SET rest_until=NULL');
+  const unknown = await finished(await submit(make('unknown-reset', 'runner unknown')));
+  assert.equal(unknown.stop_reason, 'allowance_exhausted');
+  assert.ok(Math.abs(Date.parse(unknown.available_again_at) - Date.now() - 3600000) < 10000);
+  assert.equal(db.prepare("SELECT reset_known FROM agent_accounts WHERE agent='codex'").get().reset_known, 0);
   db.exec('UPDATE agent_accounts SET rest_until=NULL');
   setSetting('picture_daily', 2);
   const capped = await finished(await submit(make('daily','1','2')));
@@ -229,6 +261,7 @@ test('pause holds queued work, no paid sign-in or stand-in, no backups, memory o
   queue.wakePictures();
   assert.equal(store.requireJob(job.job_id).status, 'queued');
   process.env.PICTURE_AUTH = 'apiKey';
+  invalidateCodexStatus();
   resumeNewWork();
   queue.wakePictures();
   assert.equal((await finished(job)).stop_reason, 'no_image_provider');
@@ -241,6 +274,10 @@ test('pause holds queued work, no paid sign-in or stand-in, no backups, memory o
   for (const s of sessions()) {
     assert.ok(!s.key && s.args.includes('--ignore-user-config'));
     assert.ok(s.args.includes('forced_login_method="chatgpt"'));
+    assert.ok(s.args.includes('features.shell_tool=false'));
+    assert.ok(s.args.includes('features.view_image=false'));
+    assert.ok(s.args.includes('--no-subagents'));
+    assert.equal(s.args[s.args.indexOf('--sandbox') + 1], 'read-only');
     assert.doesNotMatch(s.args.join(' '), /mcp_servers|resume/);
   }
   assert.equal(backupInfo({ withFiles: true }).file_count, 0);
@@ -255,7 +292,7 @@ test('pause holds queued work, no paid sign-in or stand-in, no backups, memory o
   const { createRestorePoint } = await import('../src/restorePoints.js');
   assert.deepEqual(await createRestorePoint(project, 1, 100), { type: 'none' });
   const prompt = picturePrompt({ provider: 'google', job_id: 'img_fixture', aspect_ratio: '3:4' },
-    [{ frame_id: 'a', prompt: 'A', paths: ['/in/file.png'] }]);
+    { frame_id: 'a', prompt: 'A', paths: ['/in/file.png'] });
   assert.match(prompt, /generate_image/);
   assert.match(prompt, /"AspectRatio": "3:4"/);
   assert.match(prompt, /"ImagePaths"/);
@@ -291,8 +328,8 @@ test('FIFO scheduling reserves daily space across simultaneous sessions', async 
 test('cancel stops the worker, preserves good frames and retry only runs unfinished work', async () => {
   const job = await submit(make('cancel','finish','wait'));
   const route = '/jobs/' + job.job_id;
-  await until(() => fs.existsSync(path.join(store.folderOf(job.job_id), 'out', 'f0.png')));
-  assert.equal(store.pictureStatus().running_frames, 2);
+  await until(() => fs.existsSync(path.join(store.folderOf(job.job_id), 'out', '0000.png')));
+  assert.equal(store.pictureStatus().running_frames, 1);
   setSetting('heartbeat', now());
   assert.equal(execFileSync(process.execPath, ['src/cli.js','busy'], { encoding: 'utf8', timeout: 10000 }).trim(), '1');
   assert.equal((await call('POST', route + '/retry')).error, 'job_running');
@@ -323,4 +360,85 @@ test('recovery keeps a good output, refunds interrupted attempts, and retention 
   assert.equal(fs.existsSync(store.folderOf(job.job_id)), false);
   assert.throws(() => store.reference(ref.reference_id), { error: 'reference_not_found' });
   assert.equal(fs.readdirSync(path.join(tmp,'pictures','references')).length, 0);
+});
+
+test('one frame per turn, no shifts after a failed frame, portable filenames and bounded errors', async () => {
+  for (const id of ['.', '..', '_start', '-start', ':start']) {
+    assert.equal((await submit(make(id, 'one'))).field, 'client_job_id');
+    assert.equal((await submit({ client_job_id: 'check', frames: [{ frame_id: id, prompt: 'one' }] })).field, 'frames[0].frame_id');
+  }
+  const body = make('mapping', 'copy:1', 'fail', 'copy:2', 'copy:3');
+  const ids = ['A', 'CON', 'a', 'NUL'];
+  body.frames.forEach((f, i) => { f.frame_id = ids[i]; });
+  const start = sessions().length;
+  const job = await finished(await submit(body));
+  assert.deepEqual(job.frames.map(f => f.width), [1, null, 2, 3]);
+  assert.deepEqual(sessions().slice(start).map(s => s.frames.map(f => f.frame_id)), [['A'], ['CON'], ['a'], ['NUL'], ['CON']]);
+  assert.equal(job.frames[1].error, 'generation_failed');
+  const prefix = 'The provider could not make this picture. ';
+  assert.ok(job.frames[1].message.startsWith(prefix));
+  assert.match(job.frames[1].message, /\[REDACTED\]/);
+  assert.equal(job.frames[1].message.length, prefix.length + 300);
+  assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
+  assert.deepEqual(fs.readdirSync(path.join(store.folderOf(job.job_id), 'out')).sort(), ['0000.png','0002.png','0003.png']);
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'codex', 'generated_images')), []);
+  const diagnostic = await finished(await submit(make('quoted-limit', 'diagnostic')));
+  assert.equal(diagnostic.stop_reason, null);
+  assert.equal(diagnostic.frames[0].error, 'generation_failed');
+  assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
+  const invalid = await finished(await submit(make('invalid-events', 'multiple', 'wrong paths', 'missing')));
+  assert.deepEqual(invalid.frames.map(f => f.error), Array(3).fill('invalid_output'));
+  assert.ok(invalid.frames.every(f => f.attempts === 2 && !f.image_url));
+});
+
+test('capabilities and submission share the per-home account and usage probe', async () => {
+  const count = () => fs.statSync(path.join(tmp, 'checks'), { throwIfNoEntry: false })?.size ?? 0;
+  const start = count();
+  await Promise.all([call('GET', '/capabilities'), call('GET', '/capabilities')]);
+  await finished(await submit(make('cache', 'one')));
+  await call('GET', '/capabilities');
+  assert.equal(count(), start + 1);
+  invalidateCodexStatus();
+  await call('GET', '/capabilities');
+  assert.equal(count(), start + 2);
+});
+
+test('restart preserves refusals and a skipped dependency fails its consumer', () => {
+  const body = make('old-worker', 'refuse', 'skip', 'depends');
+  body.frames[2].references = ['frame:f1'];
+  const { job_id } = store.createJob(store.normalize(body), 'chatgpt');
+  db.prepare("UPDATE picture_jobs SET status='running' WHERE job_id=?").run(job_id);
+  db.prepare("UPDATE picture_frames SET status='running',attempts=1 WHERE job_id=? AND position=0").run(job_id);
+  db.prepare("UPDATE picture_frames SET status='not_run' WHERE job_id=? AND position=1").run(job_id);
+  store.writeFile(store.outputPath(store.frameOf(job_id, 'f0'), 'refused.txt'), 'Content refused.');
+  queue.recoverPictures();
+  assert.equal(store.frameOf(job_id, 'f0').error, 'refused');
+  assert.equal(store.frameOf(job_id, 'f0').attempts, 1);
+  assert.equal(store.referencePaths(store.frameOf(job_id, 'f2'), new Map()).error, 'dependency_failed');
+  store.removeJob(job_id);
+});
+
+test('DELETE and the sweep retry only picture originals inside generated_images', () => {
+  const home = path.join(tmp, 'codex');
+  const dir = path.join(home, 'generated_images');
+  fs.mkdirSync(dir, { recursive: true });
+  const original = path.join(dir, 'leftover.png');
+  const other = path.join(dir, 'unrelated.png');
+  const outside = path.join(home, 'outside.png');
+  for (const file of [original, other, outside]) fs.writeFileSync(file, png);
+  store.trackPictureThread('gone', home, 'interrupted');
+  fs.mkdirSync(path.join(dir, 'interrupted'));
+  fs.writeFileSync(path.join(dir, 'interrupted', 'unsent.png'), png);
+  store.trackOriginal('gone', home, original);
+  store.trackOriginal('gone', home, outside);
+  store.sweepPictures();
+  assert.ok(!fs.existsSync(path.join(dir, 'interrupted', 'unsent.png')));
+  assert.ok(!fs.existsSync(original));
+  assert.ok(fs.existsSync(other) && fs.existsSync(outside));
+  fs.writeFileSync(original, png);
+  const { job_id } = store.createJob(store.normalize(make('remove', 'one')), 'chatgpt');
+  store.trackOriginal(job_id, home, original);
+  store.removeJob(job_id);
+  assert.ok(!fs.existsSync(original));
+  assert.ok(fs.existsSync(other) && fs.existsSync(outside));
 });

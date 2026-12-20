@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { imageSize } from 'image-size';
 import { db, now, transaction } from './db.js';
 import { PICTURE_DIR, canonicalPath, isInside } from './paths.js';
+import { redact } from './redact.js';
 import { getSetting } from './settings.js';
 
 export const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
@@ -16,7 +17,14 @@ const identifier = prefix => prefix + randomUUID().replaceAll('-', '');
 export const folderOf = id => path.join(PICTURE_DIR, id);
 const referencePath = r => path.join(PICTURE_DIR, 'references', r.reference_id + '.' + TYPES[r.media_type]);
 export const outputPath = (frame, extension = TYPES[frame.media_type]) =>
-  path.join(folderOf(frame.job_id), 'out', frame.frame_id + '.' + extension);
+  path.join(folderOf(frame.job_id), 'out', String(frame.position).padStart(4, '0') + '.' + extension);
+// Completed jobs from before indexed storage can still be downloaded or
+// referenced until expiry. Both readers verify the recorded hash before use.
+export function storedOutputPath(frame) {
+  const indexed = outputPath(frame);
+  if (fs.existsSync(indexed)) return indexed;
+  return path.join(folderOf(frame.job_id), 'out', frame.frame_id + '.' + TYPES[frame.media_type]);
+}
 export const changes = new EventEmitter().setMaxListeners(0);
 
 export function problem(status, error, message, details = {}) {
@@ -55,7 +63,7 @@ export function inspectImage(data) {
   } catch { return null; }
 }
 
-// The worker writes these files. Never follow a link, trust a suffix or load an unbounded file.
+// Never follow a link, trust a suffix or load an unbounded file.
 export function readFile(file, limit = MAX_OUTPUT, root = PICTURE_DIR) {
   try {
     const stat = fs.lstatSync(file);
@@ -91,6 +99,9 @@ export function upload(data, type) {
   if (data?.length > MAX_REFERENCE) problem(413, 'too_large', 'Use an image of at most 10 MB.');
   const info = inspectImage(data);
   if (info?.media_type !== type) problem(400, 'not_an_image', 'The bytes must match the image type.');
+  if (info.width > 8192 || info.height > 8192 || info.width * info.height > 40_000_000) {
+    problem(400, 'too_large_dimensions', 'Use at most 8192 pixels per side and 40 megapixels.');
+  }
   const old = db.prepare('SELECT * FROM picture_references WHERE sha256=?').get(info.sha256);
   const r = { reference_id: old?.reference_id ?? identifier('ref_'), ...info, expires_at: expires(7) };
   writeFile(referencePath(r), data);
@@ -117,9 +128,19 @@ export function requireJob(id) {
 export const byClient = client => db.prepare('SELECT * FROM picture_jobs WHERE client_job_id=?').get(client);
 export const framesOf = id => db.prepare('SELECT * FROM picture_frames WHERE job_id=? ORDER BY position').all(id);
 export const frameOf = (id, frame) => db.prepare('SELECT * FROM picture_frames WHERE job_id=? AND frame_id=?').get(id, frame);
+const errorMessages = {
+  refused: 'The provider refused this picture.',
+  generation_failed: 'The provider could not make this picture.',
+  invalid_output: 'The provider did not return exactly one valid picture.',
+  allowance_exhausted: 'The picture allowance is used up.',
+  dependency_failed: 'A referenced frame failed.',
+  reference_missing: 'A reference is missing.',
+};
+export const providerText = text => typeof text === 'string' ? redact(text).trim().slice(0, 300) : '';
 export function jobView({ job_id, body_hash, queued_at, ...job }) {
   const frames = framesOf(job_id).map(({ frame_id, position, prompt, refs, job_id, ...frame }) => ({
     frame_id, index: position, ...frame,
+    message: frame.error ? [errorMessages[frame.error], providerText(frame.message)].filter(Boolean).join(' ') : null,
     image_url: frame.status === 'done' ? `/api/v1/images/jobs/${job_id}/frames/${frame_id}` : null,
   }));
   return { job_id, ...job, metered_usage: false, frames_total: frames.length,
@@ -132,11 +153,11 @@ export function recentJobs() {
     GROUP BY j.job_id ORDER BY j.rowid DESC LIMIT 10`).all(now());
 }
 
-const external = /^job:(img_[A-Za-z0-9_-]+)\/([A-Za-z0-9._-]{1,64})$/;
+const external = /^job:(img_[A-Za-z0-9_-]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 export function normalize(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) invalid('body');
   const { client_job_id, provider = 'auto', aspect_ratio, frames } = body;
-  if (typeof client_job_id !== 'string' || !/^[A-Za-z0-9._:-]{1,100}$/.test(client_job_id)) invalid('client_job_id');
+  if (typeof client_job_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(client_job_id)) invalid('client_job_id');
   if (!['auto','chatgpt','google'].includes(provider)) invalid('provider');
   if (aspect_ratio !== undefined && !['1:1','2:3','3:2','3:4','4:3','9:16','16:9'].includes(aspect_ratio)) invalid('aspect_ratio');
   if (!Array.isArray(frames) || !frames.length) invalid('frames');
@@ -145,7 +166,7 @@ export function normalize(body) {
   const normalized = frames.map((frame, i) => {
     const { frame_id, prompt, references = [] } = frame ?? {};
     const field = key => invalid(`frames[${i}].${key}`);
-    if (typeof frame_id !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(frame_id) || seen.has(frame_id)) field('frame_id');
+    if (typeof frame_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(frame_id) || seen.has(frame_id)) field('frame_id');
     if (typeof prompt !== 'string' || !prompt.trim() || [...prompt].length > 4000) field('prompt');
     if (!Array.isArray(references) || references.length > 5) field('references');
     for (const ref of references) {
@@ -204,8 +225,8 @@ export function referencePaths(frame, copies) {
       const [, id, key] = local ? [null, frame.job_id, ref.slice(6)] : external.exec(ref);
       info = jobById(id) && frameOf(id, key);
       if (local && ['queued','running'].includes(info?.status)) return { wait: true };
-      if (info?.status === 'failed') return { error: 'dependency_failed' };
-      if (info?.status === 'done') file = outputPath(info);
+      if (['failed','not_run'].includes(info?.status)) return { error: 'dependency_failed' };
+      if (info?.status === 'done') file = storedOutputPath(info);
     }
     if (!local && file && copies.has(info.sha256)) {
       paths.push(copies.get(info.sha256));
@@ -222,12 +243,56 @@ export function referencePaths(frame, copies) {
   }
   return { paths };
 }
+// Only touch originals reported by picture turns. The same Codex home may
+// contain images made in unrelated coding sessions. Keep failed unlinks for the sweep.
+export function originalRoot(home, file) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) return null;
+  const root = path.join(home, 'generated_images');
+  const relative = path.relative(root, file);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !isInside(file, root)) return null;
+  if (canonicalPath(file) !== path.join(canonicalPath(home), 'generated_images', relative)) return null;
+  return root;
+}
+export function trackOriginal(jobId, home, file, threadDir = false) {
+  if (originalRoot(home, file)) {
+    db.prepare('INSERT OR IGNORE INTO picture_originals VALUES (?,?,?,?)').run(file, home, jobId, Number(threadDir));
+  }
+}
+// Record the fresh thread before generation. A crash may prevent item.completed
+// from arriving even though Codex saved an image in its thread directory.
+export function trackPictureThread(jobId, home, id) {
+  if (typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)) trackOriginal(jobId, home, path.join(home, 'generated_images', id), true);
+}
+function unlinkOriginal(home, file) {
+  if (originalRoot(home, file) && fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(file);
+}
+export function cleanOriginals(jobId) {
+  for (const { home, file, thread_dir } of db.prepare('SELECT * FROM picture_originals WHERE job_id=?').all(jobId)) {
+    try {
+      if (!thread_dir) unlinkOriginal(home, file);
+      else if (originalRoot(home, file) && fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+        for (const name of fs.readdirSync(file)) {
+          if (/\.(png|jpe?g|webp)$/i.test(name)) unlinkOriginal(home, path.join(file, name));
+        }
+        if (!fs.readdirSync(file).length) fs.rmdirSync(file);
+      }
+      db.prepare('DELETE FROM picture_originals WHERE file=?').run(file);
+    } catch (error) {
+      console.warn('Could not remove a generated picture.', error.code);
+    }
+  }
+}
+
 export function removeJob(id) {
+  cleanOriginals(id);
   fs.rmSync(folderOf(id), { recursive: true, force: true });
   db.prepare('DELETE FROM picture_jobs WHERE job_id=?').run(id);
   changes.emit(id);
 }
 export function sweepPictures(at = now()) {
+  db.prepare('DELETE FROM picture_holds WHERE until_ms<=?').run(Date.parse(at));
+  for (const { job_id } of db.prepare(`SELECT DISTINCT job_id FROM picture_originals
+    WHERE job_id NOT IN (SELECT job_id FROM picture_jobs WHERE status='running')`).all()) cleanOriginals(job_id);
   for (const { job_id } of db.prepare('SELECT job_id FROM picture_jobs WHERE expires_at<=?').all(at)) removeJob(job_id);
   for (const r of db.prepare('SELECT * FROM picture_references WHERE expires_at<=?').all(at)) {
     if (!inUse(r.reference_id)) removeReference(r);

@@ -459,7 +459,7 @@ test('Member limits allow project work but hide owner data and protect other peo
   for (const url of ['/api/v1/status', '/api/v1/status?detail=true', '/api/v1/overview', '/api/v1/usage']) {
     const res = await call(web, 'GET', url, { cookie: memberCookie });
     assert.equal(res.status, 200, url);
-    assert.doesNotMatch(res.text, /"(credits|suggested_order|not_suggested|left_usd|cap_usd|monthly_cap_usd|spent_usd|spent_this_month_usd|cost_usd)"/, url);
+    assert.doesNotMatch(res.text, /"(picture_jobs|credits|suggested_order|not_suggested|left_usd|cap_usd|monthly_cap_usd|spent_usd|spent_this_month_usd|cost_usd)"/, url);
   }
   const memberVoice = await call(web, 'POST', '/api/voice/tool', { cookie: memberCookie, body: { name: 'get_status', arguments: {}, session_id: 'member-voice' } });
   assert.equal(memberVoice.status, 200);

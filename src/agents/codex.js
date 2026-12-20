@@ -8,6 +8,7 @@ import { checkFailure, modelRefused } from './checkFailure.js';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { matchPicturePaths, pictureReport } from './pictureEvents.js';
 import { codexUsageLimit } from './usageLimit.js';
 import {
   codexCommand, codexEnv, codexStatus, openAiStatus, codexBaseArgs, explainCodexError, explainOpenAiCodexError,
@@ -51,9 +52,10 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
   const c = (key, value) => ['-c', `${key}=${value}`];
   return [
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
-    // Picture workers can only write in the job workspace and ignore custom model providers.
-    '--sandbox', pictures ? 'workspace-write' : 'danger-full-access',
-    ...(pictures ? ['--ignore-user-config', ...c('model_provider', '"openai"'), ...c('forced_login_method', '"chatgpt"'),
+    // A read-only sandbox still allows shell reads. Disable the shell tool itself.
+    '--sandbox', pictures ? 'read-only' : 'danger-full-access',
+    ...(pictures ? ['--ignore-user-config', '--ignore-rules', '--no-subagents',
+      ...c('features.shell_tool', 'false'), ...c('features.view_image', 'false'), ...c('model_provider', '"openai"'), ...c('forced_login_method', '"chatgpt"'),
       ...c('features.image_generation', 'true'), ...c('web_search', '"disabled"')] : []),
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
@@ -110,7 +112,7 @@ function codexUsage(usage) {
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, pictures = false, pictureAccount, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
   if (pictures && (apiKey || resumeId || pictureAccount?.type !== 'chatgpt' || pictureAccount.home !== (home ?? codexHome()))) {
@@ -125,7 +127,7 @@ export async function runCodexConversation({ ctx, pictures = false, pictureAccou
     return out;
   }
 
-  // Picture jobs have just verified account/read independently, without a cached sign-in.
+  // Picture jobs use a separate account/read check and enforce ChatGPT login on exec.
   let status = pictures ? null : await statusCheck({ home }).catch(() => null);
   if (status?.installed && !status.loggedIn) status = await statusCheck({ refresh: true, home }).catch(() => null);
   // Not signed in with ChatGPT (or signed in with an API key, which is billed per use): say so right away, instead of
@@ -195,6 +197,16 @@ export async function runCodexConversation({ ctx, pictures = false, pictureAccou
   const stepKey = (item) => `${turnNo}:${item.id}`;
   const startStep = (item, entry) => steps.start({ key: stepKey(item), kind: codexStepKind(item), label: entry?.content, logSeq: entry?.seq });
   const onItem = (phase, item) => {
+    if (pictures && item && (['image_generation', 'image_generation_call'].includes(item.type) ||
+        ['image_gen', 'imagegen', 'image_generation', 'image_gen.imagegen'].includes(item.name ?? item.tool))) {
+      const args = ['arguments', 'input', 'args'].filter(key => Object.hasOwn(item, key)).map(key => item[key]);
+      if (Object.hasOwn(item, 'referenced_image_paths')) args.push(item);
+      if (args.some(value => !matchPicturePaths(value, picturePaths))) out.invalidPaths = true;
+      if (phase === 'item.completed') {
+        const report = pictureReport(item);
+        if (report) out.pictureReport = report;
+      }
+    }
     if (!item?.id) return;
     const state = seen.get(item.id) ?? {};
     seen.set(item.id, state);
@@ -219,7 +231,9 @@ export async function runCodexConversation({ ctx, pictures = false, pictureAccou
         if (pictures && done && !state.done) {
           state.done = true;
           step();
-          out.images.push(item.saved_path ?? item.savedPath ?? item.output_path ?? item.path ?? null);
+          const file = item.saved_path ?? item.savedPath ?? item.output_path ?? item.path;
+          out.images.push(file);
+          if (file != null) ctx.trackOriginal?.(file);
         }
         break;
       case 'command_execution':
@@ -407,7 +421,7 @@ export async function runCodexConversation({ ctx, pictures = false, pictureAccou
 
   const problemOf = (turn) => turn.failed || turn.lastError || stderrProblem(turn.stderr) || `Codex CLI stopped (exit code ${turn.code ?? 'unknown'}).`;
   const limitOf = (turn) => {
-    const limits = [turn.failedLimit, turn.errorLimit, codexUsageLimit(problemOf(turn))];
+    const limits = [turn.failedLimit, turn.errorLimit, pictures ? null : codexUsageLimit(problemOf(turn))];
     return limits.find((limit) => limit?.resetAt) ?? limits.find(Boolean);
   };
   const fail = (message, usageLimit) => {

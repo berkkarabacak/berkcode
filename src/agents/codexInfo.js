@@ -278,7 +278,7 @@ async function probe(cmd, env, pictures = false) {
       // Only a positive account/read answer from the selected home authorizes a picture session.
       if (account?.account?.type !== 'chatgpt') return null;
       const limits = await rpc.request('account/rateLimits/read', {}, 5000).catch(() => null);
-      return { type: account.account.type, home: env.CODEX_HOME, rateLimits: limits?.rateLimits ?? limits?.rate_limits };
+      return { at: Date.now(), type: account.account.type, home: env.CODEX_HOME, rateLimits: limits?.rateLimits ?? limits?.rate_limits };
     }
     let models = [];
     try {
@@ -294,10 +294,16 @@ async function probe(cmd, env, pictures = false) {
   }
 }
 
-export async function pictureLogin(home) {
+const pictureChecks = statusCache(async home => {
   const cmd = codexCommand();
   if (!cmd) return null;
   return probe(cmd, codexEnv(home), true).catch(() => null);
+}, 60_000);
+
+export const pictureLogin = home => pictureChecks.status({ home, waitForFresh: true });
+export function invalidateCodexStatus(home) {
+  invalidateStatus(home);
+  pictureChecks.invalidate(home);
 }
 
 /** "codex login status", for Codex versions without the app server: true, false, or null when it cannot tell. */
@@ -310,7 +316,7 @@ async function loginStatus(cmd, env, apiKey = false) {
   }
 }
 
-export const { status: codexStatus, invalidate: invalidateCodexStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache((home) => check(home, false));
+export const { status: codexStatus, invalidate: invalidateStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache((home) => check(home, false));
 export const { status: openAiStatus, invalidate: invalidateOpenAiStatus, peek: peekOpenAiStatus, age: openAiStatusAge } = statusCache((home) => check(home, true));
 
 async function check(home, apiKey) {

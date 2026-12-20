@@ -3,14 +3,13 @@ import path from 'node:path';
 import { db, now, transaction } from './db.js';
 import { getSetting, pausedSince } from './settings.js';
 import { endRestBackOff, restAccount } from './accounts.js';
-import { codexUsageLimit, writtenResetTime } from './agents/usageLimit.js';
+import { pictureReport } from './agents/pictureEvents.js';
 import { redact } from './redact.js';
-import { isInside } from './paths.js';
 import {
-  changes, checkDirectory, folderOf, framesOf, framesToday, inspectImage, jobById, outputPath, pictureStatus, problem, readFile,
-  referencePaths, removeJob, requireJob, sweepPictures, today, TYPES, writeFile,
+  changes, checkDirectory, cleanOriginals, folderOf, framesOf, framesToday, inspectImage, jobById, originalRoot,
+  outputPath, pictureStatus, problem, providerText, readFile, referencePaths, removeJob, requireJob, sweepPictures, today, TYPES, writeFile,
 } from './pictureStore.js';
-import { allowanceOf, endActivity, inspectProvider, nextDay, providerOrder, runPictures, sessionContext } from './pictureProviders.js';
+import { endActivity, holdPictures, inspectProvider, nextDay, pictureHold, providerOrder, runPicture, sessionContext } from './pictureProviders.js';
 
 const active = new Map();
 const pending = () => db.prepare("SELECT * FROM picture_jobs WHERE status IN ('queued','running') ORDER BY queued_at,rowid").all();
@@ -38,7 +37,7 @@ function settle(job) {
 }
 function fail(f, error, message) {
   db.prepare("UPDATE picture_frames SET status='failed',error=?,message=?,finished_at=? WHERE job_id=? AND frame_id=?")
-    .run(error, message, now(), f.job_id, f.frame_id);
+    .run(error, providerText(message) || null, now(), f.job_id, f.frame_id);
 }
 function markDone(f, info) {
   db.prepare(`UPDATE picture_frames SET status='done',media_type=?,bytes=?,width=?,height=?,sha256=?,finished_at=?
@@ -50,96 +49,97 @@ function clearOutput(f) {
   for (const suffix of suffixes) fs.rmSync(outputPath(f, suffix), { force: true });
 }
 
-function collect(f, reported, root) {
-  const folder = folderOf(f.job_id);
-  const marker = kind => readFile(outputPath(f, kind + '.txt'), 64 * 1024, folder)?.toString().trim();
-  const limit = marker('limit');
-  if (limit != null) return { limit };
-  const refused = marker('refused');
-  if (refused != null) return { refused };
-  const error = marker('error');
-  if (error != null) return { error };
-  const candidates = Object.values(TYPES).map(ext => outputPath(f, ext));
-  if (root && typeof reported === 'string' && path.isAbsolute(reported) && isInside(reported, root)) candidates.unshift(reported);
-  let invalid = false;
-  for (const file of candidates) {
-    if (!fs.existsSync(file)) continue;
-    const bytes = readFile(file, undefined, file === reported && root ? root : folder);
-    const info = bytes && inspectImage(bytes);
-    if (!info) { invalid = true; continue; }
-    const target = outputPath(f, TYPES[info.media_type]);
-    if (file !== target) writeFile(target, bytes);
-    return { info };
+function collect(frame, result) {
+  if (result.invalidPaths || result.images?.length !== 1) return null;
+  const [file] = result.images;
+  let bytes;
+  if (result.codexHome) {
+    const root = originalRoot(result.codexHome, file);
+    if (root) bytes = readFile(file, undefined, root);
+  } else if (Buffer.isBuffer(file)) {
+    if (file.length <= 32 * 1024 * 1024) bytes = file;
+  } else if (typeof file === 'string') {
+    bytes = readFile(file, undefined, path.join(folderOf(frame.job_id), 'out'));
   }
-  return { invalid };
+  const info = bytes && inspectImage(bytes);
+  if (!info) return null;
+  writeFile(outputPath(frame, TYPES[info.media_type]), bytes);
+  return info;
 }
 
-// Collect in one transaction so a restart never counts a valid output twice.
-function reconcile(ctx, result) {
-  const { job, batch, account, stopReason } = ctx;
-  const interrupted = stopReason === 'shutdown';
-  const cancelled = stopReason === 'stopped' || stopReason === 'picture_jobs_off';
-  const diagnostic = result.diagnostic || result.error || '';
-  const limited = result.usageLimit || /\b(?:429|rate[_ ]limit|usage[_ ]limit|too many requests)/i.test(diagnostic);
-  const outputs = batch.map((f, i) => collect(f, result.images?.[i], result.imageRoot));
-  const marker = outputs.find(o => o.limit != null);
-  const limit = marker || limited;
-  let hit = false;
-  for (const [i, f] of batch.entries()) {
-    const out = outputs[i];
-    if (out.info) markDone(f, out.info);
-    else if (interrupted) {
-      db.prepare("UPDATE picture_frames SET status='queued',attempts=attempts-1 WHERE job_id=? AND frame_id=?").run(job.job_id, f.frame_id);
-    } else if (out.refused != null) fail(f, 'refused', out.refused);
-    else if (out.limit != null || (!marker && limited && !hit)) {
-      fail(f, 'allowance_exhausted', out.limit ?? (diagnostic || 'Usage limit reached.'));
-      hit = true;
-    } else if (cancelled || hit) {
-      db.prepare("UPDATE picture_frames SET status='not_run',attempts=attempts-1 WHERE job_id=? AND frame_id=?").run(job.job_id, f.frame_id);
-    } else if (out.error != null) {
-      // The worker has already retried the tool once before writing this marker.
-      db.prepare('UPDATE picture_frames SET attempts=2 WHERE job_id=? AND frame_id=?').run(job.job_id, f.frame_id);
-      fail(f, 'generation_failed', out.error);
-    } else if (f.attempts >= 2) {
-      fail(f, out.invalid ? 'invalid_output' : 'generation_failed', diagnostic || (out.invalid ? 'Invalid picture.' : 'No picture was returned.'));
+function reportOf(result) {
+  const tool = result.pictureReport;
+  if (tool && tool.status !== 'error') return tool;
+  // Some CLI versions report only "failed" on the tool event. The worker's
+  // structured reply can still distinguish a refusal or a picture limit.
+  try { return pictureReport(JSON.parse(result.summary)) ?? tool; } catch { return tool; }
+}
+
+function reconcile(ctx, frame, result) {
+  const { job, account, stopReason, agent } = ctx;
+  const report = reportOf(result);
+  const info = collect(frame, result);
+  const diagnostic = report?.message ?? result.diagnostic;
+  // Only the ordinary Codex adapter's session quota can put a coding account to rest.
+  let again = null;
+  if (agent === 'codex' && result.usageLimit && !stopReason) {
+    const resting = restAccount(account, result.usageLimit.resetAt);
+    again = new Date(resting.rest_until).toISOString();
+  } else if (report?.status === 'limit' || (agent === 'antigravity' && result.usageLimit)) {
+    again = holdPictures(job.provider, report?.resetAt ?? result.usageLimit?.resetAt);
+  } else if (result.outcomes?.[0] === 'success') endRestBackOff(account.id);
+
+  if (info) markDone(frame, info);
+  else if (again) fail(frame, 'allowance_exhausted', diagnostic);
+  else if (!result.invalidPaths && report?.status === 'refused') fail(frame, 'refused', diagnostic);
+  else if ((!stopReason && !result.fatal) || stopReason === 'timeout') {
+    if (frame.attempts >= 2) {
+      const failed = !result.invalidPaths && !result.images?.length && (report?.status === 'error' || result.outcomes?.[0] === 'error');
+      fail(frame, failed ? 'generation_failed' : 'invalid_output', diagnostic);
     } else {
-      db.prepare("UPDATE picture_frames SET status='queued' WHERE job_id=? AND frame_id=?").run(job.job_id, f.frame_id);
+      db.prepare("UPDATE picture_frames SET status='queued' WHERE job_id=? AND frame_id=?").run(job.job_id, frame.frame_id);
     }
   }
-  let again = null;
-  if (limit && account) {
-    const message = marker?.limit ?? diagnostic;
-    const reset = [result.usageLimit?.resetAt, codexUsageLimit(message)?.resetAt, writtenResetTime(message),
-      Date.parse(allowanceOf(account).resets_at)].find(t => t > Date.now());
-    restAccount(account, reset);
-    if (reset) again = new Date(reset).toISOString();
-  } else if (account && result.outcomes?.[0] === 'success') endRestBackOff(account.id);
+  return again;
+}
 
-  if (interrupted) {
-    db.prepare("UPDATE picture_jobs SET status='queued' WHERE job_id=?").run(job.job_id);
+// A batch reserves its daily slots together. Return any slots that did not get a turn.
+function endBatch(job, reason, again, fatal) {
+  db.prepare(`UPDATE picture_frames SET status='queued', attempts=max(0,attempts-1)
+    WHERE job_id=? AND status='running'`).run(job.job_id);
+  if (reason === 'stopped') finish(job, 'cancelled');
+  else if (reason === 'picture_jobs_off') finish(job, 'stopped', reason);
+  else if (again) finish(job, 'stopped', 'allowance_exhausted', again);
+  else if (fatal) finish(job, 'stopped', 'no_image_provider');
+  else {
+    if (reason === 'shutdown') db.prepare("UPDATE picture_jobs SET status='queued' WHERE job_id=?").run(job.job_id);
     settle(job);
-  } else if (stopReason === 'stopped') finish(job, 'cancelled');
-  else if (stopReason === 'picture_jobs_off') finish(job, 'stopped', stopReason);
-  else if (limit) finish(job, 'stopped', 'allowance_exhausted', again);
-  else if (result.fatal) finish(job, 'stopped', 'no_image_provider');
-  else settle(job);
-  return limit;
+  }
 }
 
 async function execute(ctx) {
   const { job, batch } = ctx;
   const timer = setTimeout(() => ctx.requestStop('timeout'), (2 + 3 * batch.length) * 60_000);
-  let result = {}, limit;
+  let result = {}, again, turns = 0;
   try {
-    result = await runPictures(ctx);
-    limit = transaction(() => reconcile(ctx, result));
+    for (const frame of batch) {
+      again = pictureHold(job.provider);
+      if (again || ctx.stopReason) break;
+      result = await runPicture(ctx, frame);
+      turns += result.turns ?? 0;
+      again = transaction(() => reconcile(ctx, frame, result));
+      cleanOriginals(job.job_id);
+      if (again || ctx.stopReason || result.fatal) break;
+      changes.emit(job.job_id);
+    }
+    transaction(() => endBatch(job, ctx.stopReason, again, result.fatal));
   } catch (err) {
     console.error('Picture session failed:', redact(err.message));
-    transaction(() => finish(job, 'stopped', 'no_image_provider'));
+    transaction(() => endBatch(job, ctx.stopReason, again, true));
   } finally {
     clearTimeout(timer);
     active.delete(job.job_id);
-    endActivity(ctx, result, limit);
+    endActivity(ctx, { ...result, turns }, again);
     cleanup(job);
     changes.emit(job.job_id);
     wakePictures();
@@ -156,7 +156,7 @@ function prepare(job, count) {
     // Allow a dependency to finish, including its second attempt, before starting its consumer.
     if (wait) break;
     if (error) {
-      fail(f, error, error === 'dependency_failed' ? 'A referenced frame failed.' : 'A reference is missing.');
+      fail(f, error);
       continue;
     }
     clearOutput(f);
@@ -261,7 +261,31 @@ export function recoverPictures() {
   for (const job of pending()) {
     if (job.status !== 'running') continue;
     const batch = framesOf(job.job_id).filter(f => f.status === 'running');
-    transaction(() => reconcile({ job, batch, stopReason: 'shutdown' }, {}));
+    transaction(() => {
+      let again;
+      for (const frame of batch) {
+        // Older workers could leave a marker before the server recorded the refusal.
+        const marker = kind => {
+          const suffix = kind + '.txt';
+          const legacy = path.join(folderOf(job.job_id), 'out', frame.frame_id + '.' + suffix);
+          return (readFile(outputPath(frame, suffix), 65536) ?? readFile(legacy, 65536))?.toString();
+        };
+        const refused = marker('refused');
+        const limited = marker('limit');
+        if (refused != null) fail(frame, 'refused', refused);
+        else if (limited != null) {
+          again = holdPictures(job.provider);
+          fail(frame, 'allowance_exhausted', limited);
+        } else {
+          for (const ext of Object.values(TYPES)) {
+            const info = inspectImage(readFile(outputPath(frame, ext)));
+            if (info && TYPES[info.media_type] === ext) { markDone(frame, info); break; }
+          }
+        }
+      }
+      endBatch(job, 'shutdown', again);
+    });
+    cleanOriginals(job.job_id);
     cleanup(job);
     changes.emit(job.job_id);
   }

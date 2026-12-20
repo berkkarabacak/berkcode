@@ -327,7 +327,7 @@ const USAGE_PERIODS = { today: 'today', '7d': '7days', '30d': '30days' };
 
 // feat/agent-credits: what each agent has left, the suggestions and every money figure (spending, caps, costs) are the
 // owner's. A demo guest's or a Member's browser cookie also opens /api/v1 and the voice assistant: they get the rest.
-const OWNER_ONLY_KEY = /^(credits|suggested_order|not_suggested|suggested)$|_usd$|^cost/;
+const OWNER_ONLY_KEY = /^(picture_jobs|credits|suggested_order|not_suggested|suggested)$|_usd$|^cost/;
 /** Whether this request is the owner's: an access token or app grant (the owner makes them), or the owner's session. */
 export const ownerRequest = (req) => Boolean(req.accessToken || req.oauthGrant) || !['guest', 'member'].includes(req.session?.role);
 /** `value` without the owner-only fields, at any depth. */

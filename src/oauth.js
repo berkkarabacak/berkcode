@@ -66,7 +66,8 @@ function consentPage(client, redirect, request, { canWrite, writeChecked }) {
     (canWrite
       ? '<label><input type="checkbox" name="write" value="yes"' + (writeChecked ? ' checked' : '') +
         '><span>Make changes: send messages to agents, stop, undo, create and change projects</span></label>'
-      : '<label><input type="checkbox" name="pictures" value="yes"><span>Make changes to picture jobs and references</span></label>') +
+      : '<label><input type="checkbox" name="pictures" value="yes"><span>Make changes to picture jobs and references</span></label>' +
+        '<p class="muted">Picture write access lets this app spend your subscription’s picture allowance.</p>') +
     '</fieldset><div class="oauth-consent-actions"><button type="submit" name="decision" value="cancel">Cancel</button>' +
     '<button type="submit" name="decision" value="allow" class="primary">Allow</button></div></form></main></body></html>';
 }

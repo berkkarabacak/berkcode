@@ -9,7 +9,7 @@ function diagnosticFields(value, depth = 0) {
   };
 }
 
-function resetTime(value) {
+export function resetTime(value) {
   if (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))) {
     const time = Number(value);
     return new Date(time < 1e12 ? time * 1000 : time).getTime();

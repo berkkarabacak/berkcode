@@ -5,7 +5,7 @@ import { capabilities, chooseProvider } from './pictureProviders.js';
 import { cancelJob, retryJob, wakePictures } from './pictureQueue.js';
 import {
   byClient, changes, createJob, deleteReference, digest, existing, frameOf, invalid, jobView, MAX_REFERENCE, normalize,
-  outputPath, problem, readFile, recentJobs, reference, requireJob, requireOn, TYPES, upload,
+  problem, readFile, recentJobs, reference, requireJob, requireOn, storedOutputPath, TYPES, upload,
 } from './pictureStore.js';
 
 const base = '/api/v1/images';
@@ -93,7 +93,7 @@ export function mountPictureApi(app) {
   app.get(base + '/jobs/:id/frames/:frame', (req, res) => {
     const job = requireJob(req.params.id);
     const frame = frameOf(job.job_id, req.params.frame);
-    const data = frame?.status === 'done' && readFile(outputPath(frame));
+    const data = frame?.status === 'done' && readFile(storedOutputPath(frame));
     if (!data || digest(data) !== frame.sha256) problem(404, 'frame_not_ready', 'This frame is not ready.');
     res.set({ 'Content-Type': frame.media_type, ETag: `"${frame.sha256}"`, 'Cache-Control': 'private, max-age=3600' }).send(data);
   });

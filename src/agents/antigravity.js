@@ -8,6 +8,7 @@ import {
 } from './antigravityInfo.js';
 import { describeAcpTool, hasInput, toolResultText } from './acpTools.js';
 import { NO_STEPS, acpStepKind, acpThinking } from '../activity.js';
+import { matchPicturePaths, pictureReport } from './pictureEvents.js';
 import { antigravityQuotaNotice, antigravityUsageLimit } from './usageLimit.js';
 import { killTree } from './processes.js';
 import { grantMemoryAccess } from '../mcpHttp.js';
@@ -19,11 +20,12 @@ const ACTIVITY = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_ca
 const STOP_OUTCOMES = { end_turn: 'success', max_tokens: 'success', max_turn_requests: 'max_turns', cancelled: 'cancelled' };
 
 export async function runAntigravityConversation({
-  ctx, pictures = false, checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
+  ctx, pictures = false, picturePaths = [], checkOnly = false, useCliDefault = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten,
   onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true, steps: activity = NO_STEPS,
 }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null,
     turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null };
+  if (pictures) out.images = [];
   const cmd = antigravityCommand();
   if (!cmd) return { ...out, fatal: true, error: ANTIGRAVITY_MISSING };
 
@@ -75,6 +77,23 @@ export async function runAntigravityConversation({
     if (method !== 'session/update' || replaying || params?.sessionId !== sessionId) return;
     const u = params.update;
     if (!u) return;
+    if (pictures && ['tool_call', 'tool_call_update'].includes(u.sessionUpdate)) {
+      const call = calls.get(u.toolCallId);
+      if ((u.title ?? call?.title) === 'generate_image') {
+        if (!matchPicturePaths(u.rawInput, picturePaths, 'ImagePaths')) out.invalidPaths = true;
+        if (u.rawOutput) {
+          const report = pictureReport(u.rawOutput);
+          if (report) out.pictureReport = report;
+          const file = u.rawOutput.saved_path ?? u.rawOutput.output_path;
+          if (file != null) out.images.push(file);
+        }
+        for (const part of u.content ?? []) {
+          if (part.content?.type === 'image' && typeof part.content.data === 'string') {
+            out.images.push(Buffer.from(part.content.data, 'base64'));
+          }
+        }
+      }
+    }
     if (ACTIVITY.has(u.sessionUpdate)) ctx.touch?.();
     thoughts.see(u.sessionUpdate);
     switch (u.sessionUpdate) {
@@ -133,7 +152,12 @@ export async function runAntigravityConversation({
   async function onRequest(method, params) {
     if (method !== 'session/request_permission') throw Object.assign(new Error('Method not supported'), { code: -32601 });
     const options = params?.options ?? [];
-    const pick = options.find((o) => o.kind === 'allow_always') ?? options.find((o) => o.kind === 'allow_once');
+    const tool = params?.toolCall;
+    if (pictures && (tool?.title !== 'generate_image' || !matchPicturePaths(tool.rawInput, picturePaths, 'ImagePaths'))) {
+      return { outcome: { outcome: 'cancelled' } };
+    }
+    const always = pictures ? null : options.find((o) => o.kind === 'allow_always');
+    const pick = always ?? options.find((o) => o.kind === 'allow_once');
     if (!pick || ctx.stopReason || stepLimit) return { outcome: { outcome: 'cancelled' } };
     emit('system', `Approved automatically: ${clip(params?.toolCall?.title ?? 'an action', 200)}`);
     return { outcome: { outcome: 'selected', optionId: pick.optionId } };
@@ -248,7 +272,7 @@ export async function runAntigravityConversation({
       thoughts.flush();
       activity.closeOpen();
       // The quota notice can also come as the turn's reply, with a normal end of the turn.
-      const usageLimit = antigravityUsageLimit(failure ?? response) ?? (failure ? null : antigravityQuotaNotice(lastAssistant));
+      const usageLimit = antigravityUsageLimit(failure ?? response) ?? (failure || pictures ? null : antigravityQuotaNotice(lastAssistant));
       const outcome = stepLimit ? 'max_turns' : ctx.stopReason ? 'cancelled' :
         failure || usageLimit ? 'error' : STOP_OUTCOMES[response?.stopReason] ?? 'error';
       out.outcomes.push(outcome);

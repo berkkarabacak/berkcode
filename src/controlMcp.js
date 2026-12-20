@@ -42,7 +42,7 @@ import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
 import {
-  drop, clip, scheduleText, outcome, queueItem, limitsOf, filesChanged, statusFacts, projectListFacts, projectFacts,
+  drop, clip, scheduleText, outcome, queueItem, limitsOf, filesChanged, ownerRequest, statusFacts, projectListFacts, projectFacts,
 } from './publicApi.js';
 // feat/activity-log: the activity report and each session's timing.
 import { activityReport, ACTIVITY_PERIODS } from './dailyStats.js';
@@ -695,7 +695,11 @@ function buildServer(helpers, viewOnly) {
       detail: z.boolean().optional().describe('Everything, as status answered before: every model list (OpenRouter has hundreds), idle_projects, keep_going, spending and the stuck check (default false)'),
       models: z.boolean().optional().describe('Only add the model lists (and Antigravity thinking levels) to the compact answer (default false)'),
     },
-    ({ detail, models } = {}) => statusFacts({ includeTaskLevels: true, detail: Boolean(detail), models: Boolean(models) }),
+    async ({ detail, models } = {}) => {
+      const status = await statusFacts({ includeTaskLevels: true, detail: Boolean(detail), models: Boolean(models) });
+      if (!helpers.owner) delete status.picture_jobs;
+      return status;
+    },
     readOnly
   );
 
@@ -1199,7 +1203,7 @@ function buildServer(helpers, viewOnly) {
 export function mountControlMcp(app, helpers) {
   app.post(MCP_PATH, async (req, res) => {
     const viewOnly = Boolean(req.oauthGrant && !hasWriteScope(req.oauthGrant.scope));
-    const { server, deniedTools } = buildServer({ ...helpers, attribution: requestAttribution(req) }, viewOnly);
+    const { server, deniedTools } = buildServer({ ...helpers, owner: ownerRequest(req), attribution: requestAttribution(req) }, viewOnly);
     if (viewOnly && req.body?.method === 'tools/call') {
       const { id, params } = req.body;
       if ((typeof id === 'number' || typeof id === 'string') &&

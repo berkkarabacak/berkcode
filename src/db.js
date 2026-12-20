@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS picture_frames (
   error TEXT, message TEXT, finished_at TEXT,
   PRIMARY KEY(job_id, frame_id)
 );
+CREATE TABLE IF NOT EXISTS picture_holds (provider TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS picture_originals (
+  file TEXT PRIMARY KEY, home TEXT NOT NULL, job_id TEXT NOT NULL, thread_dir INTEGER NOT NULL
+);
 -- Counts survive deletion of the pictures themselves.
 CREATE TABLE IF NOT EXISTS picture_usage (day TEXT PRIMARY KEY, frames INTEGER NOT NULL);
 
