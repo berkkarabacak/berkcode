@@ -384,15 +384,24 @@ async function agreeToRights(page, ctx) {
   await dialog.first().waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
 }
 
-async function pickAsset(page, name, timeout) {
+async function pickAsset(page, name, timeout, added) {
   if (!(await visible(librarySearch(page), 3_000))) return false;
   await librarySearch(page).first().fill(name);
   const option = page.getByRole('listbox', { name: 'Asset list' }).getByRole('option').filter({ hasText: name });
   if (!(await visible(option, timeout))) return false;
   await option.first().click();
-  await pause();
-  await (await need(page.getByRole('button', { name: 'Add to prompt', exact: true }), 'the Add to prompt button', 5_000)).click();
-  return true;
+  // Flow either adds the picture right away or shows it first with an "Add to prompt" button.
+  const button = page.getByRole('button', { name: 'Add to prompt', exact: true });
+  const until = Date.now() + 6_000;
+  while (Date.now() < until) {
+    await pause();
+    if (await added()) return true;
+    if (await visible(button)) {
+      await button.first().click();
+      return true;
+    }
+  }
+  throw changed('a library picture could not be added to the prompt box');
 }
 
 async function uploadFailure(page) {
@@ -416,7 +425,7 @@ async function addReference(page, reference, index, state, ctx, time) {
 
   // A picture uploaded to this project before is taken from its library instead of being sent again.
   let uploadedNow = false;
-  if (!(state.uploads?.[hash] && await pickAsset(page, name, 5_000))) {
+  if (!(state.uploads?.[hash] && await pickAsset(page, name, 5_000, added))) {
     const folder = path.join(ctx.dataDir, 'uploads');
     await fs.mkdir(folder, { recursive: true });
     const file = path.join(folder, `${name}.${extension}`);
@@ -438,7 +447,7 @@ async function addReference(page, reference, index, state, ctx, time) {
         if (failure) throw classify(`Flow could not take the reference picture: ${failure}`);
         if (await visible(librarySearch(page))) {
           closedFor = 0;
-          if (await pickAsset(page, name, 1_500)) break;
+          if (await pickAsset(page, name, 1_500, added)) break;
         } else if (++closedFor >= 3 && reopened < 2) {
           // The upload closed the library without adding the picture: open it again and pick the upload.
           reopened++;
