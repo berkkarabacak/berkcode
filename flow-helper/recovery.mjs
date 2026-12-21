@@ -14,7 +14,23 @@ function save(data, state) {
   replace(data, record(data), JSON.stringify(state));
 }
 export function recovery(data) {
-  return fs.existsSync(record(data)) ? JSON.parse(fs.readFileSync(record(data), 'utf8')) : {};
+  try {
+    const state = JSON.parse(fs.readFileSync(record(data), 'utf8'));
+    if (state && typeof state === 'object' && !Array.isArray(state)) {
+      if (!Object.keys(state).length) return {};
+      const { trial, previous, blocked, crashes, message } = state;
+      const testing = valid(trial) && !blocked && (previous === null || valid(previous)) &&
+        Number.isSafeInteger(crashes) && crashes >= 0;
+      const rolledBack = valid(blocked) && !trial && valid(previous);
+      if ((testing || rolledBack) && previous !== (trial || blocked) &&
+          (message === undefined || typeof message === 'string')) return state;
+    }
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+  }
+  // Bad bookkeeping must never prevent launching the installed version.
+  try { save(data, {}); } catch { /* Retry repair on the next read. */ }
+  return {};
 }
 
 export function currentVersion(data) {
@@ -32,11 +48,24 @@ export function currentVersion(data) {
 
 export function activate(data, version) {
   if (!valid(version)) throw Error('Invalid update version.');
-  const previous = currentVersion(data);
-  if (version === previous) return;
-  if (version === recovery(data).blocked) throw Error('This release was rolled back.');
+  const current = currentVersion(data);
+  if (version === current) return;
+  const state = recovery(data);
+  if (version === state.blocked) throw Error('This release was rolled back.');
+  const previous = state.trial === current ? state.previous : current;
+  if (version === previous) {
+    replace(data, pointer(data), version);
+    save(data, {});
+    return;
+  }
   save(data, { previous, trial: version, crashes: 0 });
   replace(data, pointer(data), version);
+}
+
+// A healthy worker can install another update before its supervisor sees an exit.
+export function markHealthy(data, version) {
+  const state = recovery(data);
+  if (state.trial === version && !state.message) save(data, {});
 }
 
 // The supervisor calls this after a worker exits. Planned restarts never count
@@ -45,7 +74,7 @@ export function recordExit(data, version, elapsed, planned, ready) {
   const state = recovery(data);
   if (!version || state.trial !== version) return;
   if (ready && elapsed >= 60_000) {
-    save(data, {});
+    markHealthy(data, version);
     return;
   }
   state.crashes = planned ? 0 : state.crashes + 1;
@@ -57,19 +86,26 @@ export function recordExit(data, version, elapsed, planned, ready) {
     replace(data, pointer(data), previous);
     return message;
   }
+  if (state.crashes === 3) {
+    state.message = 'Flow helper ' + version + ' crashed three times. No healthy version is available. Retrying with backoff.';
+  }
   save(data, state);
 }
 
 // Keep the report until the server acknowledges it, even across a reboot.
+export async function sendPending(data, report) {
+  const state = recovery(data);
+  if (!state.message) return true;
+  if (!await report('error', state.message, false)) return false;
+  delete state.message;
+  save(data, state);
+  return true;
+}
+
 export async function skipRelease(data, offered, report) {
+  if (!await sendPending(data, report)) return true;
   const state = recovery(data);
   if (!state.blocked) return false;
-  if (state.message) {
-    // Rollback is a helper event. No browser screenshot or page text is needed.
-    if (!await report('error', state.message, false)) return true;
-    delete state.message;
-    save(data, state);
-  }
   if (state.blocked === offered) return true;
   save(data, {});
   return false;

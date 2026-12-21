@@ -28,7 +28,10 @@ export function retrySeconds(value) {
 
 export async function diagnostics(driver, page) {
   // Do not invoke the screenshot-taking driver on a Google account page.
-  const sensitive = url => /(^|\.)accounts\.google\.com\.?$/i.test(new URL(url).hostname);
+  function sensitive(url) {
+    try { return /(^|\.)accounts\.google\.com\.?$/i.test(new URL(url).hostname); }
+    catch { return false; }
+  }
   try {
     if (page.url && sensitive(page.url())) return {};
     const info = await driver.diagnose(page);

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { DriverError } from './errors.mjs';
 
 const flow = 'https://flow.google.com/';
+const login = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent(flow);
 function findChrome() {
   const paths = [
     ...[process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
@@ -51,12 +52,12 @@ export function chrome({ dataDir, log }, { executable = findChrome, start = spaw
     } catch { /* Dead ports are normal after a crash. */ }
     finally { fs.rmSync(portFile, { force: true }); }
   }
-  async function launch(flags) {
+  async function launch(url, flags = []) {
     const exe = executable();
     if (!exe) throw Error('Install Google Chrome to use the Flow helper.');
     fs.mkdirSync(profile, { recursive: true });
     await clearStaleChrome();
-    child = start(exe, ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', ...flags, flow], { stdio: 'ignore' });
+    child = start(exe, ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', ...flags, url], { stdio: 'ignore' });
     await once(child, 'spawn');
   }
   async function close() {
@@ -70,31 +71,45 @@ export function chrome({ dataDir, log }, { executable = findChrome, start = spaw
   }
   return {
     close,
-    async signIn() {
+    async signIn({ retry = false, signal } = {}) {
       await close();
-      log('Sign in to Google in the Chrome window. When you see Flow, close that window.');
-      await launch([]);
+      if (retry) {
+        log('Not signed in yet. Opening the sign-in window again.');
+        await sleep(5000, null, { signal });
+      }
+      if (signal?.aborted) return;
+      await launch(login);
+      log('Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.');
       const started = performance.now();
       await once(child, 'exit');
       child = null;
       if (performance.now() - started < 1500) throw handedOff();
     },
     async open() {
-      await launch(['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
+      await launch(flow, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
         '--disable-renderer-backgrounding', '--disable-background-timer-throttling']);
+      const running = child;
+      function checkRunning() {
+        if (!running || child !== running) throw Error('Chrome was closed during startup.');
+        if (running.exitCode !== null || running.signalCode) throw handedOff();
+      }
       const deadline = performance.now() + 30000;
-      while (performance.now() < deadline && child?.exitCode === null) {
+      while (performance.now() < deadline) {
         await sleep(200);
-        if (child?.exitCode !== null || child.signalCode) throw handedOff();
+        checkRunning();
         if (!fs.existsSync(portFile)) continue;
         const port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
         if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+        let connected;
         try {
-          browser = await connect('http://127.0.0.1:' + port, { timeout: 1500 });
+          connected = await connect('http://127.0.0.1:' + port, { timeout: 1500 });
         } catch {
           // The file can appear before Chrome starts accepting connections.
           continue;
         }
+        if (child !== running) await connected.close().catch(() => {});
+        checkRunning();
+        browser = connected;
         const context = browser.contexts()[0];
         const pages = context.pages();
         const page = pages.find(p => p.url().startsWith(flow)) || pages[0] || await context.newPage();
@@ -102,7 +117,7 @@ export function chrome({ dataDir, log }, { executable = findChrome, start = spaw
         if (page.url() === 'about:blank') await page.goto(flow);
         return page;
       }
-      if (child?.exitCode !== null || child.signalCode) throw handedOff();
+      checkRunning();
       throw Error('Chrome did not start. Close other helper windows and try again.');
     },
   };

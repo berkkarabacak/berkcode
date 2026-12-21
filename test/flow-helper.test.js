@@ -8,7 +8,7 @@ import { chrome } from '../flow-helper/chrome.mjs';
 import { acquire, running } from '../flow-helper/lock.mjs';
 import { install, publish, repair, sha256 } from '../flow-helper/update.mjs';
 import { generate, ownerPause, diagnostics, retrySeconds } from '../flow-helper/generation.mjs';
-import { activate, currentVersion, recordExit, restartDelay, skipRelease } from '../flow-helper/recovery.mjs';
+import { activate, currentVersion, recovery, recordExit, restartDelay, skipRelease } from '../flow-helper/recovery.mjs';
 import * as fake from '../flow-helper/fakeDriver.mjs';
 
 function folder(t) {
@@ -38,6 +38,7 @@ test('only consecutive early crashes roll back, and a different release clears t
   fs.mkdirSync(path.join(data, 'app', old), { recursive: true });
   fs.writeFileSync(path.join(data, 'app', old, 'worker.mjs'), '');
   activate(data, old);
+  recordExit(data, old, 60_000, false, true);
   activate(data, next);
   recordExit(data, next, 200, false);
   recordExit(data, next, 500, true);
@@ -98,6 +99,38 @@ test('both launch modes close only the stale helper browser and report a Chrome 
   fs.writeFileSync(file, '12345\nnot-a-browser');
   await assert.rejects(browser.signIn(), { kind: 'needs_owner' });
   assert.deepEqual(events, ['sign in']);
+});
+
+test('plain Chrome opens Google sign-in and waits five seconds before retrying', async t => {
+  const messages = [], launches = [];
+  const session = chrome({ dataDir: folder(t), log: message => messages.push(message) }, {
+    executable: () => 'fake-chrome',
+    start(exe, args) {
+      launches.push({ args, time: performance.now() });
+      const child = Object.assign(new EventEmitter(), { exitCode: null });
+      setImmediate(() => {
+        child.emit('spawn');
+        setImmediate(() => { child.exitCode = 0; child.emit('exit', 0); });
+      });
+      return child;
+    },
+  });
+  const instruction = 'Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.';
+  // The fake process exits immediately, triggering the existing hand-off guard.
+  await assert.rejects(session.signIn(), { kind: 'needs_owner' });
+  assert.deepEqual(messages, [instruction]);
+  const start = performance.now();
+  const retry = session.signIn({ retry: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages, [instruction, 'Not signed in yet. Opening the sign-in window again.']);
+  assert.equal(launches.length, 1);
+  await assert.rejects(retry, { kind: 'needs_owner' });
+  assert.equal(messages[2], instruction);
+  assert.ok(launches[1].time - start >= 4990);
+  for (const { args } of launches) {
+    assert.equal(args.at(-1), 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fflow.google.com%2F');
+    assert.ok(!args.some(arg => arg.startsWith('--remote-debugging')));
+  }
 });
 
 test('an owner pause keeps the reason for ten minutes', t => {
@@ -218,7 +251,9 @@ test('Chrome connection retries when the debugging port file arrives early', asy
   const child = Object.assign(new EventEmitter(), { exitCode: null });
   const session = chrome({ dataDir, log() {} }, {
     executable: () => 'fake-chrome',
-    start() {
+    start(exe, args) {
+      assert.equal(args.at(-1), 'https://flow.google.com/');
+      assert.ok(args.includes('--remote-debugging-port=0'));
       fs.writeFileSync(path.join(dataDir,'chrome-profile','DevToolsActivePort'),'54545\n/devtools/browser/test');
       setImmediate(() => child.emit('spawn'));
       return child;
@@ -232,4 +267,97 @@ test('Chrome connection retries when the debugging port file arrives early', asy
   assert.equal(calls,2);
   child.exitCode = 0;
   await session.close();
+});
+
+test('empty, damaged or invalid recovery data is repaired without losing the installed version', t => {
+  const data = folder(t);
+  fs.mkdirSync(path.join(data, 'app'));
+  activate(data, '1.0.0');
+  const file = path.join(data, 'app', 'recovery.json');
+  for (const corrupt of ['', '{', 'null', '[]', '"hello"', '{"trial":"1.0.0","previous":"../x"}']) {
+    fs.writeFileSync(file, corrupt);
+    assert.equal(currentVersion(data), '1.0.0');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {});
+  }
+  activate(data, '1.1.0');
+  assert.equal(recovery(data).previous, '1.0.0');
+});
+
+test('overlapping trials always roll back to the last healthy release', t => {
+  const data = folder(t);
+  for (const version of ['1.0.0', '1.0.1', '1.0.2', '1.0.3']) {
+    const dir = path.join(data, 'app', version);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'worker.mjs'), '');
+    activate(data, version);
+    if (version === '1.0.1') {
+      assert.equal(recovery(data).previous, null);
+      recordExit(data, version, 60_000, true, true);
+    }
+  }
+  assert.equal(recovery(data).previous, '1.0.1');
+  for (let i = 0; i < 3; i++) recordExit(data, '1.0.3', 100, false, false);
+  assert.equal(currentVersion(data), '1.0.1');
+});
+
+test('a concurrent helper winning the stale lock race leaves the loser quietly stopped', t => {
+  const data = folder(t);
+  const lock = path.join(data, 'helper.lock');
+  fs.writeFileSync(lock, 'stale');
+  const link = fs.linkSync;
+  let attempts = 0;
+  t.mock.method(fs, 'linkSync', (from, to) => {
+    if (to === lock && ++attempts === 2) fs.writeFileSync(lock, '12345', { flag: 'wx' });
+    return link(from, to);
+  });
+  assert.equal(acquire(lock), false);
+  assert.equal(attempts, 2);
+  assert.equal(fs.readFileSync(lock, 'utf8'), '12345');
+  assert.deepEqual(fs.readdirSync(data), ['helper.lock']);
+});
+
+test('only one supervisor may remove a stale lock and a crashed reclaimer can be replaced', t => {
+  const lock = path.join(folder(t), 'helper.lock');
+  const guard = lock + '.reclaim';
+  fs.writeFileSync(lock, 'stale');
+  assert.equal(acquire(guard), true);
+  assert.equal(acquire(lock), false);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'stale');
+  fs.writeFileSync(guard, 'stale too');
+  assert.equal(acquire(lock), true);
+  assert.equal(fs.existsSync(guard), false);
+});
+
+test('closing Chrome during startup safely interrupts the connection wait', async t => {
+  const dataDir = folder(t);
+  const child = Object.assign(new EventEmitter(), { exitCode: null });
+  const session = chrome({ dataDir, log() {} }, {
+    executable: () => 'fake-chrome',
+    start() {
+      setImmediate(() => {
+        child.emit('spawn');
+        setImmediate(() => {
+          void session.close();
+          child.exitCode = 0;
+          child.emit('exit', 0);
+        });
+      });
+      return child;
+    },
+  });
+  await assert.rejects(session.open(), /Chrome was closed during startup/);
+});
+
+test('one malformed URL preserves diagnostics and never bypasses another account page check', async () => {
+  const info = { url: 'bad URL', text: 'Keep this report', screenshot: Buffer.from('fake') };
+  const page = { url: () => 'invalid page address' };
+  const driver = { diagnose: async () => info };
+  assert.deepEqual(await diagnostics(driver, page), info);
+  const account = 'https://accounts.google.com/signin';
+  assert.deepEqual(await diagnostics({ diagnose: async () => ({ ...info, url: account }) }, page), {});
+  let current = 'https://flow.google.com/';
+  assert.deepEqual(await diagnostics({ diagnose: async () => {
+    current = account;
+    return info;
+  } }, { url: () => current }), {});
 });

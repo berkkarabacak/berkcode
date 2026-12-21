@@ -278,7 +278,9 @@ to `/api/mcp` or to the `/api/v1` API. Copy it when it appears and keep it priva
 
 [Picture jobs](docs/IMAGE-JOBS.md) lets Yearloop request pictures using included subscription tools under `/api/v1/images`. An Owner can enable it in Settings → Picture jobs.
 
-The optional [Google Flow helper](flow-helper/README.md) connects an owner's laptop to Google picture jobs. Keep it off until the live page driver replaces the placeholder. See the [worker protocol and risks](docs/FLOW-HELPER.md).
+The optional [Google Flow helper](flow-helper/README.md) connects an owner's laptop to Google picture jobs. It starts switched off and includes the Flow page driver. See the [worker protocol and risks](docs/FLOW-HELPER.md).
+
+Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.
 
 ## For developers
 

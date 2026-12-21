@@ -4,7 +4,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { install, sha256 } from './update.mjs';
 import { DriverError } from './errors.mjs';
 import { generate, ownerPause, retrySeconds, diagnostics } from './generation.mjs';
-import { skipRelease } from './recovery.mjs';
+import { configure, base } from './connection.mjs';
+import { skipRelease, markHealthy } from './recovery.mjs';
 
 const dataDir = process.env.SUBCREW_HELPER_DIR;
 const fake = process.env.SUBCREW_HELPER_FAKE === '1';
@@ -37,39 +38,7 @@ function log(text) {
   } catch { /* A logging error must not lose a finished picture. */ }
 }
 const ctx = { log, dataDir };
-let address, worker, chrome, page, paused;
-function configure() {
-  const config = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
-  const url = new URL(config.link);
-  const match = url.pathname.match(/^(.*)\/connect\/([\w-]+)$/);
-  if (!match || url.username || url.password || url.search || url.hash ||
-      !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname)))) throw Error();
-  secret = match[2];
-  address = url.origin + match[1];
-  worker = { worker_id: config.worker_id, name: config.name, version, provider: 'flow' };
-  if (!/^[\w-]{8,64}$/.test(worker.worker_id)) throw Error();
-}
-
-function requestSignal(timeout) {
-  const deadline = AbortSignal.timeout(timeout);
-  return AbortSignal.any ? AbortSignal.any([shutdown.signal, deadline]) : deadline;
-}
-
-const base = '/api/v1/images/workers';
-async function request(route, { json, bytes, type, binary, lease, timeout = 40000 } = {}) {
-  const headers = { Authorization: 'Bearer ' + secret };
-  if (lease) headers['X-Flow-Lease'] = lease;
-  if (json || bytes) headers['Content-Type'] = type || 'application/json';
-  const response = await fetch(address + base + route, {
-    method: json || bytes ? 'POST' : 'GET', body: bytes ?? JSON.stringify(json), headers,
-    redirect: 'error', signal: requestSignal(timeout),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw Object.assign(Error('Subcrew returned HTTP ' + response.status), { status: response.status });
-  }
-  return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
-}
+let request, worker, chrome, page, paused;
 
 async function report(level, message, diagnose = true) {
   try {
@@ -162,9 +131,10 @@ async function work(task) {
 
 async function loop() {
   let signIn = !fake && !fs.existsSync(path.join(dataDir, 'chrome-profile', 'Default'));
+  let awaitingSignInCheck = false;
   if (!fake) chrome = (await import('./chrome.mjs')).chrome(ctx);
   log('Subcrew Flow helper ' + version + (fake ? ' (fake driver)' : '') + ' started.');
-  let delay = 1000, previousState, failedUpdate, ready = false;
+  let delay = 1000, previousState, settingsVersion, failedUpdate, ready = false;
   while (!shutdown.signal.aborted) {
     try {
       // Keep polling for commands while a human decision is pending.
@@ -177,6 +147,7 @@ async function loop() {
             page = fake ? {} : await chrome.open();
           }
           status = await driver.check(page, ctx);
+          if (status.state !== 'needs_sign_in') awaitingSignInCheck = false;
         } catch (err) {
           status = { state: 'needs_owner', note: safe(err.message) };
           paused = ownerPause(status.note, 30000);
@@ -190,12 +161,21 @@ async function loop() {
         if (state === 'needs_owner' && page && !paused?.()) await report('info', note || 'Flow needs your attention.');
         previousState = state;
       }
-      const reply = await request('/poll', { json: { ...worker, state, note: safe(note).slice(0, 500),
+      const reply = await request('/poll', { json: { ...worker, state, settings_version: settingsVersion, note: safe(note).slice(0, 500),
         wait_seconds: state === 'needs_sign_in' || fake ? 0 : 25 } });
       if (!ready) {
         ready = true;
+        const prove = () => {
+          try { markHealthy(dataDir, version); }
+          catch { log('Could not save helper health. Will retry at shutdown.'); }
+        };
+        if (performance.now() >= 60_000) prove();
+        else setTimeout(prove, 60_000 - performance.now()).unref();
         if (process.connected) process.send('ready', () => {});
       }
+      const recheck = paused?.() && settingsVersion != null && reply.settings_version !== settingsVersion;
+      settingsVersion = reply.settings_version;
+      if (recheck) paused = undefined;
       const latest = reply.helper.latest_version;
       const blocked = await skipRelease(dataDir, latest, report);
       if (reply.task) await work(reply.task);
@@ -220,17 +200,18 @@ async function loop() {
       if (reply.command === 'update') log(blocked ? 'Waiting for a different version.' : 'Already up to date.');
       if (state === 'needs_sign_in' && !fake) {
         try {
-          await chrome.signIn();
+          page = undefined;
+          await chrome.signIn({ retry: awaitingSignInCheck, signal: shutdown.signal });
           signIn = false;
-          // Closing without signing in may lead straight back to another sign-in.
-          await pause(5000);
+          awaitingSignInCheck = true;
         } catch (err) {
+          if (shutdown.signal.aborted) break;
           const note = safe(err.message);
           signIn = true;
           paused = ownerPause(note, 30000);
           await report('error', note);
         }
-      } else if (!reply.task) await pause(fake ? 200 : 1000 * Math.min(15, reply.poll_after_seconds));
+      } else if (!reply.task && !recheck) await pause(fake ? 200 : 1000 * Math.min(15, reply.poll_after_seconds));
       delay = 1000;
     } catch (err) {
       if (shutdown.signal.aborted) break;
@@ -242,7 +223,7 @@ async function loop() {
 }
 
 try {
-  configure();
+  ({ secret, worker, request } = configure(dataDir, version, shutdown));
   // A hard shutdown may have interrupted the previous task's cleanup.
   for (const dir of fs.readdirSync(dataDir, { withFileTypes: true })) {
     if (dir.isDirectory() && /^references-[a-zA-Z0-9]{6}$/.test(dir.name)) {

@@ -657,6 +657,36 @@ describe('Google Flow helper', () => {
     assert.equal((await finished(local)).status, 'done');
   });
 
+  test('Flow fails every dependent frame across independent queued work without another poll', async () => {
+    await poll();
+    const body = make('flow-chain','refused','independent','dependent','chained');
+    body.frames[2].references = ['frame:f0'];
+    body.frames[3].references = ['frame:f2'];
+    const { job_id } = await submit({ ...body, provider: 'google' });
+    await fail((await poll()).task, 'refused');
+    assert.deepEqual(store.framesOf(job_id).map(f => [f.status, f.error]), [
+      ['failed','refused'], ['queued',null], ['failed','dependency_failed'], ['failed','dependency_failed'],
+    ]);
+    assert.equal(store.requireJob(job_id).status, 'queued');
+  });
+
+  test('Flow settings version is stable across polls and wakes a waiting helper on change', async () => {
+    const first = await poll();
+    assert.match(first.settings_version, /^[0-9a-f]{12}$/);
+    await job('version-check','portrait');
+    const leased = await poll();
+    assert.ok(leased.task);
+    assert.equal(leased.settings_version, first.settings_version);
+    await fail(leased.task, 'needs_owner');
+    const waiting = poll({ state: 'needs_owner', note: 'Waiting for settings', wait_seconds: 10 });
+    await until(() => db.prepare("SELECT 1 FROM flow_workers WHERE note='Waiting for settings'").get());
+    setSetting('picture_flow_daily', 99);
+    const changed = await Promise.race([waiting, sleep(5000, null, { ref: false })]);
+    assert.ok(changed, 'Expected a settings change to end the poll early');
+    assert.notEqual(changed.settings_version, first.settings_version);
+    assert.equal(changed.settings_version, (await poll()).settings_version);
+  });
+
   test('expiry, terminal errors, owner intervention, refusal and dependent frame', async () => {
     await poll();
     const request = { ...make('flow-failures','broken','refused','skip'), provider: 'google' };
@@ -876,6 +906,28 @@ describe('Google Flow helper', () => {
     return { data, old, source, pkg, key, start, logs: () => output };
   }
 
+  test('first install crashes before registration are reported and retried with backoff', async () => {
+    const { data, old, start, logs } = laptop();
+    const { activate, recordExit, currentVersion } = await import('../flow-helper/recovery.mjs');
+    fs.rmSync(path.join(data, 'current.txt'));
+    activate(data, '0.1.0');
+    for (let i = 0; i < 2; i++) recordExit(data, '0.1.0', 100, false, false);
+    fs.writeFileSync(path.join(old, 'fakeDriver.mjs'), "console.log('Broken install'); process.exit(1);");
+    const child = start();
+    try {
+      await until(() => logs().includes('Restarting in 10 seconds'));
+      assert.match(logs(), /Restarting in 5 seconds[\s\S]*Broken install/);
+      assert.equal(currentVersion(data), '0.1.0');
+      const [helper] = await list();
+      assert.equal(helper.state, 'needs_owner');
+      assert.equal(helper.reports.length, 1);
+      assert.match(helper.reports[0].message, /No healthy version/);
+    } finally {
+      if (child.connected) child.send('stop');
+      if (child.exitCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => child.kill());
+    }
+  });
+
   test('the supervisor restarts a crashing fake worker, rolls back, reports and skips the bad update', async () => {
     const { data, old, pkg, start, logs } = laptop();
     const { activate } = await import('../flow-helper/recovery.mjs');
@@ -963,9 +1015,10 @@ describe('Google Flow helper', () => {
       await post('/' + id + '/command', { command: 'report' });
       await until(() => db.prepare("SELECT count(*) n FROM flow_reports WHERE message='Requested helper report.'").get().n >= 2);
       assert.match(held().note, /Agree to Flow's upload notice/);
+      const beforeChange = starts();
       setSetting('picture_flow_rights', true);
-      await post('/' + id + '/command', { command: 'restart' });
       const success = await finished(submitted);
+      assert.equal(starts(), beforeChange);
       assert.equal(success.frames[0].sha256, store.digest(png));
       for (const kind of ['refused','limit','needs_owner','error']) {
         const count = reports();

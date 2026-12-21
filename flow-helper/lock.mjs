@@ -30,10 +30,22 @@ export function acquire(lock) {
     catch (err) {
       if (err.code !== 'EEXIST') throw err;
       const owner = fs.readFileSync(lock, 'utf8');
-      if (running(owner) || fs.readFileSync(lock, 'utf8') !== owner) return false;
-      fs.unlinkSync(lock);
-      fs.linkSync(temp, lock);
+      if (running(owner)) return false;
+      // Serialize stale-lock removal. Otherwise two starters can both read the
+      // stale PID and the second can unlink the first one's newly published PID.
+      // The short-lived guard is itself recoverable after a crash.
+      const guard = lock + '.reclaim';
+      if (!acquire(guard)) return false;
+      try {
+        if (fs.readFileSync(lock, 'utf8') !== owner) return false;
+        fs.unlinkSync(lock);
+        fs.linkSync(temp, lock);
+      } finally { fs.rmSync(guard, { force: true }); }
     }
     return true;
+  } catch (err) {
+    // Another starter can remove the stale lock or publish its PID first.
+    if (err.code === 'ENOENT' || err.code === 'EEXIST') return false;
+    throw err;
   } finally { fs.rmSync(temp, { force: true }); }
 }

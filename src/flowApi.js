@@ -3,12 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { db, now } from './db.js';
+import { DEFAULTS, getSetting } from './settings.js';
 import { APP_ROOT } from './paths.js';
 import { redact } from './redact.js';
 import { checkDimensions, digest, inspectImage, invalid, problem } from './pictureStore.js';
 import { flowWindow } from './pictureProviders.js';
 import { failTask, forgetWorker, heartbeat, leaseSeconds, maintainFlow, pollFlow, result, taskReference } from './flowQueue.js';
 
+const flowKeys = Object.keys(DEFAULTS).filter(key => key === 'picture_flow' || key.startsWith('picture_flow_'));
+const settingsVersion = () => digest(JSON.stringify(flowKeys.map(key => getSetting(key)))).slice(0, 12);
 const root = path.join(APP_ROOT, 'flow-helper');
 const metadata = () => JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const missing = () => problem(404, 'not_found', 'No such helper, file or report.');
@@ -112,6 +115,7 @@ export function mountWorkers(app, base, send) {
   });
   api.post('/poll', async (req, res) => {
     const end = register(req.body);
+    const initialVersion = req.body.settings_version ?? settingsVersion();
     const id = req.body.worker_id;
     const controller = new AbortController();
     const { signal } = controller;
@@ -125,9 +129,11 @@ export function mountWorkers(app, base, send) {
       while (connected()) {
         const answer = pollFlow(id, connected);
         if (!answer) break;
-        if (answer.task || answer.command || Date.now() >= end) {
+        const settings_version = settingsVersion();
+        if (answer.task || answer.command || settings_version !== initialVersion || Date.now() >= end) {
           const helper = { latest_version: metadata().version };
-          return send(res, answer.task ? { ...answer, helper } : { task: null, poll_after_seconds: 2, ...answer, helper });
+          const idle = answer.task ? {} : { task: null, poll_after_seconds: 2 };
+          return send(res, { ...idle, ...answer, helper, settings_version });
         }
         await sleep(Math.min(1000, end - Date.now()), null, { signal }).catch(err => {
           if (!signal.aborted) throw err;

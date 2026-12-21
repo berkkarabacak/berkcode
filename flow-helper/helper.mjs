@@ -6,7 +6,8 @@ import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { acquire } from './lock.mjs';
-import { currentVersion, recordExit, restartDelay } from './recovery.mjs';
+import { configure } from './connection.mjs';
+import { currentVersion, recordExit, restartDelay, sendPending } from './recovery.mjs';
 import { fileURLToPath } from 'node:url';
 
 delete process.env.SUBCREW_LINK;
@@ -23,6 +24,24 @@ function awake() {
     { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
   child.on('error', () => console.log('Could not prevent sleep.'));
   return child;
+}
+
+// A broken first installation may never reach the worker's first poll.
+async function reportCrash(version, shutdown) {
+  await sendPending(data, async (level, message) => {
+    console.log(message);
+    try {
+      const { worker, request } = configure(data, version, shutdown);
+      const send = () => request('/' + worker.worker_id + '/reports', { json: { level, message }, timeout: 5000 });
+      try { await send(); }
+      catch (err) {
+        if (err.status !== 404) throw err;
+        await request('/poll', { json: { ...worker, state: 'needs_owner', note: message }, timeout: 5000 });
+        await send();
+      }
+      return true;
+    } catch { return false; }
+  });
 }
 
 if (!acquire(lock)) {
@@ -63,6 +82,7 @@ if (!acquire(lock)) {
         delay = 0;
         continue;
       }
+      if (!planned) await reportCrash(version, stopSignal);
       // Requested restarts also back off, even after a successful poll.
       const healthy = ready ? performance.now() - readyAt : 0;
       delay = restartDelay(delay, healthy, planned);

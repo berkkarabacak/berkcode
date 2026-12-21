@@ -4,7 +4,13 @@
 
 The helper polls your Subcrew from your laptop. There is no inbound laptop port to expose. The owner signs into a separate Chrome profile in a plain window with debugging off. After that window closes, the helper starts visible Chrome with a temporary local debugging port and connects Playwright to one tab. It uses the installed Chrome, with no browser download. The server receives pictures and diagnostics. Google credentials stay in Chrome.
 
-**This release contains a placeholder page driver.** It reports `needs_owner`. The real driver belongs in `flow-helper/flowDriver.mjs`. No live Flow generation has been tested here.
+The plain Chrome window opens Google sign-in directly and returns you to Flow.
+
+> Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.
+
+If you close the window before signing in, the helper says “Not signed in yet. Opening the sign-in window again.” It waits five seconds before reopening Google sign-in.
+
+The live page driver is in `flow-helper/flowDriver.mjs`. Automated tests use a separate fake driver and make no Google requests.
 
 ## Rules and risks
 
@@ -56,10 +62,10 @@ All paths below are relative to `/api/v1/images/workers`. Every route, including
 Only the installer, `GET /flow-helper/install.ps1`, is public. It contains no credentials.
 
 ```json
-{"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.0.1","state":"ready","wait_seconds":25}
+{"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.0.3","state":"ready","wait_seconds":25}
 ```
 
-Generate a stable worker_id once using 8–64 letters, digits, underscores or hyphens. State is `ready`, `busy`, `needs_sign_in` or `needs_owner`. An optional note explains it. Polls wait 0–25 seconds. Readiness expires after 90 seconds. Each poll response includes `helper.latest_version` and may include a one-shot `command`. When idle it has `task: null`, poll_after_seconds and reason `idle`, `pacing`, `daily_cap`, `provider_off` or `hold`.
+Generate a stable worker_id once using 8–64 letters, digits, underscores or hyphens. State is `ready`, `busy`, `needs_sign_in` or `needs_owner`. An optional note explains it. Polls wait 0–25 seconds. Readiness expires after 90 seconds. Each successful poll includes `helper.latest_version` and `settings_version`, a short hash of the Flow switch and its settings. Send the last `settings_version` with the next poll so a change ends the wait early. A response can also include a one-shot `command`. When idle it has `task: null`, poll_after_seconds and reason `idle`, `pacing`, `daily_cap`, `provider_off` or `hold`.
 
 Keep only one poll open per helper. A replacement poll, disconnection or deletion ends the old wait. A superseded or deleted poll can return 410 `poll_ended`.
 
@@ -69,7 +75,7 @@ A task includes task_id (`wt_…`), lease_token, job_id, frame_id, attempt, prom
 
 - `refused` fails the frame immediately.
 - `error` and expired leases use an attempt. A second failure ends the frame.
-- `needs_owner` returns the frame without using an attempt. After generation needs attention, the helper keeps polling with the same note for ten minutes before checking the page again. You can still ask for a report or restart the worker to check sooner.
+- `needs_owner` returns the frame without using an attempt. After generation needs attention, the helper keeps polling with the same note for ten minutes before checking the page again. Changing a Flow setting or restarting the worker ends this pause and triggers a fresh check. Asking for a report leaves the pause in place.
 - `limit` refunds the attempt and stops the job with `allowance_exhausted`. The Flow-only hold defaults to six hours, capped at 24 hours. Retry the job after the hold.
 
 ## Driver handoff
@@ -86,7 +92,9 @@ Use the writable `ctx.dataDir` for `flow-state.json`, `uploads/` and `downloads/
 
 Before either Chrome launch, the helper checks for an old debugging session in its own profile and tries to close that specific browser. If Chrome hands off to an existing window and exits immediately, close the helper's Chrome window. The helper reports `needs_owner` and tries again.
 
-Unexpected worker exits trigger a restart after five seconds, doubling up to five minutes. The worker signals readiness after its first successful poll. Requested restarts after readiness start at one second and also double up to five minutes. Exit code 75 before readiness counts as a crash. Ten healthy minutes reset the delay. Three consecutive crashes before both readiness and one minute of uptime on a new release restore the previous version when available. The helper reports the rollback and skips the failing release across restarts until the server offers a different one.
+Unexpected worker exits trigger a restart after five seconds, doubling up to five minutes. The worker signals readiness after its first successful poll. Requested restarts after readiness start at one second and also double up to five minutes. Exit code 75 before readiness counts as a crash. Ten healthy minutes reset the delay.
+
+A release becomes healthy after a successful poll and one minute of uptime. If updates arrive in quick succession, the last healthy release stays available for rollback. Three consecutive crashes during the trial restore that release. The helper reports the rollback and skips the failing release until the server offers a different one. If no healthy version exists yet, the supervisor reports the crashes and continues retrying with longer delays. An unreadable recovery record is reset so the installed helper can still start.
 
 Bump the numeric x.y.z version in the helper package and lockfile for each release. The installer and updater verify every file before switching `current.txt` and keep the prior version. Both install dependencies with `npm ci` from the checked lockfile. If a folder rename fails, the installer restores the inactive version it moved aside. The supervisor holds the single-instance lock across worker restarts. Windows requests wakefulness only while running.
 

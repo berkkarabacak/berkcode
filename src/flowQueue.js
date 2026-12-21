@@ -46,7 +46,7 @@ function advance(job) {
   for (const frame of framesOf(job.job_id)) {
     if (frame.status === 'failed') failed.add(frame.frame_id);
     if (frame.status !== 'queued') continue;
-    if (!JSON.parse(frame.refs).some(ref => ref.startsWith('frame:') && failed.has(ref.slice(6)))) break;
+    if (!JSON.parse(frame.refs).some(ref => ref.startsWith('frame:') && failed.has(ref.slice(6)))) continue;
     fail(frame, 'dependency_failed');
     failed.add(frame.frame_id);
   }
