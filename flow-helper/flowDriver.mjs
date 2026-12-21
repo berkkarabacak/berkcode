@@ -10,11 +10,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DriverError } from './errors.mjs';
 
-export const DRIVER_VERSION = 2;
+export const DRIVER_VERSION = 3;
 
 const HOME = 'https://flow.google.com/';
 const PROJECT_NAME = 'Subcrew helper';
 const PROJECT_URL = /^https:\/\/flow\.google\.com\/project\/[0-9a-f-]{36}/;
+// A signed-out browser is sent to Flow's public welcome page.
+const WELCOME_URL = /^https:\/\/flow\.google\.com\/about(\/|$|[?#])/;
 const RATIOS = ['8:1', '4:1', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5', '3:4', '2:3', '9:16', '1:4', '1:8'];
 const DEFAULT_MODEL = 'Nano Banana 3';
 
@@ -107,7 +109,8 @@ const startButton = page => page.locator('button[aria-label="Start generation"]'
 const settingsButton = page => page.locator('button[aria-label="Settings trigger"]');
 const libraryButton = page => page.locator('button[aria-label="Add ingredients to the prompt box"]');
 const librarySearch = page => page.getByRole('textbox', { name: 'Search assets' });
-const chips = page => page.locator('button[aria-label="Ingredient"]');
+// Only the ones in the prompt box: finished pictures in the list show their references with the same button.
+const chips = page => page.locator('flow-prompt-box button[aria-label="Ingredient"]');
 const editor = page => page.locator('.ProseMirror[contenteditable="true"]');
 const settingsPanel = page => page.locator('.cdk-overlay-pane').filter({ hasText: /Generating will use/i });
 
@@ -117,7 +120,13 @@ async function blocker(page) {
   const found = await page.evaluate(() => {
     const text = el => el.innerText.replace(/\s+/g, ' ').trim();
     const dialogs = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].filter(d => d.getClientRects().length).map(text);
-    const frames = [...document.querySelectorAll('iframe')].filter(f => /recaptcha|captcha/i.test(f.src) && f.getBoundingClientRect().width > 100).length;
+    const frames = [...document.querySelectorAll('iframe')].filter(f => {
+      // Flow always carries reCAPTCHA's hidden badge (size=invisible). Only a check a person can see counts.
+      if (!/captcha/i.test(f.src) || /[?&]size=invisible/.test(f.src)) return false;
+      const r = f.getBoundingClientRect();
+      const shown = f.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? true;
+      return shown && r.width > 100 && r.height > 50 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+    }).length;
     return { dialogs, frames };
   }).catch(() => ({ dialogs: [], frames: 0 }));
   if (found.frames) return { state: 'needs_owner', note: 'Flow shows a "prove you are human" check. Solve it in the helper browser.' };
@@ -139,20 +148,34 @@ async function skipTours(page) {
   }
 }
 
+/** Waits until Flow shows who is signed in, or its welcome page for a signed-out browser. */
+async function whoIsThere(page, timeout) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (/^https:\/\/accounts\.google\.com\//.test(page.url()) || WELCOME_URL.test(page.url())) return 'nobody';
+    if (await visible(accountButton(page))) return 'owner';
+    await sleep(400);
+  }
+  return 'unknown';
+}
+
 export async function check(page, ctx) {
+  const signedOut = { state: 'needs_sign_in', note: 'Nobody is signed in to Google in the helper browser.' };
   try {
-    if (!/^https:\/\/flow\.google\.com\//.test(page.url())) {
+    if (!/^https:\/\/flow\.google\.com\//.test(page.url()) || WELCOME_URL.test(page.url())) {
       await page.goto(HOME, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     }
     const blocked = await blocker(page);
     if (blocked) return blocked;
-    if (await visible(accountButton(page), 12_000)) return { state: 'ready' };
-    // One fresh look at the home page before deciding that nobody is signed in.
+    // Answer fast when nobody is signed in: the owner must sign in in the plain window, never in this one.
+    const first = await whoIsThere(page, 12_000);
+    if (first === 'owner') return { state: 'ready' };
+    if (first === 'nobody') return signedOut;
+    // One fresh look at the home page before deciding.
     await page.goto(HOME, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     const again = await blocker(page);
     if (again) return again;
-    if (await visible(accountButton(page), 15_000)) return { state: 'ready' };
-    return { state: 'needs_sign_in', note: 'Nobody is signed in to Google in the helper browser.' };
+    return (await whoIsThere(page, 15_000)) === 'owner' ? { state: 'ready' } : signedOut;
   } catch (err) {
     ctx?.log?.(`Could not open Flow: ${err.message}`);
     return { state: 'needs_owner', note: `Could not open Flow: ${squash(err.message).slice(0, 200)}` };
@@ -509,6 +532,8 @@ function mediaTypeOf(bytes) {
 
 /** Flow's own Download button, "Original size". The file lands in the helper's folder, not in Downloads. */
 async function downloadOriginal(page, projectUrl, mediaId, ctx, time) {
+  // In the owner's everyday Chrome this would redirect his own downloads too.
+  if (ctx.sharedBrowser) throw new Error('not used in a shared browser');
   const folder = path.join(ctx.dataDir, 'downloads');
   await fs.rm(folder, { recursive: true, force: true });
   await fs.mkdir(folder, { recursive: true });

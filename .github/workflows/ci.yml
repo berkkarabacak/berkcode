@@ -24,6 +24,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm ci --prefix flow-helper --ignore-scripts --no-audit --no-fund
       - run: npm test
       - name: The server scripts pass shellcheck
         run: shellcheck -x -S warning deploy/*.sh .github/container-checks.sh
@@ -39,6 +40,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm ci --prefix flow-helper --ignore-scripts --no-audit --no-fund
       - run: npm test
 
   container:

@@ -1,124 +1,134 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DriverError } from './errors.mjs';
+import { connectChrome } from './tabTransport.mjs';
+import { diagnostics } from './generation.mjs';
 
-const flow = 'https://flow.google.com/';
-const login = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent(flow);
-function findChrome() {
-  const paths = [
-    ...[process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
-      .filter(Boolean).map(dir => path.join(dir, 'Google/Chrome/Application/chrome.exe')),
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    path.join(os.homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
-    '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/google-chrome',
-  ];
-  return paths.find(p => fs.existsSync(p));
+const offline = { state: 'needs_owner', note: 'Open Chrome, go to chrome://inspect/#remote-debugging and tick Allow remote debugging.' };
+const connecting = { state: 'needs_owner', note: 'Click Allow in Chrome.' };
+const declined = { state: 'needs_owner', note: 'Chrome did not grant access. Retrying in five minutes. Restart the helper to try sooner.' };
+const signedOut = { state: 'needs_sign_in', note: 'Sign in to Google in your normal Chrome.' };
+const ready = { state: 'ready' };
+const browserError = note => Object.assign(new DriverError('needs_owner', note), { checkBrowser: true });
+
+export function portFile(platform = process.platform, home = os.homedir(), local = process.env.LOCALAPPDATA) {
+  const root = platform === 'win32' ? path.join(local || path.join(home, 'AppData', 'Local'), 'Google', 'Chrome', 'User Data')
+    : platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Google', 'Chrome')
+    : path.join(home, '.config', 'google-chrome');
+  return path.join(root, 'DevToolsActivePort');
 }
 
-async function connectChrome(endpoint, options) {
-  const { chromium } = await import('playwright-core');
-  return chromium.connectOverCDP(endpoint, options);
+export function endpoint(file) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 256) return;
+    const match = /^([1-9]\d{0,4})\r?\n(\/devtools\/browser\/[A-Za-z0-9_-]{1,128})(?:\r?\n)?$/.exec(fs.readFileSync(file, 'utf8'));
+    if (match && Number(match[1]) <= 65535) return 'ws://127.0.0.1:' + match[1] + match[2];
+  } catch { /* Chrome may be closed or debugging disabled. */ }
 }
 
-function handedOff() {
-  return new DriverError('needs_owner', "Close the helper's Chrome window");
-}
+export function chrome(ctx, driver, { file = portFile(), connect = connectChrome } = {}) {
+  const stop = new AbortController();
+  let link, pending, page, closing, lastError = offline, retryAt = 0, signInAt = 0, opened = false;
 
-async function closeBrowser(browser) {
-  // Closing a CDP connection by itself leaves Chrome running.
-  const close = async () => (await browser.newBrowserCDPSession()).send('Browser.close');
-  try { await Promise.race([close(), sleep(1500, null, { ref: false })]); }
-  catch { /* Browser.close may disconnect before it replies. */ }
-}
-
-export function chrome({ dataDir, log }, { executable = findChrome, start = spawn, connect = connectChrome } = {}) {
-  const profile = path.join(dataDir, 'chrome-profile');
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  let child, browser;
-  async function clearStaleChrome() {
-    if (!fs.existsSync(portFile)) return;
+  async function attach(url) {
     try {
-      // Match the exact browser in this profile, even if its port was reused.
-      const [port, endpoint] = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
-      if (!/^\d+$/.test(port) || +port < 1 || +port > 65535 ||
-          !/^\/devtools\/browser\/[\w-]+$/.test(endpoint)) return;
-      const old = await connect('ws://127.0.0.1:' + port + endpoint, { timeout: 1500 });
-      await closeBrowser(old);
-      await Promise.race([old.close(), sleep(1000, null, { ref: false })]);
-    } catch { /* Dead ports are normal after a crash. */ }
-    finally { fs.rmSync(portFile, { force: true }); }
-  }
-  async function launch(url, flags = []) {
-    const exe = executable();
-    if (!exe) throw Error('Install Google Chrome to use the Flow helper.');
-    fs.mkdirSync(profile, { recursive: true });
-    await clearStaleChrome();
-    child = start(exe, ['--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check', ...flags, url], { stdio: 'ignore' });
-    await once(child, 'spawn');
-  }
-  async function close() {
-    const running = child;
-    child = null;
-    if (browser?.isConnected()) await closeBrowser(browser);
-    browser = null;
-    if (running && running.exitCode === null && !running.signalCode) {
-      await once(running, 'exit', { signal: AbortSignal.timeout(4000) }).catch(() => running.kill());
+      const connection = await connect(url, { timeout: 180000, noDefaults: true }, stop.signal);
+      if (stop.signal.aborted) return connection.disconnect();
+      link = connection;
+      opened = false;
+      signInAt = 0;
+      lastError = offline;
+    } catch (error) {
+      const dead = error.code === 'ECONNREFUSED';
+      lastError = dead ? offline : declined;
+      retryAt = Date.now() + (dead ? 5000 : 300000);
     }
   }
+
+  async function connectionStatus() {
+    if (stop.signal.aborted) return offline;
+    if (link?.browser.isConnected()) return;
+    if (link) {
+      page = link = undefined;
+      retryAt = Date.now() + 5000;
+    }
+    if (pending) return connecting;
+    if (Date.now() < retryAt) return lastError;
+    const url = endpoint(file);
+    if (!url) return offline;
+    // Keep polling Subcrew for commands during the permission prompt.
+    pending = attach(url).finally(() => { pending = undefined; });
+    await Promise.race([pending, sleep(250)]);
+    if (!link) return pending ? connecting : lastError;
+  }
+
+  function current() {
+    if (link?.browser.isConnected() && page && !page.isClosed()) return page;
+  }
+
+  async function openTab() {
+    const tab = await link.browser.contexts()[0].newPage();
+    if (stop.signal.aborted) {
+      await tab.close().catch(() => {});
+      throw browserError(offline.note);
+    }
+    page = tab;
+    opened = true;
+    await tab.goto('https://flow.google.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+  }
+
+  async function checkTab() {
+    const status = await driver.check(page, ctx);
+    if (status.state === 'needs_sign_in') {
+      signInAt = Date.now() + 60000;
+      return signedOut;
+    }
+    signInAt = 0;
+    return status;
+  }
+
+  async function dropTab() {
+    const tab = current();
+    page = undefined;
+    if (tab) await tab.close().catch(() => {});
+  }
+
   return {
-    close,
-    async signIn({ retry = false, signal } = {}) {
-      await close();
-      if (retry) {
-        log('Not signed in yet. Opening the sign-in window again.');
-        await sleep(5000, null, { signal });
-      }
-      if (signal?.aborted) return;
-      await launch(login);
-      log('Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.');
-      const started = performance.now();
-      await once(child, 'exit');
-      child = null;
-      if (performance.now() - started < 1500) throw handedOff();
+    current,
+    dropTab,
+    async diagnose() {
+      const tab = current();
+      if (!tab || !tab.url().startsWith('https://flow.google.com/')) return {};
+      const info = await diagnostics(driver, tab);
+      return current() === tab && tab.url().startsWith('https://flow.google.com/') ? info : {};
     },
-    async open() {
-      await launch(flow, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
-        '--disable-renderer-backgrounding', '--disable-background-timer-throttling']);
-      const running = child;
-      function checkRunning() {
-        if (!running || child !== running) throw Error('Chrome was closed during startup.');
-        if (running.exitCode !== null || running.signalCode) throw handedOff();
+    async check() {
+      const waiting = await connectionStatus();
+      if (waiting) return waiting;
+      // The owner closed our tab. Wait for actual work before replacing it.
+      if (!current() && opened) return ready;
+      if (!current()) await openTab();
+      if (Date.now() < signInAt) return signedOut;
+      return checkTab();
+    },
+    async forTask() {
+      if (!link?.browser.isConnected()) throw browserError(offline.note);
+      if (!current()) {
+        await openTab();
+        const status = await checkTab();
+        if (status.state !== 'ready') throw browserError(status.note || 'Check Flow.');
       }
-      const deadline = performance.now() + 30000;
-      while (performance.now() < deadline) {
-        await sleep(200);
-        checkRunning();
-        if (!fs.existsSync(portFile)) continue;
-        const port = Number(fs.readFileSync(portFile, 'utf8').split('\n')[0]);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-        let connected;
-        try {
-          connected = await connect('http://127.0.0.1:' + port, { timeout: 1500 });
-        } catch {
-          // The file can appear before Chrome starts accepting connections.
-          continue;
-        }
-        if (child !== running) await connected.close().catch(() => {});
-        checkRunning();
-        browser = connected;
-        const context = browser.contexts()[0];
-        const pages = context.pages();
-        const page = pages.find(p => p.url().startsWith(flow)) || pages[0] || await context.newPage();
-        for (const extra of pages) if (extra !== page) await extra.close();
-        if (page.url() === 'about:blank') await page.goto(flow);
-        return page;
-      }
-      checkRunning();
-      throw Error('Chrome did not start. Close other helper windows and try again.');
+      return page;
+    },
+    close() {
+      return closing ??= dropTab().finally(() => {
+        stop.abort();
+        link?.disconnect();
+        link = undefined;
+      });
     },
   };
 }
