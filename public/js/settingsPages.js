@@ -42,7 +42,7 @@ function picturesPage({ settings }) {
   const field = (id, unit) => instantRow('picture-jobs', id, 'picture_' + id, settings['picture_' + id], { unit });
   return settingsSection('Access', field('jobs') + field('google') + field('google_first'),
     'Only subscription tools are used. Jobs stop when the allowance runs out.') +
-    settingsSection('Google Flow helper', field('flow') + field('flow_daily') + field('flow_gap', 'seconds') +
+    settingsSection('Google Flow helper', field('flow') + field('flow_rights') + field('flow_daily') + field('flow_gap', 'seconds') +
       instantRow('picture-jobs', 'flow_model', 'picture_flow_model', settings.picture_flow_model, { text: true }) +
       '<div id="flow-workers"></div>') +
     settingsSection('Limits and storage', field('reserve', '%') + field('daily') + field('batch') + field('parallel') + field('days', 'days')) +

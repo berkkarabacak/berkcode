@@ -71,7 +71,7 @@ Optional `?wait_seconds=0..60` returns early when anything changes.
   - `failed`: none done;
   - `stopped`: see `stop_reason`; frames that did not run are `not_run`;
   - `cancelled`.
-- `stop_reason`: `allowance_exhausted` (with `available_again_at` when known), `daily_cap`, `no_image_provider`, `picture_jobs_off`.
+- `stop_reason`: `allowance_exhausted` (with `available_again_at` when known), `daily_cap`, `no_image_provider`, `picture_jobs_off`, `picture_flow_off` (only Allow Flow helpers was switched off).
 - Frame `status`: `queued`, `running`, `done`, `failed` or `not_run`.
 - For each frame `error`, `message` contains a fixed explanation and up to 300 characters of redacted provider text.
   - `refused` for a content refusal. Subcrew does not retry it automatically, including after a restart.

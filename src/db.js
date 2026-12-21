@@ -387,6 +387,7 @@ function addColumnIfMissing(table, column, definition) {
 }
 // 'owner', 'member' or 'guest'. user_id is null for guests, desktop sessions and sessions made before accounts.
 addColumnIfMissing('picture_jobs', 'via', 'TEXT');
+addColumnIfMissing('flow_tasks', 'lease_hash', 'TEXT');
 addColumnIfMissing('sessions', 'role', "TEXT NOT NULL DEFAULT 'owner'");
 addColumnIfMissing('sessions', 'user_id', 'INTEGER');
 // Sign-in part 4 (src/signinLinking.js): when this account's email was proven here. GitHub and Google sign in to an

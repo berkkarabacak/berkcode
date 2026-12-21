@@ -10,6 +10,7 @@ export const DEFAULTS = {
   picture_jobs: false,
   picture_google: false,
   picture_flow: false,
+  picture_flow_rights: false,
   picture_flow_daily: 100,
   picture_flow_gap: 45,
   picture_flow_model: 'Nano Banana 3',
@@ -91,7 +92,7 @@ export const DEFAULTS = {
   mail_last_attempt: '',
 };
 
-const BOOLEAN = new Set(['picture_jobs', 'picture_flow', 'picture_google', 'picture_google_first', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
+const BOOLEAN = new Set(['picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_google', 'picture_google_first', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
 // Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',

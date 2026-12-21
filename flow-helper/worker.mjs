@@ -3,6 +3,8 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { install, sha256 } from './update.mjs';
 import { DriverError } from './errors.mjs';
+import { generate, ownerPause, retrySeconds, diagnostics } from './generation.mjs';
+import { skipRelease } from './recovery.mjs';
 
 const dataDir = process.env.SUBCREW_HELPER_DIR;
 const fake = process.env.SUBCREW_HELPER_FAKE === '1';
@@ -35,7 +37,7 @@ function log(text) {
   } catch { /* A logging error must not lose a finished picture. */ }
 }
 const ctx = { log, dataDir };
-let address, worker, chrome, page;
+let address, worker, chrome, page, paused;
 function configure() {
   const config = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
   const url = new URL(config.link);
@@ -54,8 +56,9 @@ function requestSignal(timeout) {
 }
 
 const base = '/api/v1/images/workers';
-async function request(route, { json, bytes, type, binary, timeout = 40000 } = {}) {
+async function request(route, { json, bytes, type, binary, lease, timeout = 40000 } = {}) {
   const headers = { Authorization: 'Bearer ' + secret };
+  if (lease) headers['X-Flow-Lease'] = lease;
   if (json || bytes) headers['Content-Type'] = type || 'application/json';
   const response = await fetch(address + base + route, {
     method: json || bytes ? 'POST' : 'GET', body: bytes ?? JSON.stringify(json), headers,
@@ -68,14 +71,15 @@ async function request(route, { json, bytes, type, binary, timeout = 40000 } = {
   return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
 }
 
-async function report(level, message) {
+async function report(level, message, diagnose = true) {
   try {
-    const d = page ? await driver.diagnose(page).catch(() => ({})) : {};
-    const screenshot = d.screenshot?.length <= 3 * 1024 * 1024 ? Buffer.from(d.screenshot).toString('base64') : undefined;
+    const d = diagnose && page ? await diagnostics(driver, page) : {};
+    const screenshot = d.screenshot?.length <= 1024 * 1024 ? Buffer.from(d.screenshot).toString('base64') : undefined;
     await request('/' + worker.worker_id + '/reports', { json: {
       level, message: safe(message).slice(0, 500), url: safe(d.url).split(/[?#]/)[0].slice(0, 4096),
       text: safe([d.title, d.text].filter(Boolean).join('\n')).slice(0, 100000), screenshot_base64: screenshot,
     }, timeout: 12000 });
+    return true;
   } catch { log('Could not send the diagnostic report.'); }
 }
 
@@ -87,6 +91,7 @@ async function close() {
 async function work(task) {
   const dir = fs.mkdtempSync(path.join(dataDir, 'references-'));
   const route = '/tasks/' + task.task_id;
+  const taskRequest = (suffix, options) => request(route + suffix, { ...options, lease: task.lease_token });
   let expires = Date.now() + task.lease_seconds * 1000;
   let lost = false, checking = false, finished = false;
   function abandon() {
@@ -100,7 +105,7 @@ async function work(task) {
     if (Date.now() >= expires) return abandon();
     checking = true;
     try {
-      const reply = await request(route + '/heartbeat', { json: {}, timeout: 10000 });
+      const reply = await taskRequest('/heartbeat', { json: {}, timeout: 10000 });
       expires = Date.now() + reply.lease_seconds * 1000;
     } catch (e) {
       if (e.status === 410) abandon();
@@ -110,7 +115,7 @@ async function work(task) {
   async function deliver(action, body) {
     let delay = 1000;
     while (!lost && !shutdown.signal.aborted && Date.now() < expires) {
-      try { await request(route + action, body); finished = true; return; }
+      try { await taskRequest(action, body); finished = true; return; }
       catch (err) {
         if (err.status === 410) return abandon();
         if (err.status < 500 && err.status !== 429) throw err;
@@ -121,12 +126,11 @@ async function work(task) {
     }
     abandon();
   }
-  let timer;
   try {
     const references = [];
     for (const [i, ref] of task.references.entries()) {
       if (ref.url !== base + route + '/references/' + i) throw Error('Invalid reference address.');
-      const bytes = await request(route + '/references/' + i, { binary: true });
+      const bytes = await taskRequest('/references/' + i, { binary: true });
       if (bytes.length !== ref.bytes || sha256(bytes) !== ref.sha256) throw Error('Reference checksum mismatch.');
       const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[ref.media_type];
       if (!ext) throw Error('Invalid reference type.');
@@ -135,14 +139,7 @@ async function work(task) {
       references.push({ path: file, mediaType: ref.media_type });
     }
     if (lost || shutdown.signal.aborted) return;
-    const timeoutMs = 300000;
-    const result = await Promise.race([
-      driver.generate(page, { references, aspectRatio: task.aspect_ratio, model: task.model, prompt: task.prompt, timeoutMs }, ctx),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new DriverError('needs_owner', 'Generation timed out. Check Flow.')), timeoutMs);
-      }),
-    ]);
-    clearTimeout(timer);
+    const result = await generate(driver, page, task, references, ctx);
     if (!Buffer.isBuffer(result.bytes) || !result.mediaType) throw Error('No picture returned.');
     await deliver('/result', { bytes: result.bytes, type: result.mediaType });
     if (finished) log('Picture delivered.');
@@ -151,13 +148,13 @@ async function work(task) {
     if (lost || shutdown.signal.aborted) return;
     const kind = err instanceof DriverError && ['needs_owner','limit','refused'].includes(err.kind) ? err.kind : 'error';
     const message = safe(err.message || 'Picture generation failed.').slice(0, 500);
+    if (kind === 'needs_owner') paused = ownerPause(message);
     log(message);
-    await deliver('/fail', { json: { kind, message, retry_after_seconds: err.retryAfterSeconds } });
+    await deliver('/fail', { json: { kind, message, retry_after_seconds: retrySeconds(err.retryAfterSeconds) } });
     await report('error', message);
     if (kind === 'needs_owner' && message.includes('timed out')) await close();
   } finally {
     finished = true;
-    clearTimeout(timer);
     clearInterval(beat);
     fs.rmSync(dir, { force: true, recursive: true, maxRetries: 3 });
   }
@@ -167,12 +164,13 @@ async function loop() {
   let signIn = !fake && !fs.existsSync(path.join(dataDir, 'chrome-profile', 'Default'));
   if (!fake) chrome = (await import('./chrome.mjs')).chrome(ctx);
   log('Subcrew Flow helper ' + version + (fake ? ' (fake driver)' : '') + ' started.');
-  let delay = 1000, previousState, failedUpdate;
+  let delay = 1000, previousState, failedUpdate, ready = false;
   while (!shutdown.signal.aborted) {
     try {
-      let status;
-      if (signIn) status = { state: 'needs_sign_in' };
-      else {
+      // Keep polling for commands while a human decision is pending.
+      let status = paused?.();
+      if (!status && signIn) status = { state: 'needs_sign_in' };
+      if (!status) {
         try {
           if (!page || page.isClosed?.()) {
             await close();
@@ -181,6 +179,7 @@ async function loop() {
           status = await driver.check(page, ctx);
         } catch (err) {
           status = { state: 'needs_owner', note: safe(err.message) };
+          paused = ownerPause(status.note, 30000);
           await report('error', status.note);
           await close();
         }
@@ -188,16 +187,21 @@ async function loop() {
       const { state, note } = status;
       if (state !== previousState) {
         log(note || state.replaceAll('_', ' '));
-        if (state === 'needs_owner' && page) await report('info', note || 'Flow needs your attention.');
+        if (state === 'needs_owner' && page && !paused?.()) await report('info', note || 'Flow needs your attention.');
         previousState = state;
       }
       const reply = await request('/poll', { json: { ...worker, state, note: safe(note).slice(0, 500),
         wait_seconds: state === 'needs_sign_in' || fake ? 0 : 25 } });
+      if (!ready) {
+        ready = true;
+        if (process.connected) process.send('ready', () => {});
+      }
+      const latest = reply.helper.latest_version;
+      const blocked = await skipRelease(dataDir, latest, report);
       if (reply.task) await work(reply.task);
       if (reply.command === 'report') await report('info', 'Requested helper report.');
       if (reply.command === 'restart') return 75;
-      const latest = reply.helper.latest_version;
-      if (latest !== version) {
+      if (!blocked && latest !== version) {
         log('Verifying an update.');
         try {
           await install(dataDir, request, latest, fake);
@@ -213,10 +217,19 @@ async function loop() {
           continue;
         }
       }
-      if (reply.command === 'update') log('Already up to date.');
+      if (reply.command === 'update') log(blocked ? 'Waiting for a different version.' : 'Already up to date.');
       if (state === 'needs_sign_in' && !fake) {
-        await chrome.signIn();
-        signIn = false;
+        try {
+          await chrome.signIn();
+          signIn = false;
+          // Closing without signing in may lead straight back to another sign-in.
+          await pause(5000);
+        } catch (err) {
+          const note = safe(err.message);
+          signIn = true;
+          paused = ownerPause(note, 30000);
+          await report('error', note);
+        }
       } else if (!reply.task) await pause(fake ? 200 : 1000 * Math.min(15, reply.poll_after_seconds));
       delay = 1000;
     } catch (err) {

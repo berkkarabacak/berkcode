@@ -105,6 +105,7 @@ export const SETTINGS_PAGES = {
       row('google', 'Allow Google', 'Antigravity can read workspace files without asking. Subcrew requests a block, but enforcement is unverified. Keep off until access and Google AI plan coverage are verified.'),
       row('google_first', 'Try Google first', 'Automatic jobs start with ChatGPT unless you choose Google first. Each job stays with one provider.'),
       row('flow', 'Allow Flow helpers', 'Give Google frames to a ready laptop first. Leave off until the Flow driver is installed.'),
+      row('flow_rights', "Agree to Flow's upload notice", "When a reference picture is uploaded, Flow asks to confirm that you have the rights to it and follow Google's rules. On: the helper presses I agree for you. Off: frames with reference pictures wait for you."),
       row('flow_daily', 'Flow pictures in 24 hours', 'Across all helpers, in addition to the overall daily limit. The weekly reserve does not apply.'),
       row('flow_gap', 'Wait between hand-outs', 'Leave time between pictures, even with multiple laptops.'),
       row('flow_model', 'Flow model', 'Use the exact model name shown in Flow.'),

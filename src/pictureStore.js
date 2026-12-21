@@ -94,14 +94,17 @@ export function reference(id) {
   if (!r || (r.expires_at <= now() && !inUse(id))) missing();
   return r;
 }
+export function checkDimensions({ width, height }) {
+  if (width > 8192 || height > 8192 || width * height > 40_000_000) {
+    problem(400, 'too_large_dimensions', 'Use at most 8192 pixels per side and 40 megapixels.');
+  }
+}
 export function upload(data, type) {
   if (!Object.hasOwn(TYPES, type)) problem(415, 'unsupported_type', 'Send a PNG, JPEG or WebP image.');
   if (data?.length > MAX_REFERENCE) problem(413, 'too_large', 'Use an image of at most 10 MB.');
   const info = inspectImage(data);
   if (info?.media_type !== type) problem(400, 'not_an_image', 'The bytes must match the image type.');
-  if (info.width > 8192 || info.height > 8192 || info.width * info.height > 40_000_000) {
-    problem(400, 'too_large_dimensions', 'Use at most 8192 pixels per side and 40 megapixels.');
-  }
+  checkDimensions(info);
   const old = db.prepare('SELECT * FROM picture_references WHERE sha256=?').get(info.sha256);
   const r = { reference_id: old?.reference_id ?? identifier('ref_'), ...info, expires_at: expires(7) };
   writeFile(referencePath(r), data);

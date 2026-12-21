@@ -4,29 +4,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { acquire } from './lock.mjs';
+import { currentVersion, recordExit, restartDelay } from './recovery.mjs';
 import { fileURLToPath } from 'node:url';
 
 delete process.env.SUBCREW_LINK;
 const data = path.resolve(process.env.SUBCREW_HELPER_DIR || path.join(process.env.LOCALAPPDATA || os.homedir(), 'SubcrewFlowHelper'));
 const lock = path.join(data, 'helper.lock');
 fs.mkdirSync(data, { recursive: true, mode: 0o700 });
-function acquire() {
-  // Publish a fully written PID atomically, even when two shortcuts open together.
-  const temp = lock + '.' + process.pid;
-  fs.writeFileSync(temp, String(process.pid));
-  try {
-    try { fs.linkSync(temp, lock); }
-    catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      const pid = Number(fs.readFileSync(lock));
-      try { process.kill(pid, 0); return false; }
-      catch (e) { if (e.code !== 'ESRCH') return false; }
-      fs.unlinkSync(lock);
-      fs.linkSync(temp, lock);
-    }
-    return true;
-  } finally { fs.rmSync(temp, { force: true }); }
-}
 
 function awake() {
   if (process.platform !== 'win32' || process.env.SUBCREW_HELPER_FAKE === '1') return;
@@ -39,26 +25,50 @@ function awake() {
   return child;
 }
 
-if (!acquire()) {
+if (!acquire(lock)) {
   console.log('Subcrew Flow helper is already running.');
 } else {
-  let stopping = false, worker;
+  const stopSignal = new AbortController();
+  let worker, delay = 0;
   const keepAwake = awake();
-  const stop = () => { stopping = true; worker?.send?.('stop', () => {}); };
+  const stop = () => {
+    stopSignal.abort();
+    if (worker?.connected) worker.send('stop', () => {});
+  };
   process.on('SIGINT', stop);
   process.on('message', message => { if (message === 'stop') stop(); });
   process.channel?.unref();
   process.on('SIGTERM', stop);
   try {
-    do {
-      const current = path.join(data, 'current.txt');
-      const version = fs.existsSync(current) ? fs.readFileSync(current, 'utf8').trim() : null;
-      if (version && !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid installed version.');
+    while (!stopSignal.signal.aborted) {
+      const version = currentVersion(data);
+      const started = performance.now();
       const dir = version ? path.join(data, 'app', version) : path.dirname(fileURLToPath(import.meta.url));
-      worker = fork(path.join(dir, 'worker.mjs'), [], { env: { ...process.env, SUBCREW_HELPER_DIR: data } });
-      const [code] = await once(worker, 'exit');
-      if (code !== 75) { process.exitCode = stopping ? 0 : code ?? 1; break; }
-    } while (!stopping);
+      let code, readyAt;
+      try {
+        worker = fork(path.join(dir, 'worker.mjs'), [], { env: { ...process.env, SUBCREW_HELPER_DIR: data } });
+        worker.on('message', message => {
+          if (message === 'ready') readyAt ??= performance.now();
+        });
+        [code] = await once(worker, 'exit');
+      } catch {
+        console.log('The helper worker could not start.');
+      }
+      const ready = readyAt !== undefined;
+      const planned = stopSignal.signal.aborted || (code === 75 && ready);
+      const rollback = recordExit(data, version, performance.now() - started, planned, ready);
+      if (rollback) console.log(rollback);
+      if (stopSignal.signal.aborted) break;
+      if (rollback) {
+        delay = 0;
+        continue;
+      }
+      // Requested restarts also back off, even after a successful poll.
+      const healthy = ready ? performance.now() - readyAt : 0;
+      delay = restartDelay(delay, healthy, planned);
+      console.log((planned ? 'Restart requested. ' : 'Worker exited unexpectedly. ') + 'Restarting in ' + delay / 1000 + (delay === 1000 ? ' second.' : ' seconds.'));
+      await sleep(delay, null, { signal: stopSignal.signal }).catch(() => {});
+    }
   } finally {
     keepAwake?.stdin.end();
     fs.rmSync(lock, { force: true });

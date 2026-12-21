@@ -63,9 +63,9 @@ const submit = body => call('POST', '/jobs', body);
 const make = (client_job_id, ...prompts) => ({ client_job_id, frames: prompts.map((prompt, i) => ({ frame_id: 'f' + i, prompt })) });
 const sessions = () => fs.existsSync(path.join(tmp, 'sessions')) ?
   fs.readFileSync(path.join(tmp, 'sessions'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-async function until(fn) {
+async function until(fn, timeout = 15000) {
   const start = Date.now();
-  while (Date.now() - start < 15000) {
+  while (Date.now() - start < timeout) {
     const ready = fn();
     if (ready) return ready;
     await sleep(20);
@@ -533,9 +533,10 @@ describe('Google Flow helper', () => {
   const job = (name, ...prompts) => submit({ ...make(name, ...prompts), provider: 'google' });
   const gap = () => db.exec('DELETE FROM flow_pacing');
   const taskUrl = task => '/tasks/' + task.task_id;
-  const fail = (t, kind, retry_after_seconds) => post(taskUrl(t) + '/fail', { kind, message: 'Test failure', retry_after_seconds });
-  const result = t => post(taskUrl(t) + '/result', png);
-  const heartbeat = t => post(taskUrl(t) + '/heartbeat', {});
+  const headers = task => ({ ...script, 'X-Flow-Lease': task.lease_token });
+  const fail = (t, kind, retry_after_seconds) => post(taskUrl(t) + '/fail', { kind, message: 'Test failure', retry_after_seconds }, headers(t));
+  const result = (t, bytes = png) => post(taskUrl(t) + '/result', bytes, headers(t));
+  const heartbeat = t => post(taskUrl(t) + '/heartbeat', {}, headers(t));
   beforeEach(() => {
     db.exec("DELETE FROM picture_jobs WHERE via='flow_helper'; DELETE FROM flow_usage; DELETE FROM flow_workers");
     gap();
@@ -594,15 +595,16 @@ describe('Google Flow helper', () => {
     const task = (await poll()).task;
     assert.equal(task.lease_seconds, 180);
     assert.equal(task.model, 'Nano Banana 3');
+    assert.equal(task.accept_upload_rights, false);
     assert.equal(task.attempt, 1);
     assert.equal((await poll()).task, null);
     db.exec('UPDATE flow_tasks SET expires_ms=expires_ms-90000');
     queue.recoverPictures();
     assert.equal((await heartbeat(task)).lease_seconds, 180);
     assert.ok(db.prepare('SELECT expires_ms FROM flow_tasks').get().expires_ms > Date.now() + 170000);
-    assert.equal((await post(taskUrl(task) + '/result', Buffer.from('bad'))).error, 'invalid_output');
-    assert.equal((await post(taskUrl(task) + '/result', {})).code, 415);
-    assert.equal((await post(taskUrl(task) + '/result', Buffer.alloc(32 * 1024 * 1024 + 1))).code, 413);
+    assert.equal((await result(task, Buffer.from('bad'))).error, 'invalid_output');
+    assert.equal((await result(task, {})).code, 415);
+    assert.equal((await result(task, Buffer.alloc(32 * 1024 * 1024 + 1))).code, 413);
     assert.equal((await result(task)).code, 200);
     assert.equal((await result(task)).code, 200);
     assert.equal((await heartbeat(task)).code, 410);
@@ -621,7 +623,7 @@ describe('Google Flow helper', () => {
     assert.equal(next.references.length, 3);
     for (const [i, r] of next.references.entries()) {
       assert.equal(r.index, i);
-      const resp = await fetch(origin + r.url, { headers: script });
+      const resp = await fetch(origin + r.url, { headers: headers(next) });
       assert.equal(resp.headers.get('content-type'), 'image/png');
       assert.deepEqual(Buffer.from(await resp.arrayBuffer()), png);
     }
@@ -674,9 +676,80 @@ describe('Google Flow helper', () => {
     await fail(second, 'error');
     gap();
     await fail((await poll()).task, 'refused');
-    gap();
-    assert.equal((await poll()).task, null);
+    assert.equal(store.requireJob(submitted.job_id).status, 'failed');
     assert.deepEqual((await finished(submitted)).frames.map(f => f.error), ['generation_failed','refused','dependency_failed']);
+  });
+
+  test('every task operation needs its lease token, including result replay', async () => {
+    await poll();
+    const ref = await call('POST', '/references', png);
+    const body = make('flow-binding','one');
+    body.frames[0].references = [ref.reference_id];
+    await submit({ ...body, provider: 'google' });
+    await job('flow-other','two');
+    const a = (await poll()).task;
+    gap();
+    const b = (await poll({ worker_id: 'other_laptop' })).task;
+    assert.ok(a.lease_token && b.lease_token && a.lease_token !== b.lease_token);
+    assert.ok(!JSON.stringify(db.prepare('SELECT * FROM flow_tasks').all()).includes(a.lease_token));
+    assert.equal((await post(taskUrl(a) + '/heartbeat', {})).code, 410);
+    const wrong = { ...a, lease_token: b.lease_token };
+    assert.equal((await heartbeat(wrong)).code, 410);
+    assert.equal((await fail(wrong,'error')).code, 410);
+    assert.equal((await result(wrong)).code, 410);
+    assert.equal((await fetch(origin + a.references[0].url, { headers: headers(wrong) })).status, 410);
+    assert.equal((await result(a)).code, 200);
+    assert.equal((await result(wrong)).code, 410);
+    assert.equal((await result(a)).code, 200);
+    await result(b);
+  });
+
+  test('closed, superseded and deleted polls leave commands and queued frames alone', async () => {
+    const { pollFlow } = await import('../src/flowQueue.js');
+    const abort = new AbortController();
+    const pending = fetch(base + '/workers/poll', {
+      method: 'POST', headers: { ...script, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...registration, wait_seconds: 25 }), signal: abort.signal,
+    }).catch(e => e.name);
+    await until(() => db.prepare('SELECT 1 FROM flow_workers').get());
+    abort.abort();
+    assert.equal(await pending, 'AbortError');
+    await post('/' + id + '/command', { command: 'report' });
+    assert.equal(pollFlow(id, () => false), null);
+    await sleep(1100);
+    assert.equal((await poll()).command, 'report');
+    await job('disconnected', 'portrait');
+    let checks = 0;
+    assert.equal(pollFlow(id, () => ++checks === 1), null);
+    assert.equal(db.prepare('SELECT count(*) n FROM flow_tasks').get().n, 0);
+    await result((await poll()).task);
+    const older = poll({ wait_seconds: 25, note: 'old' });
+    await until(() => db.prepare("SELECT 1 FROM flow_workers WHERE note='old'").get());
+    const newer = poll({ wait_seconds: 25, note: 'new' });
+    assert.equal((await older).error, 'poll_ended');
+    await call('DELETE','/workers/' + id);
+    assert.equal((await newer).error, 'poll_ended');
+    assert.equal((await list()).length, 0);
+  });
+
+  test('helper outputs and screenshots obey reference dimension limits and a 1 MiB screenshot cap', async () => {
+    await poll();
+    await job('flow-big','one');
+    const task = (await poll()).task;
+    const screenshot = data => post('/' + id + '/reports', {
+      level: 'info', message: 'check', screenshot_base64: data.toString('base64'),
+    });
+    for (const [w,h] of [[8193,1],[1,8193],[8000,5001]]) {
+      const oversized = Buffer.from(png);
+      oversized.writeUInt32BE(w,16);
+      oversized.writeUInt32BE(h,20);
+      assert.equal((await result(task, oversized)).error, 'too_large_dimensions');
+      assert.equal((await screenshot(oversized)).error, 'too_large_dimensions');
+    }
+    const padded = size => Buffer.concat([png.subarray(0,-12),Buffer.alloc(size-png.length),png.subarray(-12)]);
+    assert.equal((await screenshot(padded(1024 * 1024 + 1))).code, 400);
+    assert.equal((await screenshot(padded(1024 * 1024))).code, 200);
+    await result(task);
   });
 
   test('limits refund attempts, stop the job and cap Flow holds independently', async () => {
@@ -726,7 +799,7 @@ describe('Google Flow helper', () => {
         setSetting(key, false);
         queue.pictureSettingsChanged();
         assert.equal((await poll()).reason, 'provider_off');
-        assert.equal(store.requireJob(j.job_id).stop_reason, 'picture_jobs_off');
+        assert.equal(store.requireJob(j.job_id).stop_reason, key + '_off');
         setSetting(key, true);
       }
       assert.equal((await heartbeat(t)).code, 410);
@@ -777,7 +850,7 @@ describe('Google Flow helper', () => {
     assert.deepEqual(fs.readdirSync(path.join(folder, 'app')), []);
   });
 
-  test('fake laptop updates, restarts, locks, reports, delivers, handles failures and discards a lost lease', async () => {
+  function laptop() {
     const data = fs.mkdtempSync(path.join(tmp,'laptop-'));
     const source = fileURLToPath(new URL('../flow-helper/', import.meta.url));
     const old = path.join(data,'app','0.1.0');
@@ -800,6 +873,41 @@ describe('Google Flow helper', () => {
       for (const stream of [child.stdout,child.stderr]) stream.on('data', chunk => { output += chunk; });
       return child;
     }
+    return { data, old, source, pkg, key, start, logs: () => output };
+  }
+
+  test('the supervisor restarts a crashing fake worker, rolls back, reports and skips the bad update', async () => {
+    const { data, old, pkg, start, logs } = laptop();
+    const { activate } = await import('../flow-helper/recovery.mjs');
+    const broken = path.join(data, 'app', pkg.version);
+    fs.cpSync(old, broken, { recursive: true });
+    fs.writeFileSync(path.join(broken, 'package.json'), JSON.stringify(pkg));
+    fs.writeFileSync(path.join(broken, 'fakeDriver.mjs'), "console.log('Simulated crash'); process.exit(75);");
+    activate(data, pkg.version);
+    const child = start();
+    try {
+      await until(() => db.prepare("SELECT 1 FROM flow_reports WHERE message LIKE 'Rolled back%'").get(), 40000);
+      assert.match(logs(), /Restarting in 5 seconds[\s\S]*Restarting in 10 seconds/);
+      assert.equal(logs().split('Simulated crash').length - 1, 3);
+      assert.equal(fs.readFileSync(path.join(data, 'current.txt'), 'utf8'), '0.1.0');
+      await post('/' + id + '/command', { command: 'update' });
+      await until(() => logs().includes('Waiting for a different version.'));
+      assert.ok(!logs().includes('Verifying an update.'));
+      assert.equal((await list())[0].version, '0.1.0');
+    } finally {
+      if (child.connected) child.send('stop');
+      if (child.exitCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => child.kill());
+    }
+  });
+
+  test('fake laptop updates, restarts, locks, reports, delivers, handles failures and discards a lost lease', async () => {
+    const { data, old, pkg, key, start, logs } = laptop();
+    for (const dir of ['uploads','downloads']) {
+      fs.mkdirSync(path.join(data, dir));
+      fs.writeFileSync(path.join(data, dir, 'keep'), 'saved');
+    }
+    fs.writeFileSync(path.join(data, 'flow-state.json'), '{}');
+    fs.mkdirSync(path.join(data, 'references-abc123'));
     // Corrupt a single file in transit, leaving the server manifest untouched.
     const tamper = (req, res) => {
       if (!req.url.endsWith('/helper/files/helper.mjs')) return;
@@ -813,7 +921,7 @@ describe('Google Flow helper', () => {
     server.prependListener('request', tamper);
     const bad = start();
     try {
-      await until(() => output.includes('Update failed verification'));
+      await until(() => logs().includes('Update failed verification'));
       assert.equal(fs.readFileSync(path.join(data,'current.txt'),'utf8'), '0.1.0');
     } finally {
       server.off('request', tamper);
@@ -821,15 +929,19 @@ describe('Google Flow helper', () => {
       if (bad.exitCode === null) await once(bad, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => bad.kill());
     }
     const child = start();
-    const starts = () => output.split('driver) started.').length - 1;
+    const starts = () => logs().split('driver) started.').length - 1;
     const active = () => db.prepare('SELECT * FROM flow_tasks WHERE expires_ms IS NOT NULL').get();
     const reports = () => db.prepare('SELECT count(*) n FROM flow_reports').get().n;
     try {
       await until(() => db.prepare('SELECT version FROM flow_workers').get()?.version === pkg.version);
       assert.equal(fs.readFileSync(path.join(data,'current.txt'),'utf8'), pkg.version);
       assert.ok(fs.existsSync(old));
+      assert.match(logs(), /Restart requested\. Restarting in 1 seconds?\./);
       assert.equal((await once(start(),'exit'))[0], 0);
-      assert.match(output, /already running/);
+      assert.match(logs(), /already running/);
+      for (const dir of ['uploads','downloads']) assert.equal(fs.readFileSync(path.join(data, dir, 'keep'), 'utf8'), 'saved');
+      assert.equal(fs.readFileSync(path.join(data, 'flow-state.json'), 'utf8'), '{}');
+      assert.equal(fs.existsSync(path.join(data, 'references-abc123')), false);
       const n = starts();
       await post('/' + id + '/command', { command: 'restart' });
       await until(() => starts() > n);
@@ -839,7 +951,21 @@ describe('Google Flow helper', () => {
       const ref = await call('POST', '/references', png);
       const body = make('laptop-success','portrait');
       body.frames[0].references = [ref.reference_id];
-      const success = await finished(await submit({ ...body, provider: 'google' }));
+      const submitted = await submit({ ...body, provider: 'google' });
+      const held = () => db.prepare("SELECT * FROM flow_workers WHERE state='needs_owner'").get();
+      await until(held);
+      assert.match(held().note, /Agree to Flow's upload notice/);
+      gap();
+      const lastSeen = held().last_seen;
+      await until(() => held() && held().last_seen !== lastSeen);
+      assert.equal(active(), undefined);
+      assert.equal(store.frameOf(submitted.job_id,'f0').attempts, 0);
+      await post('/' + id + '/command', { command: 'report' });
+      await until(() => db.prepare("SELECT count(*) n FROM flow_reports WHERE message='Requested helper report.'").get().n >= 2);
+      assert.match(held().note, /Agree to Flow's upload notice/);
+      setSetting('picture_flow_rights', true);
+      await post('/' + id + '/command', { command: 'restart' });
+      const success = await finished(submitted);
       assert.equal(success.frames[0].sha256, store.digest(png));
       for (const kind of ['refused','limit','needs_owner','error']) {
         const count = reports();
@@ -849,6 +975,8 @@ describe('Google Flow helper', () => {
         if (kind === 'needs_owner') {
           assert.equal(store.frameOf(j.job_id, 'f0').attempts, 0);
           await queue.cancelJob(j.job_id);
+          await post('/' + id + '/command', { command: 'restart' });
+          await until(() => db.prepare("SELECT 1 FROM flow_workers WHERE state='ready'").get());
         } else {
           if (kind === 'error') gap();
           const response = await finished(j);
@@ -862,12 +990,13 @@ describe('Google Flow helper', () => {
       const lost = await job('laptop-cancel','slow');
       await until(active);
       await queue.cancelJob(lost.job_id);
-      await until(() => output.includes('Lease ended'));
+      await until(() => logs().includes('Lease ended'));
       assert.equal(store.requireJob(lost.job_id).status, 'cancelled');
       assert.ok(!fs.readdirSync(data).some(f => f.startsWith('references-')));
-      assert.ok(!output.includes(key));
+      assert.ok(!logs().includes(key));
       assert.ok(!fs.readFileSync(path.join(data,'logs','helper.log'),'utf8').includes(key));
     } finally {
+      setSetting('picture_flow_rights', false);
       if (child.connected) child.send('stop');
       if (child.exitCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => child.kill());
     }

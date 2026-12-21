@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { db, now } from './db.js';
 import { APP_ROOT } from './paths.js';
 import { redact } from './redact.js';
-import { digest, inspectImage, invalid, problem } from './pictureStore.js';
+import { checkDimensions, digest, inspectImage, invalid, problem } from './pictureStore.js';
 import { flowWindow } from './pictureProviders.js';
 import { failTask, forgetWorker, heartbeat, leaseSeconds, maintainFlow, pollFlow, result, taskReference } from './flowQueue.js';
 
@@ -55,9 +55,11 @@ function report(id, body) {
   if (!['info','error'].includes(level)) invalid('level');
   let screenshot = null;
   if (encoded != null) {
-    if (typeof encoded !== 'string' || encoded.length > 4 * 1024 * 1024) invalid('screenshot_base64');
+    if (typeof encoded !== 'string' || encoded.length > Math.ceil(1024 * 1024 / 3) * 4) invalid('screenshot_base64');
     screenshot = Buffer.from(encoded, 'base64');
-    if (screenshot.toString('base64') !== encoded || inspectImage(screenshot)?.media_type !== 'image/png') invalid('screenshot_base64');
+    const info = inspectImage(screenshot);
+    if (screenshot.length > 1024 * 1024 || screenshot.toString('base64') !== encoded || info?.media_type !== 'image/png') invalid('screenshot_base64');
+    checkDimensions(info);
   }
   const row = db.prepare('INSERT INTO flow_reports(worker_id,created_at,level,message,url,text,screenshot) VALUES(?,?,?,?,?,?,?)')
     .run(id, now(), level, clean(message,'message',500), clean(url,'url',4096,true)?.split(/[?#]/)[0] ?? null,
@@ -69,6 +71,7 @@ function report(id, body) {
 
 export function mountWorkers(app, base, send) {
   const api = express.Router();
+  const polls = new Map();
   app.use(base, api);
   api.get('/helper/manifest', (req, res) => {
     const { name, version } = metadata();
@@ -82,17 +85,21 @@ export function mountWorkers(app, base, send) {
     if (!files().includes(name)) missing();
     res.type('application/octet-stream').send(fs.readFileSync(path.join(root, name)));
   });
-  api.use('/tasks/:id', (req, res, next) => { maintainFlow(); next(); });
+  api.use('/tasks/:id', (req, res, next) => {
+    maintainFlow();
+    req.lease = { id: req.params.id, hash: digest(req.get('X-Flow-Lease') ?? '') };
+    next();
+  });
   api.get('/tasks/:id/references/:index', (req, res) => {
-    const ref = taskReference(req.params.id, req.params.index);
+    const ref = taskReference(req.lease, req.params.index);
     res.type(ref.type).send(ref.bytes);
   });
   api.post('/tasks/:id/heartbeat', (req, res) => {
-    heartbeat(req.params.id);
+    heartbeat(req.lease);
     send(res, { lease_seconds: leaseSeconds });
   });
   api.post('/tasks/:id/result', express.raw({ type: () => true, inflate: false, limit: '32mb' }), (req, res) => {
-    result(req.params.id, req.body, req.get('content-type')?.split(';')[0].trim().toLowerCase());
+    result(req.lease, req.body, req.get('content-type')?.split(';')[0].trim().toLowerCase());
     send(res, { ok: true });
   });
   api.use(express.json({ limit: '5mb' }));
@@ -100,18 +107,36 @@ export function mountWorkers(app, base, send) {
     const { kind, message, retry_after_seconds: retry } = req.body ?? {};
     if (!['error','limit','refused','needs_owner'].includes(kind)) invalid('kind');
     if (retry != null && (!Number.isInteger(retry) || retry < 1)) invalid('retry_after_seconds');
-    failTask(req.params.id, kind, clean(message,'message',500), retry);
+    failTask(req.lease, kind, clean(message,'message',500), retry);
     send(res, { ok: true });
   });
   api.post('/poll', async (req, res) => {
     const end = register(req.body);
-    while (!res.destroyed) {
-      const answer = pollFlow(req.body.worker_id);
-      if (answer.task || answer.command || Date.now() >= end) {
-        const helper = { latest_version: metadata().version };
-        return send(res, answer.task ? { ...answer, helper } : { task: null, poll_after_seconds: 2, ...answer, helper });
+    const id = req.body.worker_id;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const connected = () => !signal.aborted && !res.destroyed && !res.writableEnded && !res.socket?.destroyed;
+    const close = () => controller.abort();
+    // Supersede an earlier poll from the same laptop, including after a restart.
+    polls.get(id)?.abort();
+    polls.set(id, controller);
+    res.once('close', close);
+    try {
+      while (connected()) {
+        const answer = pollFlow(id, connected);
+        if (!answer) break;
+        if (answer.task || answer.command || Date.now() >= end) {
+          const helper = { latest_version: metadata().version };
+          return send(res, answer.task ? { ...answer, helper } : { task: null, poll_after_seconds: 2, ...answer, helper });
+        }
+        await sleep(Math.min(1000, end - Date.now()), null, { signal }).catch(err => {
+          if (!signal.aborted) throw err;
+        });
       }
-      await sleep(Math.min(1000, end - Date.now()));
+      if (!res.destroyed && !res.writableEnded) problem(410, 'poll_ended', 'This poll has ended.');
+    } finally {
+      res.off('close', close);
+      if (polls.get(id) === controller) polls.delete(id);
     }
   });
   api.get('/', (req, res) => send(res, { workers: workers(req.query.summary === '1') }));
@@ -134,6 +159,7 @@ export function mountWorkers(app, base, send) {
   });
   api.delete('/:worker', (req, res) => {
     forgetWorker(req.params.worker);
+    polls.get(req.params.worker)?.abort();
     send(res, { ok: true });
   });
 }
