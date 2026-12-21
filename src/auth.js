@@ -10,9 +10,10 @@ import { db, now, transaction } from './db.js';
 import { getSetting, setSetting } from './settings.js';
 import { APP_ROOT, DATA_DIR } from './paths.js';
 import { PUBLIC_URL, SERVER_MODE, isLoopback } from './serverMode.js';
-import { acceptsOrigin, webOrigin } from './webAddress.js';
-import { makerMayUse, makerOf, oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
-import { redact } from './redact.js';
+import { acceptsOrigin, webAddress, webOrigin } from './webAddress.js';
+import { hasWriteScope, makerMayUse, makerOf, oauthGrantOf, revokeAllOAuthGrants, tokenHash } from './oauthStore.js';
+import { redact, redactAgentLinks } from './redact.js';
+import { agentLinkGuide } from './agentLinkGuide.js';
 import { LINK_COOKIE, clearedLinkCookie, finishLink } from './signinLinking.js';
 
 export const SESSION_COOKIE = 'ar_session';
@@ -327,27 +328,28 @@ const clearedCookie = () => `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax;
 // removes every token. Each token keeps who made it (createdBy, a person's id): removing that person removes it, and it
 // works only while they are an owner (makerMayUse).
 
-export function createAccessToken(name, createdBy = null) {
+export function createAccessToken(name, createdBy = null, agentLink = false) {
   if (db.prepare('SELECT COUNT(*) AS n FROM access_tokens').get().n >= MAX_ACCESS_TOKENS) {
     throw new Error(`There are already ${MAX_ACCESS_TOKENS} access tokens. Remove one that is no longer used first.`);
   }
-  const label = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Claude Code';
-  const token = `arc_${crypto.randomBytes(32).toString('base64url')}`;
+  const label = redactAgentLinks(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Claude Code';
+  const token = `arc_${agentLink ? 'link_' : ''}${crypto.randomBytes(32).toString('base64url')}`;
   const at = now();
-  const res = db.prepare('INSERT INTO access_tokens(name, token_hash, created_at, created_by) VALUES (?, ?, ?, ?)')
-    .run(label, tokenHash(token), at, createdBy ?? null);
+  const res = db.prepare('INSERT INTO access_tokens(name, token_hash, created_at, created_by, agent_link) VALUES (?, ?, ?, ?, ?)')
+    .run(label, tokenHash(token), at, createdBy ?? null, Number(agentLink));
   return { id: Number(res.lastInsertRowid), name: label, created_at: at, last_used: null, sessions: 0, token };
 }
 
-export function listAccessTokens() {
+export function listAccessTokens(linksOnly = false) {
   return db.prepare(`
     SELECT t.id, t.name, t.created_at, t.last_used, t.created_by, u.name AS maker_name, u.role AS maker_role,
            COUNT(CASE WHEN r.status != 'skipped' THEN r.id END) AS sessions
     FROM access_tokens t
     LEFT JOIN users u ON u.id = t.created_by
     LEFT JOIN runs r ON r.started_by_kind = 'mcp' AND r.started_by_id = CAST(t.id AS TEXT)
+    WHERE ? = 0 OR t.agent_link = 1
     GROUP BY t.id ORDER BY t.id
-  `).all().map(({ created_by: makerId, maker_name: makerName, maker_role: makerRole, ...r }) => ({
+  `).all(Number(linksOnly)).map(({ created_by: makerId, maker_name: makerName, maker_role: makerRole, ...r }) => ({
     ...r, sessions: Number(r.sessions), made_by: makerOf(makerId, makerName, makerRole),
   }));
 }
@@ -357,9 +359,9 @@ export function revokeAccessToken(id) {
 }
 
 /** The access token a request brings: undefined when it brings none, null when the one it brings is not valid. */
-function accessTokenOf(token) {
+function accessTokenOf(token, linkOnly = false) {
   const row = db.prepare(`SELECT t.id, t.name, t.created_at, t.last_used, t.created_by, u.role AS maker_role
-    FROM access_tokens t LEFT JOIN users u ON u.id = t.created_by WHERE t.token_hash = ?`).get(tokenHash(token));
+    FROM access_tokens t LEFT JOIN users u ON u.id = t.created_by WHERE t.token_hash = ? AND (? = 0 OR t.agent_link = 1)`).get(tokenHash(token), Number(linkOnly));
   if (!row) return null;
   const { created_by: maker, maker_role: makerRole, ...found } = row;
   if (!makerMayUse(maker, makerRole)) {
@@ -368,7 +370,36 @@ function accessTokenOf(token) {
     return null;
   }
   if (!found.last_used || Date.now() - Date.parse(found.last_used) > 60_000) db.prepare('UPDATE access_tokens SET last_used = ? WHERE id = ?').run(now(), found.id);
-  return found;
+  return { ...found, created_by: maker };
+}
+
+function linkAddress(localPort) {
+  const address = webAddress() || (!SERVER_MODE && localPort && `http://127.0.0.1:${localPort}`);
+  if (!address) throw new Error('Set the public web address before making an Agent link.');
+  return address;
+}
+
+export function createAgentLink(name, maker, localPort) {
+  if (typeof name !== 'string' || !name.trim()) throw new Error('Give the Agent link a name.');
+  const address = linkAddress(localPort);
+  const { token, ...row } = createAccessToken('Agent link · ' + name.trim(), maker, true);
+  return { ...row, link: `${address}/connect/${token}` };
+}
+
+export function manageAgentLinks(req, { action, name, id }) {
+  const credential = req.accessToken ?? req.oauthGrant;
+  if (!credential || (req.oauthGrant && !hasWriteScope(req.oauthGrant.scope))) throw new Error('Owner write access required.');
+  if (action === 'list') return { links: listAccessTokens(true) };
+  if (action === 'delete') {
+    if (!id) throw new Error('Give the Agent link id.');
+    const deleted = db.prepare('DELETE FROM access_tokens WHERE id=? AND agent_link=1').run(id);
+    return { deleted: deleted.changes > 0 };
+  }
+  if (action !== 'create') throw new Error('Unknown Agent link action.');
+  // A legacy token with no recorded maker belongs to the original owner.
+  const maker = credential.created_by ?? (SERVER_MODE ? mainOwner()?.id : null);
+  if (SERVER_MODE && !maker) throw new Error('No owner found for this connection.');
+  return createAgentLink(name, maker, req.socket.localPort);
 }
 
 // ---------- Wrong passwords and tokens ----------
@@ -497,11 +528,39 @@ export function bearerChallenge(resource, scope = 'read', error) {
 export const imagePath = path => /^\/api\/v1\/images(?:\/|$)/i.test(path);
 export const imageVersion = { api_version: 'images-v1' };
 
+// Authenticate and remove the private URL before parsing JSON, routing or
+// reporting errors. Only link credentials work here, even with a valid cookie.
+export function agentLinkRequest(req, res, next) {
+  if (!/^\/connect(?:\/|$)/i.test(req.path)) return next();
+  const secret = /^\/connect\/([^/]+)\/?$/i.exec(req.path)?.[1];
+  req.url = req.originalUrl = MCP_PATH;
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Referrer-Policy': 'no-referrer' });
+  if (!SERVER_MODE && !isLoopback(req.socket.remoteAddress)) return res.status(403).end();
+  if (req.get('origin') && !acceptsOrigin(req.get('origin'))) return res.status(403).end();
+  const address = String(req.ip ?? '');
+  const wait = tokenFailures.wait(address);
+  if (wait) return res.status(429).set('Retry-After', String(wait)).end();
+  const token = secret && accessTokenOf(secret, true);
+  if (!token) {
+    tokenFailures.failed(address);
+    return res.status(404).end();
+  }
+  tokenFailures.succeeded(address);
+  if (['GET', 'HEAD'].includes(req.method) && !/\btext\/event-stream\b/i.test(req.get('accept') ?? '')) {
+    return res.type('text/markdown').send(agentLinkGuide(linkAddress(req.socket.localPort), secret));
+  }
+  if (!['GET', 'POST', 'DELETE'].includes(req.method)) return res.status(405).set('Allow', 'GET, POST, DELETE').end();
+  req.accessToken = token;
+  req.viaAgentLink = true;
+  next();
+}
+
 export function mountResourceAuth(app) {
   app.use((req, res, next) => {
     // Express ignores case and a trailing slash in route matching.
     const requestPath = req.path.replace(/\/+$/, '').toLowerCase();
     const mcp = requestPath === MCP_PATH;
+    if (mcp && req.viaAgentLink) return next();
     const publicApi = requestPath === PUBLIC_API_PATH || requestPath.startsWith(`${PUBLIC_API_PATH}/`);
     if (!mcp && !publicApi) {
       if (!SERVER_MODE && /^Bearer\s+(?:aro_at_|aro_rt_|arc_)/i.test(req.get('authorization') ?? '')) {
@@ -666,7 +725,10 @@ export function mountAccessTokenSettings(app) {
     // The web version keeps who made every token, so one nobody could remove later is refused.
     if (SERVER_MODE && req.session.user_id == null) return res.status(403).json({ error: 'Sign in again to make an access token.' });
     try {
-      res.set('Cache-Control', 'no-store').json(createAccessToken(req.body?.name, req.session.user_id));
+      const result = req.body?.agent_link === true
+        ? createAgentLink(req.body.name, req.session.user_id, req.socket.localPort)
+        : createAccessToken(req.body?.name, req.session.user_id);
+      res.set('Cache-Control', 'no-store').json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

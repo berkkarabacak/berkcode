@@ -4,7 +4,7 @@ Subcrew makes pictures for another app with the picture tools included in the ow
 
 Base: `<Subcrew address>/api/v1/images`. JSON, snake_case. Every answer has `api_version: "images-v1"`. Errors: `{"error":"<code>","message":"<plain words>", ...details}`. Times: ISO 8601 UTC.
 
-Auth: `Authorization: Bearer <token>`. Allowed: a script token an Owner makes under Settings → Claude Code, or an app grant with "Make changes". Write access lets the app spend the subscription's picture allowance. A read-only grant may only GET (403 `read_only`). Members and guests get 403. All other /api/v1 routes stay read-only. Only owners see `picture_jobs` counts in compact `/api/v1/status` and MCP `status`.
+Auth: `Authorization: Bearer <token>`. Allowed: a script token an Owner makes under Settings → Claude Code, or an app grant with "Make changes". The secret at the end of an [Agent link](AGENT-LINKS.md) works as a script token. Keep it private and do not send customer photos. Write access lets the app spend the subscription's picture allowance. A read-only grant may only GET (403 `read_only`). Members and guests get 403. All other /api/v1 routes stay read-only. Only owners see `picture_jobs` counts in compact `/api/v1/status` and MCP `status`.
 
 Switch: Settings → Picture jobs (off by default). While off, every route except GET /capabilities answers 503 `picture_jobs_off`.
 

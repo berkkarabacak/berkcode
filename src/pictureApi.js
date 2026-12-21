@@ -1,4 +1,5 @@
 import express from 'express';
+import { hideAgentLinkKey } from './redact.js';
 import { imageVersion, requireBrowser, requireOwner } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { capabilities, chooseProvider } from './pictureProviders.js';
@@ -87,7 +88,7 @@ export function mountPictureApi(app) {
   app.get(base + '/references/:id', (req, res) => send(res, reference(req.params.id)));
   app.delete(base + '/references/:id', (req, res) => { deleteReference(req.params.id); empty(res); });
 
-  app.post(base + '/jobs', express.json({ limit: '1mb' }), submit);
+  app.post(base + '/jobs', express.json({ limit: '1mb', reviver: hideAgentLinkKey }), submit);
   app.get(base + '/jobs', status);
   app.get(base + '/jobs/:id', status);
   app.get(base + '/jobs/:id/frames/:frame', (req, res) => {

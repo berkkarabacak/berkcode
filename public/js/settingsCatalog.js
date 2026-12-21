@@ -122,6 +122,7 @@ export const SETTINGS_PAGES = {
       row('connection', 'Connection command', 'Connect Claude Code to the app from a terminal.', { keywords: 'MCP copy' }),
       row('connected-apps', 'Connected apps', 'Review or disconnect apps you have approved.', { keywords: 'OAuth revoke consent' }),
       row('access-tokens', 'Access tokens for scripts', 'Manage bearer tokens for scripts.'),
+      row('agent-link', 'Agent link', 'Anyone with the link has full owner access. Remove its script token to end access.', { keywords: 'MCP make link copy' }),
       row('make-token', 'Make an access token', 'Give the token a name so you can identify its sessions in Usage.'),
     ],
   },

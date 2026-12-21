@@ -38,7 +38,8 @@ import { idleFacts } from './idle.js';
 // feat/idle-projects: Stop turns keep going off.
 import { keepGoingBlock, keepGoingOff, KEEP_GOING_NOTES } from './keepGoing.js';
 import { attributionFields } from './attribution.js';
-import { appOrigin, bearerChallenge, MCP_PATH } from './auth.js';
+import { redact } from './redact.js';
+import { appOrigin, bearerChallenge, manageAgentLinks, MCP_PATH } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
 import { SERVER_MODE } from './serverMode.js';
 import {
@@ -83,6 +84,7 @@ export const INSTRUCTIONS = `Claude Agent Runner gives you AI coding agents that
 - stop interrupts an agent; undo puts a project folder back to how it was before a session. delete_project deletes a project: only one you created or the user named, and ask the user first unless they asked for it. Its files stay unless delete_files is true.
 - Sessions have step and time limits (set_limits); paid agents also a budget per session and monthly caps. The app stops sessions that seem stuck or repeat themselves. status with detail: true shows the checks, the spending and the idle projects.
 - Keep going (set_schedule keep_going, off by default): when nothing waits, the agent continues its plan by itself; keep_going_note says why it does not now.
+- agent_links can create (name), list or delete (id) full owner keys. Only make one when the owner asks. Share the one-time link privately with the owner and never put it in a project.
 - activity shows how the agents spent their time, day by day for up to 90 days: sessions, tools, tests, thinking, waits and time out of usage. Its shares overlap.
 
 The full guide: CLAUDE_CODE.md in https://github.com/berkkarabacak/berkcode`;
@@ -689,6 +691,13 @@ function buildServer(helpers, viewOnly) {
   const readOnly = { readOnlyHint: true };
 
   tool(
+    'agent_links',
+    'Manage secret links with full owner access. Create returns the link once. List shows names, IDs, dates and session counts. Delete revokes a link immediately.',
+    { action: z.enum(['create', 'list', 'delete']), name: z.string().trim().min(1).max(47).optional(), id: z.number().int().positive().optional() },
+    helpers.agentLinks
+  );
+
+  tool(
     'status',
     "Each agent's readiness and credits (how much it has left, when it refills, and how sure that is), the task levels with suggested_order (the agents to use now, best first, each with why), which projects are working now and how many have nothing to do. Compact by default; detail: true adds every model list, the idle projects (idle_projects), the projects that keep going, monthly spending and the stuck check.",
     {
@@ -1201,9 +1210,13 @@ function buildServer(helpers, viewOnly) {
 
 /** POST /api/mcp: the MCP server for Claude Code. Stateless: every request gets a fresh server. */
 export function mountControlMcp(app, helpers) {
-  app.post(MCP_PATH, async (req, res) => {
+  const handle = async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const viewOnly = Boolean(req.oauthGrant && !hasWriteScope(req.oauthGrant.scope));
-    const { server, deniedTools } = buildServer({ ...helpers, owner: ownerRequest(req), attribution: requestAttribution(req) }, viewOnly);
+    const { server, deniedTools } = buildServer({
+      ...helpers, owner: ownerRequest(req), attribution: requestAttribution(req),
+      agentLinks: args => manageAgentLinks(req, args),
+    }, viewOnly);
     if (viewOnly && req.body?.method === 'tools/call') {
       const { id, params } = req.body;
       if ((typeof id === 'number' || typeof id === 'string') &&
@@ -1229,11 +1242,12 @@ export function mountControlMcp(app, helpers) {
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch (err) {
-      console.error('Claude Code connection error:', err.message);
+      console.error('Claude Code connection error:', redact(err.message));
       if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null });
     }
-  });
-  const notAllowed = (req, res) => res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
+  };
+  app.post(MCP_PATH, handle);
+  const notAllowed = (req, res) => req.viaAgentLink ? handle(req, res) : res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
   app.get(MCP_PATH, notAllowed);
   app.delete(MCP_PATH, notAllowed);
 }

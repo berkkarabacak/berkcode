@@ -132,6 +132,17 @@ test('owner, script, scopes, origin, off switch and public method boundary', asy
   assert.equal((await submit(make('long', ...Array(121).fill('a')))).error, 'too_many_frames');
 });
 
+test('owner Agent links can write picture references using their bearer secret', async () => {
+  const res = await fetch(origin + '/api/access-tokens', { method: 'POST', headers: {
+    ...cookie('owner'), 'Content-Type': 'application/json',
+  }, body: JSON.stringify({ agent_link: true, name: 'Pictures' }) });
+  const { link } = await res.json();
+  const auth = bearer(new URL(link).pathname.split('/').pop());
+  const ref = await call('POST', '/references', png, auth);
+  assert.equal(ref.code, 201);
+  assert.equal((await call('DELETE', '/references/' + ref.reference_id, undefined, auth)).code, 204);
+});
+
 test('upload, deduplication, order, references, idempotency, polling and private downloads', async () => {
   const upload = body => call('POST', '/references', body);
   assert.equal((await upload(Buffer.alloc(10 * 1024 * 1024 + 1))).error, 'too_large');

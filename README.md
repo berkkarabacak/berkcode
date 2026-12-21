@@ -232,6 +232,12 @@ GitHub tests the update on a separate branch and again on `main` before deployme
 for that version. Close it to retry, or wait for a newer release. A failed real agent check restores the previous
 server version. Set `AGENT_UPDATES=off` to stop updates.
 
+## Agent links
+
+Ask an owner-authorized MCP client to create an [Agent link](docs/AGENT-LINKS.md) with `agent_links`, or use **Settings → Claude Code → Agent link → Make link**. Paste the private URL into a trusted agent. The same URL serves a setup guide and the control MCP server. Its secret also works with the REST API and Picture jobs.
+
+**Anyone with the URL has full owner access**, including the ability to spend money and make more links. Remove **Agent link · name** under **Access tokens for scripts** to revoke it. A reverse proxy may log URLs. Exclude `/connect/` paths from logging before sharing links, and keep them out of shell history, screenshots and shared configuration.
+
 ## Connecting Claude Code, claude.ai or Claude Desktop
 
 Claude Code can use the agents in this app as its helpers: give them coding work, chat with them back and forth, and

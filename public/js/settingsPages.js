@@ -193,6 +193,13 @@ function claudeCodePage({ serverMode, publicUrl, port, settings }) {
   const connected = settingsSection('Connected apps',
     '<div id="setting-connected-apps" tabindex="-1"><div id="connected-app-list" aria-live="polite"></div></div>');
   const tokens = settingsSection('Access tokens for scripts', `<div id="setting-access-tokens" tabindex="-1"><div id="token-list"></div></div>
+    <form data-agent-link>
+      ${pageRow('claude-code', 'agent-link', {
+        labelFor: 'agent-link-name',
+        control: '<div class="setting-actions"><input type="text" id="agent-link-name" maxlength="47" placeholder="Link name" required><button type="submit" class="primary">Make link</button></div>',
+        detail: '<div id="agent-link-result" role="status"></div>',
+      })}
+    </form>
     <form data-token-create>
       ${pageRow('claude-code', 'make-token', {
         labelFor: 'token-name',
@@ -261,10 +268,32 @@ function wireAccessTokens(root, { serverMode = false } = {}) {
     for (const remove of $$('[data-revoke]', box)) remove.onclick = async () => {
       const token = tokens.find(({ id }) => String(id) === remove.dataset.revoke);
       const ok = await confirmModal('Remove this access token?', `Scripts using <b>${esc(token.name)}</b> will lose their access.`, 'Remove', true);
-      if (ok && await attempt(() => api('DELETE', `/api/access-tokens/${token.id}`), 'Access token removed.')) showTokens();
+      if (ok && await attempt(() => api('DELETE', `/api/access-tokens/${token.id}`), 'Access token removed.')) {
+        const output = $('#agent-link-result', root);
+        if (output?.dataset.tokenId === String(token.id)) output.replaceChildren();
+        showTokens();
+      }
     };
   }
   showTokens();
+  const linkForm = $('[data-agent-link]', root);
+  if (linkForm) linkForm.onsubmit = async event => {
+    event.preventDefault();
+    const input = $('#agent-link-name', root);
+    const button = $('button', linkForm);
+    const output = $('#agent-link-result', root);
+    button.disabled = true;
+    try {
+      const made = await attempt(() => api('POST', '/api/access-tokens', { name: input.value.trim(), agent_link: true }));
+      if (!made || !root.isConnected) return;
+      input.value = '';
+      output.innerHTML = `<p>Copy this link now. It is shown only once.</p>${commandBox(made.link)}`;
+      output.dataset.tokenId = String(made.id);
+      showTokens();
+    } finally {
+      button.disabled = false;
+    }
+  };
   form.onsubmit = async (event) => {
     event.preventDefault();
     make.disabled = true;

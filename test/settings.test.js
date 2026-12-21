@@ -54,7 +54,7 @@ test('existing controls and check targets are on the page that uses them', () =>
     openai: ['openai-settings', 'openai-key', 'openai-run-budget', 'openai-monthly-cap'],
     openrouter: ['openrouter-settings', 'openrouter-key', 'openrouter-run-budget', 'openrouter-monthly-cap'],
     github: ['github-settings', 'github-token', 'github-remove', 'github-check', 'github-msg'],
-    'claude-code': ['claude-code', 'token-name', 'token-make', 'token-result', 'token-list'],
+    'claude-code': ['claude-code', 'token-name', 'token-make', 'token-result', 'token-list', 'agent-link-name', 'agent-link-result'],
     account: ['password-form', 'password-msg', 'account-profile', 'account-sign-out'],
     people: ['people-list', 'invite-form', 'invite-email', 'invite-role', 'invite-make', 'invite-list', 'signup-msg', 'guest-make', 'guest-off', 'guest-result'],
     'sign-in': ['signin-settings', 'setting-github-signin', 'setting-google-signin', 'setting-mail', 'signin-email-card'],
@@ -140,6 +140,31 @@ test('Claude Code’s lists show who made each one in the web version only (the 
     assert.match(onDesktop[list].innerHTML, /Not used yet/);
     assert.doesNotMatch(onDesktop[list].innerHTML, / by |not kept|Not working/);
   }
+});
+
+test('Agent link form asks for one named link and provides a copy button', async t => {
+  const calls = [];
+  const link = 'https://app.example.test/connect/example';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method !== 'POST') return Response.json([]);
+    calls.push([url, JSON.parse(options.body)]);
+    return Response.json({ id: 17, link });
+  });
+  const button = {};
+  const elements = {
+    '#connected-app-list': { querySelectorAll: () => [] },
+    '#token-list': { querySelectorAll: () => [] },
+    '[data-token-create]': {}, '#token-name': {}, '#token-make': {}, '#token-result': {},
+    '[data-agent-link]': { querySelector: () => button },
+    '#agent-link-name': { value: '  Laptop ' }, '#agent-link-result': { dataset: {} },
+  };
+  wireSettingsPage({ isConnected: true, querySelector: key => elements[key], querySelectorAll: () => [], addEventListener() {} }, 'claude-code', owner);
+  await elements['[data-agent-link]'].onsubmit({ preventDefault() {} });
+  assert.deepEqual(calls, [['/api/access-tokens', { name: 'Laptop', agent_link: true }]]);
+  assert.equal(button.disabled, false);
+  assert.equal(elements['#agent-link-name'].value, '');
+  assert.ok(elements['#agent-link-result'].innerHTML.includes(`data-copy="${link}"`));
+  assert.ok(!elements['#token-list'].innerHTML.includes(link));
 });
 
 test('key and token rows offer just Add when empty and show their saved actions otherwise', () => {

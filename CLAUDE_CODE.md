@@ -64,6 +64,20 @@ New-Item -ItemType Directory -Force "$HOME\.claude\skills\agent-runner" | Out-Nu
 Invoke-WebRequest https://raw.githubusercontent.com/berkkarabacak/berkcode/main/CLAUDE_CODE.md -OutFile "$HOME\.claude\skills\agent-runner\SKILL.md"
 ```
 
+### Agent links
+
+When the owner asks for access for another agent, call `agent_links` through the control MCP with an owner script token or an owner OAuth grant with **Make changes**. The owner does not have to open Settings or approve another sign-in.
+
+| Request | Result |
+|---|---|
+| `{"action":"create","name":"Travel laptop"}` | Returns `id`, name, dates, session count and `link`. Deliver the link privately to the owner. This is the only creation response containing it. |
+| `{"action":"list"}` | Returns `links` with IDs, names, makers, creation and last-use times and session counts. No secrets. |
+| `{"action":"delete","id":42}` | Returns `deleted`. Only Agent links can be removed with this tool. |
+
+**The whole URL is a full owner key.** Anyone with it can control projects, spend the owner's allowances and create other links. Keep it out of messages to coding agents, project files, memory and logs. A lost link can be revoked and replaced. Deleting a link does not revoke other links its holder created.
+
+If you received a link, use the URL unchanged as a Streamable HTTP MCP server with no additional authentication. A regular GET returns setup instructions. With REST, send the last path segment as a bearer token. See [Agent links](docs/AGENT-LINKS.md) for client setup and troubleshooting.
+
 ## REST API (read-only except Picture jobs)
 
 Use OAuth with the `/api/v1` resource to read the same state through version 1 of the REST API. For scripts, make a
@@ -272,6 +286,7 @@ backup restored), its projects may have new numbers: call `list_projects` again.
 
 | Tool | Does | Arguments (optional in brackets) |
 |---|---|---|
+| `agent_links` | Manage full owner links with an owner script token or write grant. See [Agent links](#agent-links). | `action` (`create`, `list`, `delete`), `name` for create, `id` for delete |
 | `status` | What each agent has left (`credits`), the suggested agents per task level (`suggested_order`, `not_suggested`), task levels, agent readiness and default model, which agents are out of usage or credit (and until when), projects another agent works on, who is working, and how many projects have nothing to do. Compact by default; `detail: true` adds every model list, monthly spending and caps, the idle projects (`idle_projects`), `keep_going` and the stuck check; `models: true` adds only the model lists | [`detail`, `models`] |
 | `activity` | How the agents spent their time, day by day for up to 90 days: sessions, agent-hours, how busy the app was, time in tools, tests and thinking, why sessions ended, the slowest steps, waits in the queue and idle time between sessions. With a `project`, its idle time counts on days it worked or worked in the week before, and on every day it has keep going on. `availability` gives each agent's state now (as in `status`: `available`, `unavailable_reason`, `available_again_at`, `takes_new_work_instead`) and its time out in the period: `out_hours`, `times_out`, `out_hours_by_reason` (`usage`, `credit`, `refused`, `cap`) and `stood_in` (how often it took over another agent's project). Tests are part of the tool time and thinking is part of the model time; tools + model = the agent's time, so the shares overlap. Only reads | [`period` (`today`/`7d`/`30d`/`90d`, default `7d`), `project`, `agent`] |
 | `list_projects` | Project IDs, names, agents (and their own agent while another stands in), OpenRouter models, queues, schedules, last sessions (with `ended_at`), and for an idle project `idle_since`, `idle_reason` and `open_plan_steps` | none |
