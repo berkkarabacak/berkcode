@@ -77,7 +77,7 @@ export const SECRET_SETTINGS = {
 /** Settings that belong to one computer, or to the app's own bookkeeping: they stay where they are. */
 export const LOCAL_SETTINGS = [
   // A restore must never enable picture generation or spend a different subscription's allowance.
-  'picture_jobs', 'picture_google', 'picture_google_first', 'picture_reserve', 'picture_daily', 'picture_batch', 'picture_parallel', 'picture_days',
+  'picture_jobs', 'picture_flow', 'picture_flow_daily', 'picture_flow_gap', 'picture_flow_model', 'picture_google', 'picture_google_first', 'picture_reserve', 'picture_daily', 'picture_batch', 'picture_parallel', 'picture_days',
   'api_key_source', 'port', 'web_address', 'start_with_windows', 'tray_icon', 'autostart_prompted', 'budget_paused_month', 'heartbeat',
   'db_recovered', 'copy_settings_hash', 'switch_accounts_on_limit', 'signup_mode',
   // Sign-in and email belong to this server's address and hold people's email addresses: they stay on the server.

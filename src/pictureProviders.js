@@ -40,7 +40,33 @@ export function holdPictures(id, reset) {
   return pictureHold(id);
 }
 
-export async function inspectProvider(id) {
+export const flowWindow = () => Date.now() - 86400_000;
+export function flowInfo() {
+  const max = getSetting('picture_flow_daily');
+  const times = db.prepare('SELECT made_ms FROM flow_usage WHERE made_ms>? ORDER BY made_ms').all(flowWindow());
+  const firstFree = times[times.length - max];
+  const hold = pictureHold('flow_helper');
+  const helpers = db.prepare('SELECT state FROM flow_workers WHERE last_seen>?')
+    .all(new Date(Date.now() - 90_000).toISOString());
+  const reason = !getSetting('picture_jobs') || !getSetting('picture_flow') ? 'switched_off'
+    : pausedSince() ? 'app_paused'
+    : hold ? 'out_of_usage'
+    : firstFree ? 'daily_cap'
+    : helpers.some(w => w.state === 'ready') ? null
+    : helpers.some(w => ['needs_owner','needs_sign_in'].includes(w.state)) ? 'helper_needs_owner' : 'helper_offline';
+  return { id: 'google', via: 'flow_helper', metered: false, available: !reason, unavailable_reason: reason,
+    available_again_at: hold ?? (firstFree ? new Date(firstFree.made_ms + 86400_000).toISOString() : null),
+    frames_left_today: Math.max(0, max - times.length), reference_images: true,
+    max_references_per_frame: 5, aspect_ratio: 'best_effort', output_types: Object.keys(TYPES) };
+}
+
+export async function inspectProvider(id, { localOnly = false } = {}) {
+  if (id === 'google' && !localOnly && getSetting('picture_flow')) {
+    const info = flowInfo();
+    if (info.available || !getSetting('picture_google')) return { info };
+    const fallback = await inspectProvider(id, { localOnly: true });
+    return fallback.info.available ? fallback : { info };
+  }
   const agent = agents[id];
   const base = { id, agent, metered: false };
   const unavailable = reason => ({ info: { ...base, available: false, unavailable_reason: reason } });
@@ -88,12 +114,12 @@ export function chooseProvider(requested, providers) {
   requireOn();
   const candidates = providers.filter(p => requested === 'auto' || requested === p.id);
   const pick = candidates.find(p => p.available);
-  const limited = candidates.find(p => ['reserve','out_of_usage'].includes(p.unavailable_reason));
+  const limited = candidates.find(p => ['reserve','out_of_usage','daily_cap'].includes(p.unavailable_reason));
   const capped = framesToday() >= getSetting('picture_daily');
   if (capped || (!pick && limited)) {
     const p = pick ?? limited ?? candidates[0];
     problem(429, 'allowance_exhausted', 'The picture allowance is used up.', {
-      provider: p.id, reason: capped ? 'daily_cap' : p.unavailable_reason === 'reserve' ? 'reserve' : 'usage_limit',
+      provider: p.id, reason: capped || p.unavailable_reason === 'daily_cap' ? 'daily_cap' : p.unavailable_reason === 'reserve' ? 'reserve' : 'usage_limit',
       left_percent: p.allowance?.left_percent ?? null, available_again_at: capped ? nextDay() : p.available_again_at,
     });
   }

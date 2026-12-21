@@ -118,6 +118,10 @@ app.use((req, res, next) => {
   if (!acceptsHost(host)) return res.status(403).send('Forbidden');
   next();
 });
+app.get('/flow-helper/install.ps1', (req, res) => {
+  res.type('text/plain').set('Cache-Control', 'no-store').sendFile(path.join(APP_ROOT, 'flow-helper', 'install.ps1'));
+});
+app.use('/api/v1/images/workers', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use(agentLinkRequest);
 app.use('/api', (req, res, next) => {
   const origin = req.get('origin');

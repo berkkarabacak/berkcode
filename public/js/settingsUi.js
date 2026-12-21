@@ -35,13 +35,14 @@ export function switchControl(attributes, checked) {
 export const numberControl = (attributes, value, unit) =>
   `<div class="setting-number"><input type="number" step="any" ${attributes} value="${esc(value)}">${unit ? `<span aria-hidden="true">${esc(unit)}</span>` : ''}</div>`;
 
-export function instantRow(page, id, key, value, { unit, options, detail, describedBy, inputId = key } = {}) {
+export function instantRow(page, id, key, value, { unit, options, text, detail, describedBy, inputId = key } = {}) {
   const descriptionId = `setting-${id}-description`;
   const statusId = `setting-${id}-status`;
   const attrs = `name="${key}" id="${inputId}" data-instant-setting aria-describedby="${descriptionId} ${statusId}${describedBy ? ` ${describedBy}` : ''}"`;
   const range = SETTINGS_RANGES[key];
   const control = range
     ? numberControl(`${attrs} min="${range[0]}" max="${range[1]}"`, value, unit)
+    : text ? `<input type="text" ${attrs} maxlength="100" value="${esc(value)}">`
     : options != null ? `<select ${attrs}>${options}</select>` : switchControl(attrs, value);
   return pageRow(page, id, { labelFor: inputId, control, detail,
     status: `<div class="field-msg setting-save" id="${statusId}" data-save-status role="status"></div>` });

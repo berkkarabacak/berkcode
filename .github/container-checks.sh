@@ -21,6 +21,8 @@ check "CPU limit 1" 1000000000 "$(docker inspect -f '{{.HostConfig.NanoCpus}}' a
 check "no extra privileges" '[ALL]' "$(docker inspect -f '{{.HostConfig.CapDrop}}' agent-runner)"
 check "published on the host's 127.0.0.1 only" 127.0.0.1 "$(docker inspect -f '{{(index (index .HostConfig.PortBindings "4280/tcp") 0).HostIp}}' agent-runner)"
 check "the app's code is read-only for it" no "$(yes_if docker exec agent-runner touch /app/probe)"
+check "the Flow helper installer is packaged" yes "$(yes_if docker exec agent-runner test -f /app/flow-helper/install.ps1)"
+check "the Flow helper program is packaged" yes "$(yes_if docker exec agent-runner test -f /app/flow-helper/helper.mjs)"
 check "Kimi Code CLI is installed" yes "$(yes_if docker exec agent-runner kimi --version)"
 check "Codex CLI (for ChatGPT) is installed" yes "$(yes_if docker exec agent-runner codex --version)"
 check "ChatGPT's login is kept in the volume" /data/app/codex "$(docker exec agent-runner printenv CODEX_HOME)"

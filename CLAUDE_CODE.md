@@ -112,6 +112,8 @@ never their text.
 
 An Owner can enable Settings → **Picture jobs**. Start with `GET /api/v1/images/capabilities` to check subscription availability, remaining allowance and limits. Use a script token or approve **Make changes** for the `/api/v1` resource to upload references, submit jobs, cancel, retry or delete. A read-only grant can check status and download results. See [Picture jobs](docs/IMAGE-JOBS.md) for the full contract and curl examples.
 
+For Google jobs, check `via: "flow_helper"` and `frames_left_today` in capabilities. The [Flow worker API](docs/FLOW-HELPER.md) requires owner write access even for GET. Use only made-up faces or the owner's own photos. Leave the switch off until the live driver is installed.
+
 ## Voice assistant
 
 The signed-in browser has a microphone and a text-capable assistant panel on every page, including the mobile Settings index. It uses OpenAI Realtime with the saved OpenAI API key, which is never sent to the browser. `src/voice.js` owns the server routes and `public/js/voice.js` owns WebRTC, captions, change cards, navigation and immediate UI refreshes.

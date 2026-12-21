@@ -42,6 +42,9 @@ function picturesPage({ settings }) {
   const field = (id, unit) => instantRow('picture-jobs', id, 'picture_' + id, settings['picture_' + id], { unit });
   return settingsSection('Access', field('jobs') + field('google') + field('google_first'),
     'Only subscription tools are used. Jobs stop when the allowance runs out.') +
+    settingsSection('Google Flow helper', field('flow') + field('flow_daily') + field('flow_gap', 'seconds') +
+      instantRow('picture-jobs', 'flow_model', 'picture_flow_model', settings.picture_flow_model, { text: true }) +
+      '<div id="flow-workers"></div>') +
     settingsSection('Limits and storage', field('reserve', '%') + field('daily') + field('batch') + field('parallel') + field('days', 'days')) +
     settingsSection('Recent jobs', '<div id="setting-recent" tabindex="-1" aria-live="polite">Loading…</div>');
 }
@@ -49,12 +52,27 @@ function picturesPage({ settings }) {
 function wirePictures(root) {
   const box = $('#setting-recent', root);
   const base = '/api/settings/picture-jobs';
+  const helpers = $('#flow-workers', root);
+  const workers = '/api/v1/images/workers';
+  helpers.onclick = async event => {
+    const id = event.target.dataset.report;
+    if (id && await attempt(() => api('POST', workers + '/' + id + '/command', { command: 'report' }))) {
+      event.target.textContent = 'Report requested';
+    }
+  };
   let last = '', timer, request = 0;
   async function show() {
     clearTimeout(timer);
     const current = ++request;
-    const jobs = await api('GET', base).catch(() => null);
+    const [jobs, list] = await Promise.all([api('GET', base), api('GET', workers + '?summary=1')].map(p => p.catch(() => null)));
     if (!box.isConnected || current !== request) return;
+    const rows = list?.workers.map(w => settingRow({
+      name: w.name,
+      description: [w.state.replaceAll('_', ' '), 'Last seen ' + fmtTime(w.last_seen), 'Version ' + w.version,
+        w.frames_last_24h + ' in 24 hours', w.note, w.reports[0]?.message].filter(Boolean).join(' · '),
+      control: `<button type="button" class="small" data-report="${esc(w.worker_id)}">Ask for a report</button>`,
+    })).join('') || '<p class="settings-note">No helpers connected.</p>';
+    if (helpers.innerHTML !== rows) helpers.innerHTML = rows;
     const html = !jobs ? '<p class="settings-note">Could not load jobs.</p>' : jobs.map(job => {
       const active = ['queued', 'running'].includes(job.status);
       const id = esc(job.job_id);

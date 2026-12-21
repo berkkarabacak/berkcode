@@ -278,6 +278,8 @@ to `/api/mcp` or to the `/api/v1` API. Copy it when it appears and keep it priva
 
 [Picture jobs](docs/IMAGE-JOBS.md) lets Yearloop request pictures using included subscription tools under `/api/v1/images`. An Owner can enable it in Settings → Picture jobs.
 
+The optional [Google Flow helper](flow-helper/README.md) connects an owner's laptop to Google picture jobs. Keep it off until the live page driver replaces the placeholder. See the [worker protocol and risks](docs/FLOW-HELPER.md).
+
 ## For developers
 
 - One Node.js process (`src/server.js`): Express web server on `127.0.0.1`, `croner` scheduler, and a runner built on `@anthropic-ai/claude-agent-sdk`. `src/launcher.js` keeps it running in the background, writes `data/logs`, and restarts it after a crash.

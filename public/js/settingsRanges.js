@@ -1,6 +1,8 @@
 // The same numeric limits apply to the Settings form and to stored settings.
 export const SETTINGS_RANGES = {
   picture_reserve: [0, 100],
+  picture_flow_gap: [15, 600],
+  picture_flow_daily: [1, 1000],
   picture_daily: [1, 100000],
   picture_batch: [1, 8],
   picture_parallel: [1, 3],

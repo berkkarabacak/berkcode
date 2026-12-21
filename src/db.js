@@ -93,6 +93,25 @@ CREATE TABLE IF NOT EXISTS picture_originals (
   file TEXT PRIMARY KEY, home TEXT NOT NULL, job_id TEXT NOT NULL, thread_dir INTEGER NOT NULL
 );
 -- Counts survive deletion of the pictures themselves.
+CREATE TABLE IF NOT EXISTS flow_workers (
+  worker_id TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL,
+  state TEXT NOT NULL, note TEXT, last_seen TEXT NOT NULL, command TEXT
+);
+CREATE TABLE IF NOT EXISTS flow_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, worker_id TEXT NOT NULL REFERENCES flow_workers ON DELETE CASCADE,
+  created_at TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL, url TEXT, text TEXT, screenshot BLOB
+);
+CREATE INDEX IF NOT EXISTS flow_reports_worker ON flow_reports(worker_id,id);
+CREATE TABLE IF NOT EXISTS flow_tasks (
+  task_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES picture_jobs ON DELETE CASCADE,
+  frame_id TEXT NOT NULL, worker_id TEXT NOT NULL, expires_ms INTEGER, refs TEXT, result_sha TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS flow_worker_task ON flow_tasks(worker_id) WHERE expires_ms IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS flow_job_task ON flow_tasks(job_id) WHERE expires_ms IS NOT NULL;
+-- Pacing and counts survive deleting a job or forgetting a helper.
+CREATE TABLE IF NOT EXISTS flow_usage (worker_id TEXT NOT NULL, made_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS flow_usage_time ON flow_usage(made_ms);
+CREATE TABLE IF NOT EXISTS flow_pacing (id INTEGER PRIMARY KEY, last_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS picture_usage (day TEXT PRIMARY KEY, frames INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -367,6 +386,7 @@ function addColumnIfMissing(table, column, definition) {
   return true;
 }
 // 'owner', 'member' or 'guest'. user_id is null for guests, desktop sessions and sessions made before accounts.
+addColumnIfMissing('picture_jobs', 'via', 'TEXT');
 addColumnIfMissing('sessions', 'role', "TEXT NOT NULL DEFAULT 'owner'");
 addColumnIfMissing('sessions', 'user_id', 'INTEGER');
 // Sign-in part 4 (src/signinLinking.js): when this account's email was proven here. GitHub and Google sign in to an

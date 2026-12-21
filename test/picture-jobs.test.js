@@ -1,6 +1,6 @@
-import { test, after, beforeEach } from 'node:test';
+import { test, after, beforeEach, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -40,8 +40,9 @@ const bearer = token => ({ Authorization: 'Bearer ' + token });
 const script = bearer(createAccessToken('Yearloop').token);
 const cookie = role => ({ Cookie: 'ar_session=' + createSession({}, role) });
 
+let clientNo = 0;
 function grant(pictures) {
-  const client = oauth.saveOAuthClient({ client_id: 'yearloop' + pictures, client_name: 'Yearloop' });
+  const client = oauth.saveOAuthClient({ client_id: 'yearloop' + ++clientNo, client_name: 'Yearloop' });
   const session = oauth.tokenHash(createSession({}));
   const resource = origin + '/api/v1';
   const verifier = 'x'.repeat(43);
@@ -520,4 +521,355 @@ test('DELETE and the sweep retry only picture originals inside generated_images'
   store.removeJob(job_id);
   assert.ok(!fs.existsSync(original));
   assert.ok(fs.existsSync(other) && fs.existsSync(outside));
+});
+
+describe('Google Flow helper', () => {
+  const id = 'laptop_01';
+  const registration = { worker_id: id, name: 'Laptop', provider: 'flow', version: '1.0.0', state: 'ready' };
+  const post = (route, body, auth) => call('POST', '/workers' + route, body, auth);
+  const poll = fields => post('/poll', { ...registration, ...fields });
+  const list = async () => (await call('GET', '/workers')).workers;
+  const google = async () => (await call('GET', '/capabilities')).providers.find(p => p.id === 'google');
+  const job = (name, ...prompts) => submit({ ...make(name, ...prompts), provider: 'google' });
+  const gap = () => db.exec('DELETE FROM flow_pacing');
+  const taskUrl = task => '/tasks/' + task.task_id;
+  const fail = (t, kind, retry_after_seconds) => post(taskUrl(t) + '/fail', { kind, message: 'Test failure', retry_after_seconds });
+  const result = t => post(taskUrl(t) + '/result', png);
+  const heartbeat = t => post(taskUrl(t) + '/heartbeat', {});
+  beforeEach(() => {
+    db.exec("DELETE FROM picture_jobs WHERE via='flow_helper'; DELETE FROM flow_usage; DELETE FROM flow_workers");
+    gap();
+    setSetting('picture_flow', true);
+    setSetting('picture_flow_daily', 100);
+  });
+
+  test('write access even on GET, public installer, manifest and file integrity', async () => {
+    for (const auth of [grant(false), cookie('guest'), cookie('member')]) {
+      assert.equal((await call('GET', '/workers', undefined, auth)).code, 403);
+      assert.equal((await post('/poll', registration, auth)).code, 403);
+    }
+    assert.equal((await post('/poll', registration, grant(true))).code, 200);
+    setSetting('picture_jobs', false);
+    assert.equal((await poll()).reason, 'provider_off');
+    const install = await fetch(origin + '/flow-helper/install.ps1');
+    assert.match(install.headers.get('content-type'), /text\/plain/);
+    const scriptText = await install.text();
+    assert.match(scriptText, /SUBCREW_LINK/);
+    if (process.platform === 'win32') {
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '$ErrorActionPreference="Stop"; [void][scriptblock]::Create((Get-Content -Raw flow-helper/install.ps1))']);
+    }
+    assert.doesNotMatch(scriptText, /arc_link_|Bearer [\w-]{32}/);
+    const manifest = await call('GET', '/workers/helper/manifest');
+    assert.ok(manifest.files.some(f => f.path === 'helper.mjs'));
+    for (const file of manifest.files) {
+      assert.doesNotMatch(file.path, /node_modules|(^|\/)\./);
+      const response = await fetch(base + '/workers/helper/files/' + file.path, { headers: script });
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      const data = Buffer.from(await response.arrayBuffer());
+      assert.equal(data.length, file.bytes);
+      assert.equal(store.digest(data), file.sha256);
+    }
+    assert.equal((await call('GET', '/workers/helper/files/.env')).code, 404);
+    assert.equal((await call('GET', '/workers/helper/files/..%2fsrc%2fserver.js')).code, 404);
+  });
+
+  test('readiness, auto order, references in order, one lease, heartbeat, validation and replay', async () => {
+    assert.equal((await google()).unavailable_reason, 'helper_offline');
+    assert.equal((await poll({ worker_id: 'bad' })).code, 400);
+    assert.equal((await poll({ wait_seconds: 26 })).code, 400);
+    await poll({ state: 'needs_sign_in' });
+    assert.equal((await google()).unavailable_reason, 'helper_needs_owner');
+    db.exec("UPDATE flow_workers SET last_seen='2020-01-01'");
+    assert.equal((await list())[0].state, 'offline');
+    assert.equal((await google()).unavailable_reason, 'helper_offline');
+    await poll();
+    assert.equal((await google()).via, 'flow_helper');
+    assert.equal((await google()).frames_left_today, 100);
+    setSetting('picture_google_first', true);
+    setSetting('picture_reserve', 100);
+    const ref = await call('POST', '/references', png);
+    const anchor = await submit(make('flow-anchor','anchor'));
+    assert.equal(anchor.provider, 'google');
+    const task = (await poll()).task;
+    assert.equal(task.lease_seconds, 180);
+    assert.equal(task.model, 'Nano Banana 3');
+    assert.equal(task.attempt, 1);
+    assert.equal((await poll()).task, null);
+    db.exec('UPDATE flow_tasks SET expires_ms=expires_ms-90000');
+    queue.recoverPictures();
+    assert.equal((await heartbeat(task)).lease_seconds, 180);
+    assert.ok(db.prepare('SELECT expires_ms FROM flow_tasks').get().expires_ms > Date.now() + 170000);
+    assert.equal((await post(taskUrl(task) + '/result', Buffer.from('bad'))).error, 'invalid_output');
+    assert.equal((await post(taskUrl(task) + '/result', {})).code, 415);
+    assert.equal((await post(taskUrl(task) + '/result', Buffer.alloc(32 * 1024 * 1024 + 1))).code, 413);
+    assert.equal((await result(task)).code, 200);
+    assert.equal((await result(task)).code, 200);
+    assert.equal((await heartbeat(task)).code, 410);
+    assert.equal((await list())[0].frames_last_24h, 1);
+    const request = make('flow-sequence','one','two');
+    request.frames[1].references = ['frame:f0', ref.reference_id, 'job:' + anchor.job_id + '/f0'];
+    request.aspect_ratio = '2:3';
+    const seq = await submit(request);
+    assert.equal((await poll()).reason, 'pacing');
+    gap();
+    await result((await poll()).task);
+    gap();
+    const next = (await poll()).task;
+    assert.equal(next.aspect_ratio, '2:3');
+    assert.equal(next.prompt, 'two');
+    assert.equal(next.references.length, 3);
+    for (const [i, r] of next.references.entries()) {
+      assert.equal(r.index, i);
+      const resp = await fetch(origin + r.url, { headers: script });
+      assert.equal(resp.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await resp.arrayBuffer()), png);
+    }
+    await result(next);
+    assert.equal((await finished(seq)).frames_done, 2);
+    assert.equal((await google()).frames_left_today, 97);
+  });
+
+  test('Flow is preferred while ready, and jobs never move between Google routes', async () => {
+    const profile = path.join(tmp, 'antigravity', 'antigravity-cli');
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(path.join(profile, 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
+    setSetting('picture_google', true);
+    setSetting('picture_reserve', 0);
+    setSetting('picture_flow_gap', 0);
+    assert.equal(getSetting('picture_flow_gap'), 15);
+    setSetting('picture_flow_gap', 45);
+    setSetting('picture_flow_daily', 1001);
+    assert.equal(getSetting('picture_flow_daily'), 1000);
+    await poll();
+    const flow = await job('flow-first', 'test');
+    assert.equal(store.requireJob(flow.job_id).via, 'flow_helper');
+    await poll({ state: 'busy' });
+    assert.equal((await google()).agent, 'antigravity');
+    queue.wakePictures();
+    assert.equal(store.requireJob(flow.job_id).status, 'queued');
+    await queue.cancelJob(flow.job_id);
+    const local = await job('flow-unavailable', 'test');
+    assert.equal(store.requireJob(local.job_id).via, null);
+    assert.equal((await poll()).task, null);
+    assert.equal((await finished(local)).status, 'done');
+  });
+
+  test('expiry, terminal errors, owner intervention, refusal and dependent frame', async () => {
+    await poll();
+    const request = { ...make('flow-failures','broken','refused','skip'), provider: 'google' };
+    request.frames[2].references = ['frame:f1'];
+    const submitted = await submit(request);
+    const first = (await poll()).task;
+    await fail(first, 'needs_owner');
+    assert.equal((await google()).unavailable_reason, 'helper_needs_owner');
+    gap();
+    const again = (await poll()).task;
+    assert.equal(again.attempt, 1);
+    db.exec('UPDATE flow_tasks SET expires_ms=0');
+    assert.equal((await heartbeat(again)).code, 410);
+    gap();
+    const second = (await poll()).task;
+    assert.equal(second.attempt, 2);
+    await fail(second, 'error');
+    gap();
+    await fail((await poll()).task, 'refused');
+    gap();
+    assert.equal((await poll()).task, null);
+    assert.deepEqual((await finished(submitted)).frames.map(f => f.error), ['generation_failed','refused','dependency_failed']);
+  });
+
+  test('limits refund attempts, stop the job and cap Flow holds independently', async () => {
+    for (const hours of [6, 24]) {
+      db.exec('DELETE FROM picture_holds');
+      gap();
+      await poll();
+      const submitted = await job('limit-' + hours, 'limited');
+      const start = Date.now();
+      await fail((await poll()).task, 'limit', hours === 6 ? undefined : 999999);
+      const status = await finished(submitted);
+      assert.equal(status.stop_reason, 'allowance_exhausted');
+      assert.equal(status.frames[0].attempts, 0);
+      assert.equal(pictureHold('google'), null);
+      const g = await google();
+      assert.equal(g.unavailable_reason, 'out_of_usage');
+      assert.ok(Math.abs(Date.parse(g.available_again_at) - start - hours * 3600000) < 5000);
+      assert.equal((await poll()).reason, 'hold');
+      assert.equal((await job('blocked-' + hours, 'x')).code, 429);
+    }
+  });
+
+  test('rolling 24 hours survives deletion, reserves slots and stops remaining frames', async () => {
+    await poll();
+    setSetting('picture_flow_daily', 1);
+    const j = await job('flow-cap','one','two');
+    const t = (await poll()).task;
+    gap();
+    assert.equal((await poll({ worker_id: 'another_pc' })).reason, 'daily_cap');
+    await result(t);
+    assert.equal((await finished(j)).stop_reason, 'daily_cap');
+    await call('DELETE', '/jobs/' + j.job_id);
+    assert.equal((await google()).unavailable_reason, 'daily_cap');
+    assert.equal((await job('capped','x')).reason, 'daily_cap');
+    db.exec('UPDATE flow_usage SET made_ms=made_ms-86400001');
+    assert.equal((await google()).frames_left_today, 1);
+  });
+
+  test('cancel and either switch revoke leases immediately', async () => {
+    for (const key of ['cancel','picture_flow','picture_jobs']) {
+      gap();
+      await poll();
+      const j = await job('flow-off-' + key,'x');
+      const t = (await poll()).task;
+      if (key === 'cancel') await call('POST', '/jobs/' + j.job_id + '/cancel');
+      else {
+        setSetting(key, false);
+        queue.pictureSettingsChanged();
+        assert.equal((await poll()).reason, 'provider_off');
+        assert.equal(store.requireJob(j.job_id).stop_reason, 'picture_jobs_off');
+        setSetting(key, true);
+      }
+      assert.equal((await heartbeat(t)).code, 410);
+      assert.equal((await result(t)).code, 410);
+      assert.equal((await fail(t, 'error')).code, 410);
+    }
+  });
+
+  test('one-shot command wakes a poll, reports redact and expire, delete forgets helper', async () => {
+    await poll();
+    const waiting = poll({ wait_seconds: 4 });
+    await post('/' + id + '/command', { command: 'report' });
+    assert.equal((await waiting).command, 'report');
+    assert.equal((await poll()).command, undefined);
+    const route = '/' + id + '/reports';
+    const body = { level: 'info', message: script.Authorization, text: '/connect/private-value',
+      url: 'https://example.test/?token=private-value', screenshot_base64: png.toString('base64') };
+    assert.equal((await post(route, { ...body, text: 'X'.repeat(100001) })).code, 400);
+    assert.equal((await post(route, { ...body, screenshot_base64: 'abcd' })).code, 400);
+    assert.equal((await post(route, { ...body, screenshot_base64: 'a'.repeat(4 * 1024 * 1024 + 4) })).code, 400);
+    for (let i=0; i<21; i++) assert.equal((await post(route, body)).code, 200);
+    const [w] = await list();
+    assert.equal(w.reports.length, 20);
+    assert.ok(!JSON.stringify(w).includes(script.Authorization));
+    assert.doesNotMatch(JSON.stringify(w), /private-value|iVBOR/);
+    const url = '/workers' + route + '/' + w.reports[0].id + '/screenshot';
+    assert.deepEqual(Buffer.from(await (await fetch(base + url, { headers: script })).arrayBuffer()), png);
+    db.exec("UPDATE flow_reports SET created_at='2020-01-01'");
+    store.sweepPictures();
+    assert.equal((await call('GET',url)).code, 404);
+    assert.equal((await list())[0].reports.length, 0);
+    await call('DELETE','/workers/' + id);
+    assert.equal((await list()).length, 0);
+  });
+
+  test('helper refuses corrupted downloads before switching versions', async () => {
+    const { install } = await import('../flow-helper/update.mjs');
+    const folder = fs.mkdtempSync(path.join(tmp,'bad-update-'));
+    const manifest = await call('GET', '/workers/helper/manifest');
+    fs.writeFileSync(path.join(folder, 'current.txt'), '0.1.0');
+    await assert.rejects(install(folder, async route => {
+      if (route === '/helper/manifest') return manifest;
+      const bytes = Buffer.from(await (await fetch(base + '/workers' + route, { headers: script })).arrayBuffer());
+      bytes[0] ^= 1;
+      return bytes;
+    }, manifest.version, true), /checksum/);
+    assert.equal(fs.readFileSync(path.join(folder, 'current.txt'), 'utf8'), '0.1.0');
+    assert.deepEqual(fs.readdirSync(path.join(folder, 'app')), []);
+  });
+
+  test('fake laptop updates, restarts, locks, reports, delivers, handles failures and discards a lost lease', async () => {
+    const data = fs.mkdtempSync(path.join(tmp,'laptop-'));
+    const source = fileURLToPath(new URL('../flow-helper/', import.meta.url));
+    const old = path.join(data,'app','0.1.0');
+    fs.mkdirSync(old, { recursive: true });
+    for (const file of fs.readdirSync(source).filter(name => name.endsWith('.mjs'))) {
+      fs.copyFileSync(path.join(source, file), path.join(old, file));
+    }
+    fs.writeFileSync(path.join(old, 'package.json'), JSON.stringify({ version: '0.1.0' }));
+    fs.writeFileSync(path.join(data, 'current.txt'), '0.1.0');
+    const key = createAccessToken('Test laptop', null, true).token;
+    fs.writeFileSync(path.join(data,'config.json'), JSON.stringify({
+      worker_id: id, name: registration.name, link: origin + '/connect/' + key,
+    }));
+    const pkg = JSON.parse(fs.readFileSync(path.join(source,'package.json')));
+    let output = '';
+    function start() {
+      const child = fork(path.join(old, 'helper.mjs'), [], { silent: true, execArgv: [], env: {
+        ...process.env, SUBCREW_HELPER_FAKE: '1', SUBCREW_HELPER_DIR: data,
+      } });
+      for (const stream of [child.stdout,child.stderr]) stream.on('data', chunk => { output += chunk; });
+      return child;
+    }
+    // Corrupt a single file in transit, leaving the server manifest untouched.
+    const tamper = (req, res) => {
+      if (!req.url.endsWith('/helper/files/helper.mjs')) return;
+      const end = res.end;
+      res.end = function (data, ...args) {
+        const bytes = Buffer.from(data);
+        bytes[0] ^= 1;
+        return end.call(this, bytes, ...args);
+      };
+    };
+    server.prependListener('request', tamper);
+    const bad = start();
+    try {
+      await until(() => output.includes('Update failed verification'));
+      assert.equal(fs.readFileSync(path.join(data,'current.txt'),'utf8'), '0.1.0');
+    } finally {
+      server.off('request', tamper);
+      if (bad.connected) bad.send('stop');
+      if (bad.exitCode === null) await once(bad, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => bad.kill());
+    }
+    const child = start();
+    const starts = () => output.split('driver) started.').length - 1;
+    const active = () => db.prepare('SELECT * FROM flow_tasks WHERE expires_ms IS NOT NULL').get();
+    const reports = () => db.prepare('SELECT count(*) n FROM flow_reports').get().n;
+    try {
+      await until(() => db.prepare('SELECT version FROM flow_workers').get()?.version === pkg.version);
+      assert.equal(fs.readFileSync(path.join(data,'current.txt'),'utf8'), pkg.version);
+      assert.ok(fs.existsSync(old));
+      assert.equal((await once(start(),'exit'))[0], 0);
+      assert.match(output, /already running/);
+      const n = starts();
+      await post('/' + id + '/command', { command: 'restart' });
+      await until(() => starts() > n);
+      const prior = reports();
+      await post('/' + id + '/command', { command: 'report' });
+      await until(() => reports() > prior);
+      const ref = await call('POST', '/references', png);
+      const body = make('laptop-success','portrait');
+      body.frames[0].references = [ref.reference_id];
+      const success = await finished(await submit({ ...body, provider: 'google' }));
+      assert.equal(success.frames[0].sha256, store.digest(png));
+      for (const kind of ['refused','limit','needs_owner','error']) {
+        const count = reports();
+        gap();
+        const j = await job('laptop-' + kind,kind);
+        await until(() => reports() > count);
+        if (kind === 'needs_owner') {
+          assert.equal(store.frameOf(j.job_id, 'f0').attempts, 0);
+          await queue.cancelJob(j.job_id);
+        } else {
+          if (kind === 'error') gap();
+          const response = await finished(j);
+          if (kind === 'limit') {
+            assert.equal(response.stop_reason, 'allowance_exhausted');
+            db.exec('DELETE FROM picture_holds');
+          } else assert.equal(response.frames[0].error, kind === 'error' ? 'generation_failed' : 'refused');
+        }
+      }
+      gap();
+      const lost = await job('laptop-cancel','slow');
+      await until(active);
+      await queue.cancelJob(lost.job_id);
+      await until(() => output.includes('Lease ended'));
+      assert.equal(store.requireJob(lost.job_id).status, 'cancelled');
+      assert.ok(!fs.readdirSync(data).some(f => f.startsWith('references-')));
+      assert.ok(!output.includes(key));
+      assert.ok(!fs.readFileSync(path.join(data,'logs','helper.log'),'utf8').includes(key));
+    } finally {
+      if (child.connected) child.send('stop');
+      if (child.exitCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => child.kill());
+    }
+  });
 });
