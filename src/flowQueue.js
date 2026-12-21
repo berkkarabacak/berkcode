@@ -130,9 +130,16 @@ export function pollFlow(workerId, connected = () => true) {
   }, 'IMMEDIATE');
 }
 
-export function heartbeat({ id, hash }) {
-  if (!db.prepare('UPDATE flow_tasks SET expires_ms=? WHERE task_id=? AND lease_hash=? AND expires_ms>?')
-    .run(deadline(), id, hash, Date.now()).changes) gone();
+function seen(task) {
+  db.prepare('UPDATE flow_workers SET last_seen=? WHERE worker_id=?').run(now(), task.worker_id);
+}
+
+export function heartbeat(lease) {
+  transaction(() => {
+    const task = ownedTask(lease);
+    db.prepare('UPDATE flow_tasks SET expires_ms=? WHERE task_id=?').run(deadline(), lease.id);
+    seen(task);
+  }, 'IMMEDIATE');
 }
 export function taskReference(lease, index) {
   const task = ownedTask(lease);
@@ -145,6 +152,7 @@ export function taskReference(lease, index) {
 export function result(lease, bytes, type) {
   transaction(() => {
     const task = ownedTask(lease, true);
+    seen(task);
     if (task.result_sha && bytes && digest(bytes) === task.result_sha) return;
     if (task.expires_ms <= Date.now()) gone();
     if (!Object.hasOwn(TYPES, type)) problem(415, 'unsupported_type', 'Send a PNG, JPEG or WebP image.');
@@ -163,7 +171,11 @@ export function result(lease, bytes, type) {
 }
 
 export function failTask(lease, kind, message, retry) {
-  transaction(() => release(ownedTask(lease), kind, message, retry), 'IMMEDIATE');
+  transaction(() => {
+    const task = ownedTask(lease);
+    seen(task);
+    release(task, kind, message, retry);
+  }, 'IMMEDIATE');
   maintainFlow();
 }
 export function forgetWorker(id) {

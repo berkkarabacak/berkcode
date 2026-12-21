@@ -46,13 +46,17 @@ export function flowInfo() {
   const times = db.prepare('SELECT made_ms FROM flow_usage WHERE made_ms>? ORDER BY made_ms').all(flowWindow());
   const firstFree = times[times.length - max];
   const hold = pictureHold('flow_helper');
-  const helpers = db.prepare('SELECT state FROM flow_workers WHERE last_seen>?')
-    .all(new Date(Date.now() - 90_000).toISOString());
+  // A working helper sends heartbeats instead of polling. Its lease is enough
+  // to accept queued work. pollFlow still enforces one task per helper.
+  const at = Date.now();
+  const helpers = db.prepare(`SELECT w.state, t.task_id AS working FROM flow_workers w
+    LEFT JOIN flow_tasks t ON t.worker_id=w.worker_id AND t.expires_ms>?
+    WHERE w.last_seen>? OR t.task_id IS NOT NULL`).all(at, new Date(at - 90_000).toISOString());
   const reason = !getSetting('picture_jobs') || !getSetting('picture_flow') ? 'switched_off'
     : pausedSince() ? 'app_paused'
     : hold ? 'out_of_usage'
     : firstFree ? 'daily_cap'
-    : helpers.some(w => w.state === 'ready') ? null
+    : helpers.some(w => w.working || w.state === 'ready') ? null
     : helpers.some(w => ['needs_owner','needs_sign_in'].includes(w.state)) ? 'helper_needs_owner' : 'helper_offline';
   return { id: 'google', via: 'flow_helper', metered: false, available: !reason, unavailable_reason: reason,
     available_again_at: hold ?? (firstFree ? new Date(firstFree.made_ms + 86400_000).toISOString() : null),

@@ -632,6 +632,47 @@ describe('Google Flow helper', () => {
     assert.equal((await google()).frames_left_today, 97);
   });
 
+  test('a live Flow lease keeps Google available past 90 seconds and worker requests refresh last seen', async () => {
+    const { flowWorkerDescription } = await import('../public/js/settingsPages.js');
+    const stale = new Date(Date.now() - 104000).toISOString();
+    const age = () => db.prepare('UPDATE flow_workers SET last_seen=?').run(stale);
+    await poll();
+    await job('long-flow', 'slow');
+    const task = (await poll()).task;
+    age();
+    const [working] = await list();
+    assert.equal(working.state, 'busy');
+    assert.match(flowWorkerDescription(working), /^working · Last seen /);
+    assert.equal((await google()).available, true);
+    const queued = await job('while-working', 'next');
+    assert.equal(queued.status, 'queued');
+    assert.equal(store.requireJob(queued.job_id).via, 'flow_helper');
+    assert.equal((await heartbeat(task)).code, 200);
+    assert.ok((await list())[0].last_seen > stale);
+    gap();
+    assert.equal((await poll()).task, null);
+    age();
+    assert.equal((await result(task)).code, 200);
+    assert.ok((await list())[0].last_seen > stale);
+    assert.equal((await google()).available, true);
+    const next = (await poll()).task;
+    assert.equal(next.job_id, queued.job_id);
+    age();
+    assert.equal((await fail(next, 'needs_owner')).code, 200);
+    assert.ok((await list())[0].last_seen > stale);
+    assert.equal((await google()).unavailable_reason, 'helper_needs_owner');
+  });
+
+  test('expired Flow leases and rejected heartbeats cannot keep a stale helper online', async () => {
+    await poll();
+    await job('expired-flow', 'slow');
+    const task = (await poll()).task;
+    db.exec("UPDATE flow_workers SET last_seen='2020-01-01'; UPDATE flow_tasks SET expires_ms=0");
+    assert.equal((await google()).unavailable_reason, 'helper_offline');
+    assert.equal((await heartbeat(task)).code, 410);
+    assert.equal((await list())[0].state, 'offline');
+  });
+
   test('Flow is preferred while ready, and jobs never move between Google routes', async () => {
     const profile = path.join(tmp, 'antigravity', 'antigravity-cli');
     fs.mkdirSync(profile, { recursive: true });

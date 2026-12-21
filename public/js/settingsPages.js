@@ -49,6 +49,12 @@ function picturesPage({ settings }) {
     settingsSection('Recent jobs', '<div id="setting-recent" tabindex="-1" aria-live="polite">Loading…</div>');
 }
 
+export function flowWorkerDescription(w) {
+  const state = w.state === 'busy' ? 'working' : w.state.replaceAll('_', ' ');
+  return [state, 'Last seen ' + fmtTime(w.last_seen), 'Version ' + w.version,
+    w.frames_last_24h + ' in 24 hours', w.note, w.reports[0]?.message].filter(Boolean).join(' · ');
+}
+
 function wirePictures(root) {
   const box = $('#setting-recent', root);
   const base = '/api/settings/picture-jobs';
@@ -68,8 +74,7 @@ function wirePictures(root) {
     if (!box.isConnected || current !== request) return;
     const rows = list?.workers.map(w => settingRow({
       name: w.name,
-      description: [w.state.replaceAll('_', ' '), 'Last seen ' + fmtTime(w.last_seen), 'Version ' + w.version,
-        w.frames_last_24h + ' in 24 hours', w.note, w.reports[0]?.message].filter(Boolean).join(' · '),
+      description: flowWorkerDescription(w),
       control: `<button type="button" class="small" data-report="${esc(w.worker_id)}">Ask for a report</button>`,
     })).join('') || '<p class="settings-note">No helpers connected.</p>';
     if (helpers.innerHTML !== rows) helpers.innerHTML = rows;
