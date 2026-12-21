@@ -137,6 +137,7 @@ async function signIn(server, password, { email, ip } = {}) {
 }
 function withDb(server, fn) {
   const db = new DatabaseSync(path.join(server.dir, 'data', 'app.db'));
+  db.exec('PRAGMA busy_timeout = 5000');
   try { return fn(db); } finally { db.close(); }
 }
 

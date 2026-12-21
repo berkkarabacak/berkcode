@@ -114,7 +114,7 @@ before(async () => {
   }
   mcp = new Client({ name: 'openai-test', version: '1' });
   await mcp.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), {
-    requestInit: { headers: await desktopScriptAuth(base) },
+    requestInit: { headers: { ...await desktopScriptAuth(base), Connection: 'close' } },
   }));
 });
 
@@ -137,7 +137,7 @@ async function call(method, route, body, status = 200) {
   const binary = Buffer.isBuffer(body);
   const headers = body == null ? {} : { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' };
   const response = await fetch(base + route, {
-    method, headers, body: body == null || binary ? body : JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+    method, headers: { Connection: 'close', ...headers }, body: body == null || binary ? body : JSON.stringify(body), signal: AbortSignal.timeout(30_000),
   });
   const result = response.headers.get('content-type')?.includes('application/zip') ? Buffer.from(await response.arrayBuffer()) : await response.json();
   assert.equal(response.status, status, result?.error);
@@ -163,7 +163,9 @@ async function project(name, options = {}) {
 }
 
 function database() {
-  return new DatabaseSync(path.join(data, 'app.db'));
+  const db = new DatabaseSync(path.join(data, 'app.db'));
+  db.exec('PRAGMA busy_timeout = 5000');
+  return db;
 }
 
 function unpack(buffer) {

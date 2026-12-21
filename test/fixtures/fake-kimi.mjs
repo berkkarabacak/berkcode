@@ -19,6 +19,8 @@
 // and no step. Like Kimi Code CLI 2.8, Kimi works on the prompts it kept after its own turn, one by one; ACP shows none
 // of that work either, but the record has it (its words and steps), and unseen.jsonl lists those prompts. Kimi drops
 // its own turn and the prompts it kept when the app closes its input.
+// [fake:own-turn=kept] waits for the next prompt before finishing that turn.
+// [fake:kimi-exits=signal] waits for the test to create crash-now in the fake state folder.
 // [fake:ignore-once]: the first time a prompt with this line comes (in any process of the test), it is answered at once
 // and never started, as if Kimi had lost it; [fake:never-progress]: this session answers the reminder to write a
 // progress entry without writing one; [fake:kimi-fails-after-step]: the turn fails for a reason other than usage after
@@ -136,13 +138,15 @@ function startOwnTurn(sid, ms, exits = false) {
   busy = true;
   const turnId = beginTurn(sid, 'notify');
   ownTurn = { sid, turnId };
-  ownTurn.timer = setTimeout(async () => {
+  const finish = async () => {
     if (exits) crash();
     endTurn(sid, turnId, 'completed');
     ownTurn = null;
     while (kept.length && !closed) await workUnseen(kept.shift());
     busy = false;
-  }, ms);
+  };
+  if (ms === 'kept') ownTurn.onKept = finish;
+  else ownTurn.timer = setTimeout(finish, ms);
 }
 
 const configOptions = (session) => [
@@ -212,6 +216,10 @@ async function prompt(params) {
   }
   if (busy) {
     kept.push(params);
+    if (ownTurn?.onKept) {
+      ownTurn.timer = setTimeout(ownTurn.onKept, 0);
+      ownTurn.onKept = null;
+    }
     return { stopReason: 'end_turn' };
   }
   const turnId = beginTurn(sid);
@@ -227,8 +235,9 @@ async function prompt(params) {
     return { stopReason: 'end_turn' };
   }
   endTurn(sid, turnId, result.stopReason === 'cancelled' ? 'cancelled' : 'completed');
-  const own = text.match(/\[fake:own-turn(?:=(\d+))?\]/);
-  if (own) setTimeout(() => startOwnTurn(sid, Number(own[1] ?? 3000), text.includes('[fake:own-turn-exits]')), 20);
+  const own = text.match(/\[fake:own-turn(?:=(\d+|kept))?\]/);
+  if (own?.[1] === 'kept') startOwnTurn(sid, 'kept');
+  else if (own) setTimeout(() => startOwnTurn(sid, Number(own[1] ?? 3000), text.includes('[fake:own-turn-exits]')), 20);
   return result;
 }
 
@@ -272,10 +281,16 @@ async function work(params, prompted) {
   if (text.includes('[fake:kimi-model-refused]')) {
     return { stopReason: 'end_turn', failed: { code: 'provider.api_error', name: 'APIProviderError', message: 'HTTP 403: the model is not available on your plan', details: { statusCode: 403 } } };
   }
-  const exits = text.match(/\[fake:kimi-exits(?:=(\d+))?\]/);
+  const exits = text.match(/\[fake:kimi-exits(?:=(\d+|signal))?\]/);
   if (exits) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Starting on it.' } });
-    await sleep(Number(exits[1] ?? 0));
+    if (exits[1] === 'signal') {
+      const deadline = Date.now() + 30_000;
+      while (!fs.existsSync(path.join(process.env.FAKE_KIMI_STATE, 'crash-now'))) {
+        if (Date.now() >= deadline) throw new Error('Missing test crash signal');
+        await sleep(50);
+      }
+    } else await sleep(Number(exits[1] ?? 0));
     crash();
   }
   if (!extra && text.includes('[fake:main-quota]')) {

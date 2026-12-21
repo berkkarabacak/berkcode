@@ -35,16 +35,33 @@ jobs:
   tests-windows:
     name: Tests on Windows
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: npm ci --prefix flow-helper --ignore-scripts --no-audit --no-fund
-      - run: npm test
+      - name: Run the Windows suite with two test files at a time
+        shell: pwsh
+        run: |
+          # Each file can launch several servers and CLIs. Check changes to this
+          # workflow three times in a row on the PR. Every pass is required.
+          $passes = 1
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $changed = git diff --name-only HEAD^1 HEAD -- .github/workflows/ci.yml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($changed) { $passes = 3 }
+          }
+          for ($pass = 1; $pass -le $passes; $pass++) {
+            Write-Host "Windows suite $pass of $passes"
+            node --import ./test/fixtures/test-env.mjs --test --test-concurrency=2 "test/*.test.js"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
   container:
     name: Web version on a ${{ matrix.arch }} server

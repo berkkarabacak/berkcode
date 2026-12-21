@@ -116,10 +116,12 @@ async function gitHTTP(req, res, url) {
   res.end();
 }
 
+// Git can block this process past the server's idle timeout. A pooled socket
+// may still look open locally when the server has already closed it.
 async function request(method, url, body) {
   return fetch(origin + url, {
     method,
-    headers: body == null ? {} : { 'Content-Type': 'application/json' },
+    headers: { Connection: 'close', ...(body == null ? {} : { 'Content-Type': 'application/json' }) },
     body: body == null ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(25_000),
   });
@@ -215,7 +217,7 @@ before(async () => {
   }
   client = new Client({ name: 'GitHub tests', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/api/mcp'), {
-    requestInit: { headers: await desktopScriptAuth(origin) },
+    requestInit: { headers: { ...await desktopScriptAuth(origin), Connection: 'close' } },
   }));
 });
 
@@ -523,6 +525,7 @@ test('another agent continues a GitHub chat on the same branch and pull request,
   await api('PUT', '/api/settings', { stand_in_order: ['codex'] });
   await api('GET', '/api/agents?agent=codex');
   const database = new DatabaseSync(path.join(data, 'app.db'));
+  database.exec('PRAGMA busy_timeout = 5000');
   try {
     database.prepare("UPDATE agent_accounts SET rest_until = ?, reset_known = 1 WHERE agent = 'kimi'").run(Date.now() + 2 * 86_400_000);
   } finally {

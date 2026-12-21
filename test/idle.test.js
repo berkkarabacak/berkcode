@@ -1,6 +1,6 @@
 // feat/idle-projects: whether a project has nothing to do, since when and why (src/idle.js), the "project-idle" event,
 // and Claude Code's wait_for_idle. Fake agents only (test/fixtures): no real CLI and no real OpenRouter.
-import { after, test } from 'node:test';
+import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -78,15 +78,19 @@ const HOUR = 3_600_000;
 const MINUTE = 60_000;
 let projectCount = 0;
 const children = [];
+let server, base, client;
 
 after(async () => {
+  // Close the MCP stream while its server can still answer. Killing the server
+  // first can leave the client's reconnect timer running during teardown.
+  await client?.close();
   for (let i = 0; i < 200 && db.prepare("SELECT 1 FROM runs WHERE status = 'running'").get(); i++) await sleep(50);
   await new Promise((resolve) => memoryServer.close(resolve));
   for (const child of children) {
-    if (child.exitCode === null) {
-      const exited = new Promise((resolve) => child.once('exit', resolve));
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('close', resolve));
       child.kill();
-      await Promise.race([exited, sleep(5000)]);
+      await exited;
     }
   }
   db.close();
@@ -355,18 +359,18 @@ function ping(server) {
   });
 }
 
-const server = await startServer('server');
-for (let i = 0; i < 150 && !(await ping(server)); i++) await sleep(150);
-assert.ok(await ping(server), `The server did not start:\n${server.output()}`);
-const base = `http://127.0.0.1:${server.port}`;
+before(async () => {
+  server = await startServer('server');
+  await until(() => ping(server), 'the server to answer /api/ping', 22_500);
+  base = `http://127.0.0.1:${server.port}`;
+  client = await connect('test-idle');
+});
 
 async function connect(name) {
   const client = new Client({ name, version: '1.0.0' });
-  await client.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), { requestInit: { headers: await desktopScriptAuth(base) } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', base), { requestInit: { headers: { ...await desktopScriptAuth(base), Connection: 'close' } } }));
   return client;
 }
-const client = await connect('test-idle');
-after(() => client.close().catch(() => {}));
 
 async function callTool(name, args = {}, c = client) {
   const r = await c.callTool({ name, arguments: args });
@@ -522,10 +526,10 @@ test('keep going on the real server: turned on, it starts at once; Stop turns it
   assert.equal(session.status, 'stopped');
 
   // The Usage page's "Idle projects" (it worked in the last 14 days and has nothing to do now).
-  const page = await fetch(new URL('/', base));
+  const page = await fetch(new URL('/', base), { headers: { Connection: 'close' } });
   const cookie = page.headers.get('set-cookie').split(';')[0];
-  await page.body.cancel();
-  const res = await fetch(new URL('/api/idle-projects', base), { headers: { Cookie: cookie } });
+  await page.arrayBuffer();
+  const res = await fetch(new URL('/api/idle-projects', base), { headers: { Connection: 'close', Cookie: cookie } });
   assert.equal(res.status, 200);
   const row = (await res.json()).find((x) => x.id === p.id);
   assert.ok(row, 'the project is listed');

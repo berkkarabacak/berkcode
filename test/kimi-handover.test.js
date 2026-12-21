@@ -388,8 +388,12 @@ test('Kimi Code CLI quits while it works on a message handed over: the message i
 
 test('Kimi Code CLI quits while it works on a message it kept, where the app cannot see it: the same', async () => {
   const p = newProject('quits-in-unseen-turn');
-  sendMessage(p.id, 'Build the page. [fake:own-turn=2500] [fake:echo] built');
-  const report = sendMessage(p.id, 'Write the report. [fake:kimi-exits=1500]');
+  const first = sendMessage(p.id, 'Build the page. [fake:own-turn=kept] [fake:echo] built');
+  const report = sendMessage(p.id, 'Write the report. [fake:kimi-exits=signal]');
+  // Crash only after the app sees the kept turn in Kimi's record, even on a busy runner.
+  const working = () => logsOf(first.runId).some((l) => l.type === 'system' && l.content.startsWith('Kimi is working on this message in a turn the app cannot follow live.'));
+  for (let i = 0; i < 400 && !working() && activeRunId(p.id); i++) await sleep(50);
+  fs.writeFileSync(path.join(tmp, 'crash-now'), '');
   await settle(p.id);
 
   const runs = runsOf(p);
