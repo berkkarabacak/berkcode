@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DriverError } from './errors.mjs';
 
-export const DRIVER_VERSION = 1;
+export const DRIVER_VERSION = 2;
 
 const HOME = 'https://flow.google.com/';
 const PROJECT_NAME = 'Subcrew helper';
@@ -19,16 +19,22 @@ const RATIOS = ['8:1', '4:1', '21:9', '16:9', '3:2', '4:3', '5:4', '1:1', '4:5',
 const DEFAULT_MODEL = 'Nano Banana 3';
 
 // What Flow says, sorted into what Subcrew should do. Checked in this order.
-const LIMIT = /daily limit|limit reached|reached (your|the) |quota|too many|rate limit|try again (later|tomorrow|in \d)|out of (generations|credits)/i;
+const LIMIT = /daily limit|limit reached|reached (your|the) |quota|too many|rate limit|try again (later|tomorrow|in \d)|out of generations/i;
 const REFUSED = /polic|violat|safety|unsafe|harmful|prohibited|blocked|not allowed|can.t (make|create|generate|help)|couldn.t generate|unable to generate|sensitive|minor/i;
-const OWNER = /unusual activity|suspicious|verify (it|that|you)|captcha|robot|sign in|signed out|terms of service|upgrade|credits|subscription/i;
+const OWNER = /unusual activity|suspicious|verify (it|that|you)|captcha|robot|sign in|signed out|terms of service|not enough credits|out of credits|buy credits|subscription required/i;
 const FAILED = /fail|error|went wrong|couldn.t|could not|unable|try again|oops/i;
+
+// The one notice the helper may agree to, and only when the owner switched that on in Subcrew. It is matched
+// against the exact wording the owner approved; any other wording goes to the owner instead.
+const RIGHTS_NOTICE = /^Rights to use this \w+ Make sure you have the necessary rights to any content or files that you upload\b.*\bProhibited Use Policy\. ?Cancel I agree$/i;
+const MONEY_OR_TERMS = /terms of service|privacy policy|billing|subscription|payment|charge|credit|purchase|upgrade/i;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // A short, uneven pause between actions: a person does not click at machine speed.
 const pause = (min = 350, max = 900) => sleep(min + Math.floor(Math.random() * (max - min)));
 const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const squash = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+const word = text => new RegExp(`(^|\\s)${escapeRegex(text)}(\\s|$)`);
 
 function changed(what) {
   return new DriverError('error', `Flow page changed: ${what}`);
@@ -40,6 +46,11 @@ function classify(text, fallback = 'error') {
   if (REFUSED.test(message)) return new DriverError('refused', message);
   if (OWNER.test(message)) return new DriverError('needs_owner', message);
   return new DriverError(fallback, message || 'Flow did not make the picture.');
+}
+
+function isRightsNotice(text) {
+  const plain = squash(text).replace(/[\u2018\u2019]/g, "'");
+  return plain.length < 600 && RIGHTS_NOTICE.test(plain) && !MONEY_OR_TERMS.test(plain);
 }
 
 async function visible(locator, timeout = 0) {
@@ -56,6 +67,20 @@ async function need(locator, what, timeout = 15_000) {
   return locator.first();
 }
 
+/** One clock for a whole picture, so slow steps cannot add up past the helper's limit. */
+function clock(totalMs) {
+  const end = Date.now() + totalMs;
+  const left = () => end - Date.now();
+  return {
+    left,
+    /** At most `ms`, never more than what is left. */
+    upTo: ms => Math.max(1_000, Math.min(ms, left())),
+    need(ms, what) {
+      if (left() < ms) throw new DriverError('error', `Flow was too slow: no time left to ${what}.`);
+    },
+  };
+}
+
 // ---------- state kept between pictures ----------
 
 async function readState(ctx) {
@@ -68,7 +93,11 @@ async function readState(ctx) {
 
 async function writeState(ctx, state) {
   await fs.mkdir(ctx.dataDir, { recursive: true });
-  await fs.writeFile(path.join(ctx.dataDir, 'flow-state.json'), JSON.stringify(state, null, 2));
+  const uploads = Object.entries(state.uploads ?? {});
+  if (uploads.length > 400) state.uploads = Object.fromEntries(uploads.slice(-300));
+  const file = path.join(ctx.dataDir, 'flow-state.json');
+  await fs.writeFile(`${file}.new`, JSON.stringify(state, null, 2), { mode: 0o600 });
+  await fs.rename(`${file}.new`, file);
 }
 
 // ---------- is the page usable? ----------
@@ -76,23 +105,26 @@ async function writeState(ctx, state) {
 const accountButton = page => page.locator('[aria-label^="Google Account:"]');
 const startButton = page => page.locator('button[aria-label="Start generation"]');
 const settingsButton = page => page.locator('button[aria-label="Settings trigger"]');
+const libraryButton = page => page.locator('button[aria-label="Add ingredients to the prompt box"]');
+const librarySearch = page => page.getByRole('textbox', { name: 'Search assets' });
 const chips = page => page.locator('button[aria-label="Ingredient"]');
 const editor = page => page.locator('.ProseMirror[contenteditable="true"]');
+const settingsPanel = page => page.locator('.cdk-overlay-pane').filter({ hasText: /Generating will use/i });
 
-/** Things only the owner can answer. Returns a short text, or null when nothing is in the way. */
+/** Things only the owner can answer. Returns {state, note}, or null when nothing is in the way. */
 async function blocker(page) {
   if (/^https:\/\/accounts\.google\.com\//.test(page.url())) return { state: 'needs_sign_in', note: 'Google asks to sign in.' };
   const found = await page.evaluate(() => {
     const text = el => el.innerText.replace(/\s+/g, ' ').trim();
-    const dialogs = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].filter(d => d.offsetParent !== null || d.getClientRects().length).map(text);
+    const dialogs = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].filter(d => d.getClientRects().length).map(text);
     const frames = [...document.querySelectorAll('iframe')].filter(f => /recaptcha|captcha/i.test(f.src) && f.getBoundingClientRect().width > 100).length;
     return { dialogs, frames };
   }).catch(() => ({ dialogs: [], frames: 0 }));
   if (found.frames) return { state: 'needs_owner', note: 'Flow shows a "prove you are human" check. Solve it in the helper browser.' };
   for (const text of found.dialogs) {
-    if (/Rights to use this/i.test(text)) continue; // handled where pictures are uploaded
+    if (isRightsNotice(text)) continue; // handled where pictures are uploaded
     if (/unusual activity|suspicious|verify (it|that|you)|not a robot|captcha/i.test(text)) return { state: 'needs_owner', note: `Flow asks to check the account: ${text.slice(0, 200)}` };
-    if (/terms of service|privacy policy|i agree|accept/i.test(text)) return { state: 'needs_owner', note: `Flow shows terms to accept: ${text.slice(0, 200)}` };
+    if (/terms of service|privacy policy|i agree|accept/i.test(text)) return { state: 'needs_owner', note: `Flow shows a notice to accept: ${text.slice(0, 200)}` };
   }
   return null;
 }
@@ -129,31 +161,28 @@ export async function check(page, ctx) {
 
 // ---------- the project the helper works in ----------
 
-async function composerReady(page, timeout) {
-  return visible(startButton(page), timeout);
-}
-
-async function openProject(page, ctx) {
+async function openProject(page, ctx, time) {
   const state = await readState(ctx);
   if (state.projectUrl && PROJECT_URL.test(state.projectUrl)) {
-    await page.goto(state.projectUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-    if (await composerReady(page, 25_000)) return state;
+    await page.goto(state.projectUrl, { waitUntil: 'domcontentloaded', timeout: time.upTo(45_000) });
+    if (await visible(startButton(page), time.upTo(25_000))) return state;
     ctx.log('The saved Flow project did not open. Looking for it again.');
   }
+  time.need(120_000, 'open a Flow project');
   await page.goto(HOME, { waitUntil: 'domcontentloaded', timeout: 45_000 });
   await need(accountButton(page), 'the signed-in account button', 20_000);
   await skipTours(page);
   await (await need(page.getByRole('tab', { name: /Projects/ }), 'the Projects tab')).click();
   await pause();
   const existing = page.locator(`a[aria-label="Open project: ${PROJECT_NAME}"]`);
-  const reused = await visible(existing, 4_000);
+  const reused = await visible(existing, 8_000);
   if (reused) {
     await existing.first().click();
   } else {
     await (await need(page.getByRole('button', { name: /New project/ }), 'the New project button')).click();
   }
   await page.waitForURL(PROJECT_URL, { timeout: 30_000 }).catch(() => { throw changed('a project did not open'); });
-  if (!(await composerReady(page, 25_000))) throw changed('the project has no prompt box');
+  if (!(await visible(startButton(page), 25_000))) throw changed('the project has no prompt box');
   const projectUrl = page.url().match(PROJECT_URL)[0];
   if (!reused) {
     // A new project: give it a name the owner recognises. Failing to rename is harmless.
@@ -195,34 +224,75 @@ async function emptyComposer(page) {
   if (await chips(page).count()) throw changed('old reference pictures stayed in the prompt box');
 }
 
-async function choose(page, popover, { ratio, model }) {
-  const image = popover.getByRole('radio', { name: /Image\s*$/ });
-  await need(image, 'the Image / Video choice', 8_000);
-  if ((await image.first().getAttribute('aria-checked')) !== 'true') {
-    await image.first().click();
+async function openSettings(page) {
+  await (await need(settingsButton(page), 'the settings button of the prompt box')).click();
+  const panel = settingsPanel(page);
+  await need(panel, 'the settings panel', 8_000);
+  return panel;
+}
+
+async function closeSettings(page, panel) {
+  for (let i = 0; i < 3 && await visible(panel); i++) {
+    await page.keyboard.press('Escape');
     await pause();
   }
+  if (await visible(panel)) throw changed('the settings panel did not close');
+}
 
-  const aspect = await need(popover.locator('button[aria-label^="Aspect ratio:"]'), 'the picture shape button', 8_000);
+/** The price Flow shows, read twice so a number that is still changing is not trusted. */
+async function readCredits(panel) {
+  const read = async () => /Generating will use\s+([\d,.]+)\s+credits?/i.exec(squash(await panel.first().innerText()))?.[1];
+  let last = await read();
+  for (let i = 0; i < 4; i++) {
+    await sleep(500);
+    const now = await read();
+    if (now === last) return now;
+    last = now;
+  }
+  return undefined;
+}
+
+function mustBeFree(credits) {
+  if (credits === undefined) throw changed('the settings panel does not say what the picture costs');
+  if (Number(credits.replace(/[,.]/g, '')) !== 0) {
+    throw new DriverError('needs_owner', `Flow wants ${credits} credits for this picture. The helper only makes pictures that cost 0 credits.`);
+  }
+}
+
+async function isOn(radio) {
+  return (await radio.first().getAttribute('aria-checked').catch(() => null)) === 'true';
+}
+
+async function choose(page, panel, { ratio, model }) {
+  const image = panel.getByRole('radio', { name: /Image\s*$/ });
+  await need(image, 'the Image / Video choice', 8_000);
+  if (!(await isOn(image))) {
+    await image.first().click();
+    await pause();
+    if (!(await isOn(image))) throw changed('picture mode did not switch on');
+  }
+
+  const aspect = await need(panel.locator('button[aria-label^="Aspect ratio:"]'), 'the picture shape button', 8_000);
   if ((await aspect.getAttribute('aria-label')) !== `Aspect ratio: ${ratio}`) {
     await aspect.click();
     await pause();
-    const pattern = new RegExp(`(^|\\s)${escapeRegex(ratio)}(\\s|$)`);
-    let item = page.getByRole('menuitem', { name: pattern });
+    let item = page.getByRole('menuitem', { name: word(ratio) });
     if (!(await visible(item, 3_000))) item = page.locator('.cdk-overlay-pane').last().getByText(ratio, { exact: true });
     await (await need(item, `the shape ${ratio}`, 3_000)).click();
     await pause();
     if ((await aspect.getAttribute('aria-label')) !== `Aspect ratio: ${ratio}`) throw changed(`the shape did not change to ${ratio}`);
   }
 
-  const family = await need(popover.locator('button[aria-label="Select model family"]'), 'the model button', 8_000);
-  const holds = async () => new RegExp(`${escapeRegex(model)}(\\s|$)`).test(squash(await family.innerText()));
+  const family = await need(panel.locator('button[aria-label="Select model family"]'), 'the model button', 8_000);
+  // The button shows an emoji, the model name and an arrow icon; compare the name alone.
+  const holds = async () => squash((await family.innerText()).replace(/arrow_drop_down/g, ' ').replace(/[^\x20-\x7E]/g, ' ')) === model;
   if (!(await holds())) {
     await family.click();
     await pause();
-    const item = page.getByRole('menuitem', { name: new RegExp(`${escapeRegex(model)}\\s*$`) });
+    const item = page.getByRole('menuitem', { name: new RegExp(`(^|\\s)${escapeRegex(model)}\\s*$`) });
     if (!(await visible(item, 3_000))) {
       await page.keyboard.press('Escape');
+      await closeSettings(page, panel).catch(() => {});
       throw new DriverError('needs_owner', `Flow does not offer the model "${model}". Choose another one in Subcrew's Picture jobs settings.`);
     }
     await item.first().click();
@@ -231,38 +301,40 @@ async function choose(page, popover, { ratio, model }) {
   }
 
   // Some models have one size only, so "1k" may be missing. One picture at a time is a must.
-  const size = popover.getByRole('radio', { name: '1k', exact: true });
-  if (await visible(size, 1_500) && (await size.first().getAttribute('aria-checked')) !== 'true') {
+  const size = panel.getByRole('radio', { name: '1k', exact: true });
+  if (await visible(size, 1_500) && !(await isOn(size))) {
     await size.first().click();
     await pause();
   }
-  const one = await need(popover.getByRole('radio', { name: 'x1', exact: true }), 'the "x1" choice', 8_000);
-  if ((await one.getAttribute('aria-checked')) !== 'true') {
+  const one = await need(panel.getByRole('radio', { name: 'x1', exact: true }), 'the "x1" choice', 8_000);
+  if (!(await isOn(one))) {
     await one.click();
     await pause();
+    if (!(await isOn(one))) throw changed('the number of pictures did not change to one');
   }
-  if ((await one.getAttribute('aria-checked')) !== 'true') throw changed('the number of pictures did not change to one');
 }
 
 /** Picture mode, shape, model, one picture, and proof that it costs no credits. */
-async function settings(page, task) {
-  await (await need(settingsButton(page), 'the settings button of the prompt box')).click();
-  const popover = page.locator('.cdk-overlay-pane').filter({ hasText: /Generating will use/i });
-  await need(popover, 'the settings panel', 8_000);
-  await choose(page, popover, task);
-  const text = squash(await popover.first().innerText());
-  const credits = /Generating will use\s+([\d,.]+)\s+credits?/i.exec(text)?.[1];
-  for (let i = 0; i < 3 && await visible(popover); i++) {
-    await page.keyboard.press('Escape');
-    await pause();
-  }
-  if (await visible(popover)) throw changed('the settings panel did not close');
-  if (credits === undefined) throw changed('the settings panel does not say what the picture costs');
-  if (Number(credits.replace(/[,.]/g, '')) !== 0) {
-    throw new DriverError('needs_owner', `Flow wants ${credits} credits for this picture. The helper only makes pictures that cost 0 credits.`);
-  }
+async function settings(page, wanted) {
+  const panel = await openSettings(page);
+  await choose(page, panel, wanted);
+  const credits = await readCredits(panel);
+  await closeSettings(page, panel);
+  mustBeFree(credits);
+}
+
+/** The last look before Start, with the references and the text already in the box. */
+async function confirmFree(page, model) {
+  const panel = await openSettings(page);
+  const picture = await isOn(panel.getByRole('radio', { name: /Image\s*$/ }));
+  const single = await isOn(panel.getByRole('radio', { name: 'x1', exact: true }));
+  const credits = await readCredits(panel);
+  await closeSettings(page, panel);
+  if (!picture) throw changed('the prompt box left picture mode');
+  if (!single) throw changed('the prompt box no longer makes one picture');
+  mustBeFree(credits);
   const pill = squash(await settingsButton(page).first().innerText());
-  if (/video/i.test(pill) || !pill.includes(task.model) || !/\bx1\b/.test(pill)) throw changed(`the prompt box shows "${pill}" after choosing the settings`);
+  if (/video/i.test(pill) || !word(model).test(pill) || !/(^|\s)x1(\s|$)/.test(pill)) throw changed(`the prompt box shows "${pill}" before starting`);
 }
 
 // ---------- reference pictures ----------
@@ -274,8 +346,14 @@ function sha256(bytes) {
 async function agreeToRights(page, ctx) {
   const dialog = page.getByRole('dialog').filter({ hasText: /Rights to use this/i });
   if (!(await visible(dialog, 6_000))) return;
+  const text = squash(await dialog.first().innerText());
+  const cancel = () => dialog.getByRole('button', { name: 'Cancel', exact: true }).first().click().catch(() => {});
+  if (!isRightsNotice(text)) {
+    await cancel();
+    throw new DriverError('needs_owner', `Flow shows an upload notice the helper does not know: ${text.slice(0, 300)}`);
+  }
   if (!ctx.acceptUploadRights) {
-    await dialog.getByRole('button', { name: 'Cancel' }).first().click().catch(() => {});
+    await cancel();
     throw new DriverError('needs_owner', 'Flow asks to confirm the rights to the uploaded reference picture. Switch on "Agree to Flow\'s upload notice" in Subcrew (Settings, Picture jobs) to let the helper agree for you.');
   }
   await pause();
@@ -284,9 +362,8 @@ async function agreeToRights(page, ctx) {
 }
 
 async function pickAsset(page, name, timeout) {
-  const search = page.getByRole('textbox', { name: 'Search assets' });
-  if (!(await visible(search, 3_000))) return false;
-  await search.first().fill(name);
+  if (!(await visible(librarySearch(page), 3_000))) return false;
+  await librarySearch(page).first().fill(name);
   const option = page.getByRole('listbox', { name: 'Asset list' }).getByRole('option').filter({ hasText: name });
   if (!(await visible(option, timeout))) return false;
   await option.first().click();
@@ -295,63 +372,72 @@ async function pickAsset(page, name, timeout) {
   return true;
 }
 
-async function addReference(page, reference, index, state, ctx) {
+async function uploadFailure(page) {
+  const texts = await page.evaluate(() => [...document.querySelectorAll('[role=alert],.mat-mdc-snack-bar-container')]
+    .map(el => el.innerText.replace(/\s+/g, ' ').trim()).filter(Boolean)).catch(() => []);
+  return texts.find(text => FAILED.test(text) || REFUSED.test(text) || LIMIT.test(text)) ?? null;
+}
+
+async function addReference(page, reference, index, state, ctx, time) {
+  time.need(150_000, 'add the reference pictures and make the picture');
   const bytes = await fs.readFile(reference.path);
   const hash = sha256(bytes);
   const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[reference.mediaType] ?? 'png';
   const name = `subcrew-${hash.slice(0, 16)}`;
   const before = await chips(page).count();
-  const added = () => chips(page).count().then(count => count > before);
+  const added = async () => (await chips(page).count()) > before;
 
-  await (await need(page.locator('button[aria-label="Add ingredients to the prompt box"]'), 'the add-reference button')).click();
+  await (await need(libraryButton(page), 'the add-reference button')).click();
   await need(page.getByRole('button', { name: /Upload media/ }), 'the Upload media button', 8_000);
   await pause();
 
   // A picture uploaded to this project before is taken from its library instead of being sent again.
-  let done = Boolean(state.uploads?.[hash]) && await pickAsset(page, name, 5_000);
-  if (!done) {
+  let uploadedNow = false;
+  if (!(state.uploads?.[hash] && await pickAsset(page, name, 5_000))) {
     const folder = path.join(ctx.dataDir, 'uploads');
     await fs.mkdir(folder, { recursive: true });
     const file = path.join(folder, `${name}.${extension}`);
-    await fs.writeFile(file, bytes);
+    await fs.writeFile(file, bytes, { mode: 0o600 });
     try {
-      const [chooser] = await Promise.all([
-        page.waitForEvent('filechooser', { timeout: 15_000 }),
-        page.getByRole('button', { name: /Upload media/ }).first().click(),
-      ]);
+      const waiting = page.waitForEvent('filechooser', { timeout: 15_000 });
+      waiting.catch(() => {}); // a failed click below must not leave this rejection unhandled
+      await page.getByRole('button', { name: /Upload media/ }).first().click();
+      const chooser = await waiting.catch(() => { throw changed('the Upload media button did not ask for a file'); });
       await chooser.setFiles(file);
       await agreeToRights(page, ctx);
+      uploadedNow = true;
       // Flow either puts the upload straight into the prompt box or lists it in the library first.
-      const deadline = Date.now() + 90_000;
-      while (Date.now() < deadline && !(await added())) {
+      const until = Date.now() + time.upTo(60_000);
+      let closedFor = 0;
+      let reopened = 0;
+      while (Date.now() < until && !(await added())) {
         const failure = await uploadFailure(page);
         if (failure) throw classify(`Flow could not take the reference picture: ${failure}`);
-        if (await pickAsset(page, name, 1_500)) break;
-        if (!(await visible(page.getByRole('textbox', { name: 'Search assets' }))) && !(await added())) {
+        if (await visible(librarySearch(page))) {
+          closedFor = 0;
+          if (await pickAsset(page, name, 1_500)) break;
+        } else if (++closedFor >= 3 && reopened < 2) {
           // The upload closed the library without adding the picture: open it again and pick the upload.
-          await page.locator('button[aria-label="Add ingredients to the prompt box"]').first().click().catch(() => {});
+          reopened++;
+          closedFor = 0;
+          await libraryButton(page).first().click().catch(() => {});
         }
         await sleep(1_000);
       }
     } finally {
       await fs.rm(file, { force: true });
     }
-    state.uploads = { ...state.uploads, [hash]: { name, at: new Date().toISOString() } };
-    await writeState(ctx, state);
-    done = true;
   }
 
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline && !(await added())) await sleep(500);
+  const until = Date.now() + time.upTo(15_000);
+  while (Date.now() < until && !(await added())) await sleep(500);
   if (!(await added())) throw changed(`reference picture ${index + 1} did not appear in the prompt box`);
-  if (await visible(page.getByRole('textbox', { name: 'Search assets' }))) await page.keyboard.press('Escape');
+  if (uploadedNow) {
+    state.uploads = { ...state.uploads, [hash]: { name, at: new Date().toISOString() } };
+    await writeState(ctx, state);
+  }
+  if (await visible(librarySearch(page))) await page.keyboard.press('Escape');
   await pause();
-}
-
-async function uploadFailure(page) {
-  const texts = await page.evaluate(() => [...document.querySelectorAll('[role=alert],.mat-mdc-snack-bar-container')]
-    .map(el => el.innerText.replace(/\s+/g, ' ').trim()).filter(Boolean)).catch(() => []);
-  return texts.find(text => FAILED.test(text) || REFUSED.test(text) || LIMIT.test(text)) ?? null;
 }
 
 // ---------- making the picture ----------
@@ -422,19 +508,19 @@ function mediaTypeOf(bytes) {
 }
 
 /** Flow's own Download button, "Original size". The file lands in the helper's folder, not in Downloads. */
-async function downloadOriginal(page, projectUrl, mediaId, ctx) {
+async function downloadOriginal(page, projectUrl, mediaId, ctx, time) {
   const folder = path.join(ctx.dataDir, 'downloads');
   await fs.rm(folder, { recursive: true, force: true });
   await fs.mkdir(folder, { recursive: true });
   const session = await page.context().browser().newBrowserCDPSession();
   try {
     await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder, eventsEnabled: true });
-    await page.goto(`${projectUrl}/edit/${mediaId}`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-    await (await need(page.locator('button[aria-label="Download media"]'), 'the Download button', 25_000)).click();
+    await page.goto(`${projectUrl}/edit/${mediaId}`, { waitUntil: 'domcontentloaded', timeout: time.upTo(30_000) });
+    await (await need(page.locator('button[aria-label="Download media"]'), 'the Download button', time.upTo(20_000))).click();
     await pause();
     await (await need(page.getByRole('menuitem', { name: /Original size/i }), 'the "Original size" download', 5_000)).click();
-    const deadline = Date.now() + 45_000;
-    while (Date.now() < deadline) {
+    const until = Date.now() + time.upTo(40_000);
+    while (Date.now() < until) {
       await sleep(500);
       const files = (await fs.readdir(folder)).filter(name => !/\.(crdownload|tmp)$/i.test(name));
       if (!files.length) continue;
@@ -453,9 +539,10 @@ async function downloadOriginal(page, projectUrl, mediaId, ctx) {
 
 /** Second way: the same picture address the page shows, at full size. Smaller file, same picture. */
 async function fetchFullSize(page, src) {
-  const full = src.replace(/=[^=/]*$/, '') + '=s0';
+  // Flow's own picture addresses end in a size ("=s512-rw"); "=s0" is the full size. Other addresses stay as they are.
+  const full = /^https:\/\/flow\.google\.com\/asb\/[^?#]+=[a-z0-9-]+$/i.test(src) ? src.replace(/=[a-z0-9-]+$/i, '=s0') : src;
   const base64 = await page.evaluate(async address => {
-    const response = await fetch(address);
+    const response = await fetch(address, { signal: AbortSignal.timeout(20_000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     let binary = '';
@@ -466,13 +553,14 @@ async function fetchFullSize(page, src) {
 }
 
 export async function generate(page, task, context) {
-  const ctx = { ...context, acceptUploadRights: task.acceptUploadRights ?? context.acceptUploadRights ?? false };
+  const ctx = { ...context, acceptUploadRights: task.acceptUploadRights === true };
+  const time = clock((task.timeoutMs ?? 300_000) - 10_000);
   const ratio = task.aspectRatio || '1:1';
   const model = task.model || DEFAULT_MODEL;
   if (!RATIOS.includes(ratio)) throw new DriverError('error', `Flow has no picture shape ${ratio}. It has: ${RATIOS.join(', ')}.`);
   if (!squash(task.prompt)) throw new DriverError('error', 'The picture has no description.');
 
-  const state = await openProject(page, ctx);
+  const state = await openProject(page, ctx, time);
   const projectUrl = state.projectUrl;
   await skipTours(page);
   const blocked = await blocker(page);
@@ -484,26 +572,28 @@ export async function generate(page, task, context) {
   await settings(page, { ratio, model });
 
   const references = task.references ?? [];
-  for (let i = 0; i < references.length; i++) await addReference(page, references[i], i, state, ctx);
+  for (let i = 0; i < references.length; i++) await addReference(page, references[i], i, state, ctx, time);
   if ((await chips(page).count()) !== references.length) throw changed('the prompt box holds a different number of reference pictures than asked');
 
   await typePrompt(page, task.prompt);
+  // Checked again with everything in the box: references or a page reset must not change the price or the mode.
+  await confirmFree(page, model);
   const start = await need(startButton(page), 'the Start button');
-  const deadline = Date.now() + 8_000;
-  while (Date.now() < deadline && !(await start.isEnabled())) await sleep(300);
+  const until = Date.now() + 8_000;
+  while (Date.now() < until && !(await start.isEnabled())) await sleep(300);
   if (!(await start.isEnabled())) throw changed('the Start button stayed off');
 
+  time.need(100_000, 'make and save the picture');
   const known = new Set((await look(page)).media.map(item => item.id));
   await pause();
   await start.click();
   ctx.log('Asked Flow for the picture.');
-  // Leave time inside the helper's overall limit for saving the picture afterwards.
-  const patience = Math.max(60_000, Math.min(150_000, (task.timeoutMs ?? 300_000) - 120_000));
-  const picture = await waitForPicture(page, known, patience, ctx);
+  // Keep time for saving the picture afterwards.
+  const picture = await waitForPicture(page, known, Math.max(40_000, Math.min(150_000, time.left() - 45_000)), ctx);
 
   let bytes = null;
   try {
-    bytes = await downloadOriginal(page, projectUrl, picture.id, ctx);
+    bytes = await downloadOriginal(page, projectUrl, picture.id, ctx, time);
   } catch (err) {
     ctx.log(`Flow's Download button did not work (${squash(err.message).slice(0, 120)}); taking the picture from the page instead.`);
   }
@@ -516,7 +606,7 @@ export async function generate(page, task, context) {
   }
   const mediaType = mediaTypeOf(bytes);
   if (!mediaType || bytes.length < 5_000) throw new DriverError('error', 'Flow made the picture, but the saved file is not a picture.');
-  await page.goto(projectUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 }).catch(() => {});
+  await page.goto(projectUrl, { waitUntil: 'domcontentloaded', timeout: time.upTo(20_000) }).catch(() => {});
   return { bytes, mediaType };
 }
 
