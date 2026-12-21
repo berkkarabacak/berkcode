@@ -109,7 +109,8 @@ const startButton = page => page.locator('button[aria-label="Start generation"]'
 const settingsButton = page => page.locator('button[aria-label="Settings trigger"]');
 const libraryButton = page => page.locator('button[aria-label="Add ingredients to the prompt box"]');
 const librarySearch = page => page.getByRole('textbox', { name: 'Search assets' });
-const chips = page => page.locator('button[aria-label="Ingredient"]');
+// Only the ones in the prompt box: finished pictures in the list show their references with the same button.
+const chips = page => page.locator('flow-prompt-box button[aria-label="Ingredient"]');
 const editor = page => page.locator('.ProseMirror[contenteditable="true"]');
 const settingsPanel = page => page.locator('.cdk-overlay-pane').filter({ hasText: /Generating will use/i });
 
