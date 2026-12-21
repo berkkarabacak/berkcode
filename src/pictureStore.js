@@ -94,14 +94,17 @@ export function reference(id) {
   if (!r || (r.expires_at <= now() && !inUse(id))) missing();
   return r;
 }
+export function checkDimensions({ width, height }) {
+  if (width > 8192 || height > 8192 || width * height > 40_000_000) {
+    problem(400, 'too_large_dimensions', 'Use at most 8192 pixels per side and 40 megapixels.');
+  }
+}
 export function upload(data, type) {
   if (!Object.hasOwn(TYPES, type)) problem(415, 'unsupported_type', 'Send a PNG, JPEG or WebP image.');
   if (data?.length > MAX_REFERENCE) problem(413, 'too_large', 'Use an image of at most 10 MB.');
   const info = inspectImage(data);
   if (info?.media_type !== type) problem(400, 'not_an_image', 'The bytes must match the image type.');
-  if (info.width > 8192 || info.height > 8192 || info.width * info.height > 40_000_000) {
-    problem(400, 'too_large_dimensions', 'Use at most 8192 pixels per side and 40 megapixels.');
-  }
+  checkDimensions(info);
   const old = db.prepare('SELECT * FROM picture_references WHERE sha256=?').get(info.sha256);
   const r = { reference_id: old?.reference_id ?? identifier('ref_'), ...info, expires_at: expires(7) };
   writeFile(referencePath(r), data);
@@ -137,13 +140,13 @@ const errorMessages = {
   reference_missing: 'A reference is missing.',
 };
 export const providerText = text => typeof text === 'string' ? redact(text).trim().slice(0, 300) : '';
-export function jobView({ job_id, body_hash, queued_at, ...job }) {
+export function jobView({ job_id, body_hash, queued_at, via, ...job }) {
   const frames = framesOf(job_id).map(({ frame_id, position, prompt, refs, job_id, ...frame }) => ({
     frame_id, index: position, ...frame,
     message: frame.error ? [errorMessages[frame.error], providerText(frame.message)].filter(Boolean).join(' ') : null,
     image_url: frame.status === 'done' ? `/api/v1/images/jobs/${job_id}/frames/${frame_id}` : null,
   }));
-  return { job_id, ...job, metered_usage: false, frames_total: frames.length,
+  return { job_id, ...job, ...(via && { via }), metered_usage: false, frames_total: frames.length,
     frames_done: frames.filter(f => f.status === 'done').length,
     frames_failed: frames.filter(f => f.status === 'failed').length, frames };
 }
@@ -188,13 +191,13 @@ export function existing(request) {
 }
 
 const touch = id => db.prepare('UPDATE picture_references SET expires_at=? WHERE reference_id=?').run(expires(7), id);
-export function createJob(request, provider) {
+export function createJob(request, provider, via = null) {
   const job_id = identifier('img_');
   const { client_job_id, body_hash, aspect_ratio, frames } = request;
   const created_at = now();
   transaction(() => {
-    db.prepare(`INSERT INTO picture_jobs(job_id,client_job_id,body_hash,provider,aspect_ratio,created_at,queued_at)
-      VALUES (?,?,?,?,?,?,?)`).run(job_id, client_job_id, body_hash, provider, aspect_ratio ?? null, created_at, created_at);
+    db.prepare(`INSERT INTO picture_jobs(job_id,client_job_id,body_hash,provider,via,aspect_ratio,created_at,queued_at)
+      VALUES (?,?,?,?,?,?,?,?)`).run(job_id, client_job_id, body_hash, provider, via, aspect_ratio ?? null, created_at, created_at);
     const insert = db.prepare('INSERT INTO picture_frames(job_id,frame_id,position,prompt,refs) VALUES (?,?,?,?,?)');
     for (const [i, f] of frames.entries()) {
       for (const ref of f.references) {
@@ -312,6 +315,8 @@ export function removeJob(id) {
 export function sweepPictures(at = now()) {
   // Also discard impossible legacy holds (including dates supplied by a model) at startup.
   const atMs = Date.parse(at);
+  db.prepare('DELETE FROM flow_usage WHERE made_ms<=?').run(atMs - DAY);
+  db.prepare('DELETE FROM flow_reports WHERE created_at<=?').run(new Date(atMs - 7 * DAY).toISOString());
   db.prepare('DELETE FROM picture_holds WHERE until_ms<=? OR until_ms>?').run(atMs, atMs + DAY);
   for (const { job_id } of db.prepare(`SELECT DISTINCT job_id FROM picture_originals
     WHERE job_id NOT IN (SELECT job_id FROM picture_jobs WHERE status='running')`).all()) cleanOriginals(job_id);

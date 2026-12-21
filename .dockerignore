@@ -1,6 +1,7 @@
 # Never in the image: personal data, keys, downloads made by start.bat, and things only needed for development.
 .git
 node_modules
+flow-helper/node_modules
 data
 projects
 runtime

@@ -1,3 +1,4 @@
+import { mountWorkers } from './flowApi.js';
 import express from 'express';
 import { hideAgentLinkKey } from './redact.js';
 import { imageVersion, requireBrowser, requireOwner } from './auth.js';
@@ -47,7 +48,8 @@ async function submit(req, res) {
     requireOn();
     job = existing(request);
     if (!job) {
-      const queued = createJob(request, chooseProvider(request.provider, providers));
+      const provider = chooseProvider(request.provider, providers);
+      const queued = createJob(request, provider, providers.find(p => p.id === provider)?.via);
       send(res, queued, 202);
       wakePictures();
       return;
@@ -67,12 +69,14 @@ export function mountPictureApi(app) {
   app.use(base, (req, res, next) => {
     res.set({ 'Cache-Control': 'no-store', 'X-API-Version': imageVersion.api_version });
     if (!req.accessToken && !req.oauthGrant && req.session?.role !== 'owner') problem(403, 'forbidden', 'Only Owners can use picture jobs.');
-    if (req.method !== 'GET' && req.oauthGrant && !hasWriteScope(req.oauthGrant.scope)) {
+    const workers = /^\/workers(?:\/|$)/i.test(req.path);
+    if ((workers || req.method !== 'GET') && req.oauthGrant && !hasWriteScope(req.oauthGrant.scope)) {
       problem(403, 'read_only', 'This connection can only view picture jobs.');
     }
-    if (req.method !== 'GET' || !/^\/capabilities\/?$/i.test(req.path)) requireOn();
+    if (!workers && (req.method !== 'GET' || !/^\/capabilities\/?$/i.test(req.path))) requireOn();
     next();
   });
+  mountWorkers(app, base + '/workers', send);
   app.get(base + '/capabilities', async (req, res) => send(res, await capabilities()));
   app.post(base + '/references', (req, res, next) => {
     req.pictureType = req.get('Content-Type')?.split(';')[0].trim().toLowerCase();

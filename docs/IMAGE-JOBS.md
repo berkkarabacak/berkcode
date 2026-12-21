@@ -1,12 +1,12 @@
 # Picture jobs (API images-v1)
 
-Subcrew makes pictures for another app with the picture tools included in the owner's subscriptions: ChatGPT (Codex signed in with a ChatGPT plan) and, once switched on, Google (Antigravity with a Google AI plan). It never uses an API key, a paid agent (OpenAI API, Claude, OpenRouter) or a stand-in. When the included allowance runs out, jobs stop and say so.
+Subcrew makes pictures for another app with the picture tools included in the owner's subscriptions: ChatGPT (Codex signed in with a ChatGPT plan) and, once switched on, Google (the Flow helper on an owner laptop or Antigravity with a Google AI plan). It never uses an API key, a paid agent (OpenAI API, Claude, OpenRouter) or a stand-in. When the included allowance runs out, jobs stop and say so.
 
 Base: `<Subcrew address>/api/v1/images`. JSON, snake_case. Every answer has `api_version: "images-v1"`. Errors: `{"error":"<code>","message":"<plain words>", ...details}`. Times: ISO 8601 UTC.
 
 Auth: `Authorization: Bearer <token>`. Allowed: a script token an Owner makes under Settings → Claude Code, or an app grant with "Make changes". The secret at the end of an [Agent link](AGENT-LINKS.md) works as a script token. Keep it private and do not send customer photos. Write access lets the app spend the subscription's picture allowance. A read-only grant may only GET (403 `read_only`). Members and guests get 403. All other /api/v1 routes stay read-only. Only owners see `picture_jobs` counts in compact `/api/v1/status` and MCP `status`.
 
-Switch: Settings → Picture jobs (off by default). While off, every route except GET /capabilities answers 503 `picture_jobs_off`.
+Switch: Settings → Picture jobs (off by default). While off, job and reference routes answer 503 `picture_jobs_off`. Capabilities and helper management remain available. Worker routes require write access even for GET.
 
 ## GET /capabilities
 ```json
@@ -20,7 +20,9 @@ Switch: Settings → Picture jobs (off by default). While off, every route excep
   "reference_types":["image/png","image/jpeg","image/webp"],"frames_per_session":4,"sessions_at_once":1,
   "frames_per_day":100,"frames_today":12,"retention_hours":168}}
 ```
-`unavailable_reason` is one of: `switched_off`, `out_of_usage`, `reserve`, `not_signed_in`, `app_paused`. Subcrew shares the Codex sign-in and usage check for up to 60 seconds per account. Picture holds take effect immediately.
+`unavailable_reason` is one of: `switched_off`, `out_of_usage`, `reserve`, `not_signed_in`, `app_paused`, `helper_offline`, `helper_needs_owner` or `daily_cap`. Subcrew shares the Codex sign-in and usage check for up to 60 seconds per account. Picture holds take effect immediately.
+
+For Google, a ready [Flow helper](FLOW-HELPER.md) takes priority. Capabilities report `"via":"flow_helper"` and `frames_left_today` for the rolling 24-hour limit. A hold reports `out_of_usage` and `available_again_at`. Each job keeps both provider and route, including on retry. The separate Allow Google switch permits Antigravity when Flow is unavailable.
 
 ## References
 - `POST /references`: the raw image bytes, `Content-Type: image/png|image/jpeg|image/webp`, at most 10 MB, 8192 pixels per side and 40 megapixels (40,000,000 pixels) total. Answers 201 `{"reference_id":"ref_…","media_type":"image/jpeg","bytes":182733,"width":1080,"height":1350,"sha256":"…","expires_at":"…"}`. The same bytes again answer 200 with the same id. Errors: 413 `too_large`, 415 `unsupported_type`, 400 `not_an_image`, 400 `too_large_dimensions`.
@@ -69,7 +71,7 @@ Optional `?wait_seconds=0..60` returns early when anything changes.
   - `failed`: none done;
   - `stopped`: see `stop_reason`; frames that did not run are `not_run`;
   - `cancelled`.
-- `stop_reason`: `allowance_exhausted` (with `available_again_at` when known), `daily_cap`, `no_image_provider`, `picture_jobs_off`.
+- `stop_reason`: `allowance_exhausted` (with `available_again_at` when known), `daily_cap`, `no_image_provider`, `picture_jobs_off`, `picture_flow_off` (only Allow Flow helpers was switched off).
 - Frame `status`: `queued`, `running`, `done`, `failed` or `not_run`.
 - For each frame `error`, `message` contains a fixed explanation and up to 300 characters of redacted provider text.
   - `refused` for a content refusal. Subcrew does not retry it automatically, including after a restart.
@@ -95,11 +97,13 @@ Each scheduled session is a batch. Each frame gets a fresh turn. Subcrew checks 
 
 Picture turns disable the shell, image viewer, web search, hooks, local automation, subagents, goals, sleep, model lookup, tool suggestions and sign-in prompts. They have no MCP servers, shared MCP connections, automatic installation of skill MCP dependencies, memories or external memory imports. Remote plugins and plugin sharing are disabled. The existing Codex restrictions on apps, connectors, plugins, desktop and browser access also apply.
 
-**Google.** Keep Allow Google off pending verification. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) can allow workspace reads and writes without prompting the [ACP client](https://antigravity.google/docs/ide/extensions/acp/). Subcrew supplies no terminal or file system client tools, disables default customizations and passes per-session denials for file reads and writes, commands, unsandboxed actions, URL access and MCP. Only the image generator can receive one-time approval. The CLI accepts these rules, but enforcement for built-in reads and directory listings has not been verified in a live Google session.
+**Google Flow helper.** Settings → Picture jobs → Google Flow helper defaults off. A laptop leases one frame at a time through [the worker API](FLOW-HELPER.md) under `/api/v1/images/workers`. Only use made-up faces or your own photos. The rolling cap defaults to 100 and hand-outs are at least 45 seconds apart by default. The shared daily cap applies, and the weekly reserve is skipped. A helper asking for human attention returns its frame to the queue. Changing a Flow setting or restarting the helper ends its ten-minute pause early. A limit stops the job and holds Flow for six hours unless the helper specifies another duration, capped at 24 hours. The hold survives toggling the switch.
+
+**Google Antigravity.** Keep Allow Google off pending verification. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) can allow workspace reads and writes without prompting the [ACP client](https://antigravity.google/docs/ide/extensions/acp/). Subcrew supplies no terminal or file system client tools, disables default customizations and passes per-session denials for file reads and writes, commands, unsandboxed actions, URL access and MCP. Only the image generator can receive one-time approval. The CLI accepts these rules, but enforcement for built-in reads and directory listings has not been verified in a live Google session.
 
 ## Allowance rules
-- Before every session Subcrew checks four things: the switch is on, the provider is available, its usage left (weekly) is at least the reserve, and the frames made today are under the daily cap. If one fails, the job stops with `stop_reason`.
-- A picture tool limit stops the job with `allowance_exhausted` and places a picture-only hold on that provider for 60 minutes when reported by the worker. Subcrew ignores reset times in model replies. A structured tool or provider reset can set a different duration. Every picture hold is capped at 24 hours. Turning Picture jobs off clears picture holds. Turning it back on leaves stopped jobs stopped. Capabilities report `out_of_usage` and `available_again_at`. Coding can continue.
+- Before every Codex or Antigravity session Subcrew checks four things: the switch is on, the provider is available, its usage left (weekly) is at least the reserve, and the frames made today are under the daily cap. If one fails, the job stops with `stop_reason`.
+- A picture tool limit stops the job with `allowance_exhausted` and places a picture-only hold on that provider for 60 minutes when reported by the worker. Subcrew ignores reset times in model replies. A structured tool or provider reset can set a different duration. Every picture hold is capped at 24 hours. Turning Picture jobs off clears Codex and Antigravity picture holds. Turning it back on leaves stopped jobs stopped. Capabilities report `out_of_usage` and `available_again_at`. Coding can continue.
 - Only a Codex session usage limit can rest the ChatGPT account. The same reset and backoff rules apply as for coding sessions.
 - Subcrew never resumes a stopped job by itself and never moves it to another agent or a paid one. Call retry later.
 - `metered_usage` is always false. Subcrew refuses to run rather than use an API key.

@@ -1,3 +1,5 @@
+import { cleanup, fail, finish, markDone, prepare, settle } from './pictureFrames.js';
+import { maintainFlow } from './flowQueue.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, now, transaction } from './db.js';
@@ -6,49 +8,13 @@ import { endRestBackOff, restAccount } from './accounts.js';
 import { pictureReport } from './agents/pictureEvents.js';
 import { redact } from './redact.js';
 import {
-  changes, checkDirectory, cleanOriginals, folderOf, framesOf, framesToday, inspectImage, jobById, readThreadImage,
-  outputPath, pictureStatus, problem, providerText, readFile, referencePaths, removeJob, requireJob, sweepPictures, today, TYPES, writeFile,
+  changes, cleanOriginals, folderOf, framesOf, framesToday, inspectImage, jobById, readThreadImage,
+  outputPath, pictureStatus, problem, readFile, removeJob, requireJob, sweepPictures, TYPES, writeFile,
 } from './pictureStore.js';
 import { endActivity, holdPictures, inspectProvider, nextDay, pictureHold, providerOrder, runPicture, sessionContext } from './pictureProviders.js';
 
 const active = new Map();
 const pending = () => db.prepare("SELECT * FROM picture_jobs WHERE status IN ('queued','running') ORDER BY queued_at,rowid").all();
-function cleanup(job) {
-  try {
-    checkDirectory(folderOf(job.job_id));
-    fs.rmSync(path.join(folderOf(job.job_id), 'in'), { force: true, recursive: true });
-  } catch (err) {
-    console.error('Picture reference cleanup:', redact(err.message));
-  }
-}
-
-function finish(job, status, reason = null, again = null) {
-  const end = now();
-  const expires = new Date(Date.parse(end) + getSetting('picture_days') * 86400_000).toISOString();
-  db.prepare(`UPDATE picture_frames SET status='not_run' WHERE job_id=? AND status IN ('queued','running')`).run(job.job_id);
-  db.prepare(`UPDATE picture_jobs SET status=?,stop_reason=?,available_again_at=?,finished_at=?,expires_at=? WHERE job_id=?`)
-    .run(status, reason, again, end, expires, job.job_id);
-}
-function settle(job) {
-  const frames = framesOf(job.job_id);
-  if (frames.some(f => f.status === 'queued')) return;
-  const done = frames.filter(f => f.status === 'done').length;
-  finish(job, done === frames.length ? 'done' : done ? 'partial' : 'failed');
-}
-function fail(f, error, message) {
-  db.prepare("UPDATE picture_frames SET status='failed',error=?,message=?,finished_at=? WHERE job_id=? AND frame_id=?")
-    .run(error, providerText(message) || null, now(), f.job_id, f.frame_id);
-}
-function markDone(f, info) {
-  db.prepare(`UPDATE picture_frames SET status='done',media_type=?,bytes=?,width=?,height=?,sha256=?,finished_at=?
-    WHERE job_id=? AND frame_id=?`).run(info.media_type, info.bytes, info.width, info.height, info.sha256, now(), f.job_id, f.frame_id);
-  db.prepare('INSERT INTO picture_usage VALUES (?,1) ON CONFLICT(day) DO UPDATE SET frames=frames+1').run(today());
-}
-const suffixes = [...Object.values(TYPES), 'refused.txt', 'limit.txt', 'error.txt'];
-function clearOutput(f) {
-  for (const suffix of suffixes) fs.rmSync(outputPath(f, suffix), { force: true });
-}
-
 function collect(frame, result) {
   if (result.invalidPaths) return null;
   let bytes;
@@ -154,26 +120,6 @@ async function execute(ctx) {
   }
 }
 
-function prepare(job, count) {
-  checkDirectory(path.join(folderOf(job.job_id), 'out'));
-  const copies = new Map();
-  const batch = [];
-  for (const f of framesOf(job.job_id)) {
-    if (f.status !== 'queued') continue;
-    const { paths, error, wait } = referencePaths(f, copies);
-    // Allow a dependency to finish, including its second attempt, before starting its consumer.
-    if (wait) break;
-    if (error) {
-      fail(f, error);
-      continue;
-    }
-    clearOutput(f);
-    batch.push({ ...f, paths, attempts: f.attempts + 1 });
-    if (batch.length >= count) break;
-  }
-  return batch;
-}
-
 function claim(id, { account, login, info }) {
   const job = jobById(id);
   if (!job || !['queued','running'].includes(job.status) || active.has(id) || closing) return;
@@ -210,9 +156,9 @@ async function dispatch(provider) {
     for (const job of pending()) {
       if (closing || count() >= getSetting('picture_parallel')) break;
       const id = job.job_id;
-      if (job.provider !== provider || active.has(id)) continue;
+      if (job.via || job.provider !== provider || active.has(id)) continue;
       if (framesToday() < getSetting('picture_daily') && framesToday() + pictureStatus().running_frames >= getSetting('picture_daily')) break;
-      const choice = await inspectProvider(provider);
+      const choice = await inspectProvider(provider, { localOnly: true });
       if (closing) break;
       // Serialize the last pause check and the running row with pause-new-work.
       let ctx;
@@ -233,6 +179,7 @@ async function dispatch(provider) {
 }
 export function wakePictures() {
   if (closing || !getSetting('picture_jobs')) return;
+  maintainFlow();
   for (const provider of providerOrder()) dispatch(provider).catch(err => console.error('Picture queue:', redact(err.message)));
 }
 export async function cancelJob(id, remove = false, reason = 'stopped') {
@@ -262,13 +209,13 @@ export function retryJob(id) {
 
 export function pictureSettingsChanged() {
   if (!getSetting('picture_jobs')) {
-    db.exec('DELETE FROM picture_holds');
+    db.exec("DELETE FROM picture_holds WHERE provider<>'flow_helper'");
     for (const job of pending()) cancelJob(job.job_id, false, 'picture_jobs_off').catch(console.error);
   } else wakePictures();
 }
 export function recoverPictures() {
   for (const job of pending()) {
-    if (job.status !== 'running') continue;
+    if (job.via || job.status !== 'running') continue;
     const batch = framesOf(job.job_id).filter(f => f.status === 'running');
     transaction(() => {
       let again;
