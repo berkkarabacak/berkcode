@@ -172,7 +172,7 @@ export function oauthGrantOf(token, resource) {
   if (!grant.last_used || Date.now() - Date.parse(grant.last_used) > 60_000) {
     db.prepare('UPDATE oauth_grants SET last_used = ? WHERE id = ?').run(now(), grant.id);
   }
-  return grant;
+  return { ...grant, created_by: maker };
 }
 
 export function revokeOAuthToken(client, { token }) {

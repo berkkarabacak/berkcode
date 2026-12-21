@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
+import { agentLinkRequest, imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
@@ -21,7 +21,7 @@ import { db, backupDatabaseIfDue, transaction } from './db.js';
 import { attributionFields, attributionText, requestAttribution, COMPUTER_ATTRIBUTION } from './attribution.js';
 import { bus, emit } from './events.js';
 import { githubTokenStatus, forgetGitHubAccount, cloneGitHubProject, prepareGitHubUndo, saveToGitHub, publishGitHubProject } from './github.js';
-import { redact } from './redact.js';
+import { hideAgentLinkKey, redact } from './redact.js';
 import { getSetting, setSetting, saveClaudeChoice, migrateSonnetDefault, pausedSince, publicSettings, DEFAULTS, SIGN_IN_SETTINGS } from './settings.js';
 import { acceptsAntigravityEffort, paidAgentStatus, validateTaskLevels } from './taskLevels.js';
 import { importKeyFile } from './keyfile.js';
@@ -118,6 +118,7 @@ app.use((req, res, next) => {
   if (!acceptsHost(host)) return res.status(403).send('Forbidden');
   next();
 });
+app.use(agentLinkRequest);
 app.use('/api', (req, res, next) => {
   const origin = req.get('origin');
   if (origin && !acceptsOrigin(origin)) return res.status(403).json(imagePath(req.originalUrl)
@@ -126,8 +127,14 @@ app.use('/api', (req, res, next) => {
 });
 mountOAuth(app);
 const appJson = express.json({ limit: '5mb' });
-app.use((req, res, next) => imagePath(req.path) ? next() : appJson(req, res, next));
+const projectJson = express.json({ limit: '5mb', reviver: hideAgentLinkKey });
+app.use((req, res, next) => {
+  if (imagePath(req.path)) return next();
+  const parse = /^\/api\/(?:mcp|projects)(?:\/|$)/i.test(req.path) ? projectJson : appJson;
+  parse(req, res, next);
+});
 app.use((err, req, res, next) => {
+  if (req.viaAgentLink || err.body?.includes?.('arc_link_')) return res.status(err.status === 413 ? 413 : 400).json({ error: 'Invalid request.' });
   if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
   // The JSON parser's default error can include the submitted authorization code.
   res.set('Cache-Control', 'no-store').status(err.status === 413 ? 413 : 400).json({ error: 'Could not read the authorization code.' });

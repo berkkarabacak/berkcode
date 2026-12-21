@@ -4,10 +4,19 @@ const GITHUB_PATTERN = /(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+/g;
 const KEY_PATTERN = /sk-ant-[A-Za-z0-9_\-]*/g;
 const OPENAI_PATTERN = /\bsk-(?!ant-|or-)[A-Za-z0-9_-]{6,}/gi;
 
+// Cover pasted URLs as well as a raw Agent link token used as a bearer.
+export const redactAgentLinks = text => String(text)
+  .replace(/(\/connect\/)[^/?#\s"'<>]+/gi, '$1[REDACTED]')
+  .replace(/arc_link_[\w-]{43}/g, '[REDACTED]');
+
+// Strip accidentally pasted keys before tools or project requests can persist them.
+export const hideAgentLinkKey = (_, value) => typeof value === 'string' && value.includes('arc_link_')
+  ? value.replace(/arc_link_[\w-]{43}/g, '[REDACTED]') : value;
+
 export function redactOpenAI(text) {
   const key = getSetting('openai_key');
   const value = key ? String(text).replaceAll(key, '[REDACTED]') : String(text);
-  return value.replace(OPENAI_PATTERN, '[REDACTED]');
+  return redactAgentLinks(value).replace(OPENAI_PATTERN, '[REDACTED]');
 }
 
 export function redactOpenRouter(text) {

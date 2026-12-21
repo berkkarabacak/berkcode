@@ -551,7 +551,7 @@ test('the guest demo login: guests look at everything but change, download and s
     ['GET', '/api/guest-login'],
     ['GET', `/api/projects/${project.id}/download`],
     ['GET', '/api/backup'],
-    ['GET', '/api/access-tokens'],
+    ['GET', '/api/access-tokens'], ['POST', '/api/access-tokens'],
     ['GET', '/api/diagnostics'],
     // feat/agent-credits: what each agent has left (money for the paid ones) is the owner's.
     ['GET', '/api/credits'],

@@ -206,7 +206,7 @@ let firstConversation;
 test('Claude Code sees the tools and the instructions, and the state of the app', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'activity', 'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
+    'activity', 'agent_links', 'create_project', 'delete_project', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'publish', 'queue', 'run_now',
     'send_message', 'send_to_projects', 'set_limits', 'set_schedule', 'status', 'stop', 'undo', 'wait_for_idle', 'wait_for_reply',
   ]);
   assert.equal(tools.find((t) => t.name === 'delete_project').annotations?.destructiveHint, true);
@@ -930,8 +930,8 @@ test('mistakes get plain answers, and only programs on this computer reach the t
 const STATUS_CALL = { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'status', arguments: {} } };
 
 /** A request to the web version's /api/mcp; `message` is the JSON-RPC answer (from the stream, or the error body). */
-async function rpc(headers = {}, message = STATUS_CALL) {
-  const r = await call(web, 'POST', '/api/mcp', { body: message, headers: { Accept: 'application/json, text/event-stream', ...headers } });
+async function rpc(headers = {}, message = STATUS_CALL, endpoint = '/api/mcp') {
+  const r = await call(web, 'POST', endpoint, { body: message, headers: { Accept: 'application/json, text/event-stream', ...headers } });
   const line = r.text.split('\n').find((l) => l.startsWith('data: '));
   return { ...r, message: line ? JSON.parse(line.slice(6)) : r.json };
 }
@@ -974,6 +974,95 @@ test('the web version: an access token opens /api/mcp but no browser API routes'
   assert.equal((await call(web, 'DELETE', `/api/access-tokens/${made.json.id}`, { cookie })).status, 200);
   assert.equal((await rpc(auth)).status, 401, 'a removed token stops working');
   assert.equal((await call(web, 'GET', '/.well-known/unknown')).status, 404);
+});
+
+test('Agent links use the configured address, serve both protocols and revoke immediately', async () => {
+  const cookie = await signIn('198.51.100.98');
+  const address = 'https://links.example.test:8443';
+  const save = web_address => call(web, 'PUT', '/api/settings/web-address', { cookie, body: { web_address } });
+  const script = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { name: 'Link maker' } })).json;
+  const auth = { Authorization: 'Bearer ' + script.token };
+  const use = async (name, args, endpoint) => {
+    const res = await rpc(endpoint ? {} : auth, {
+      jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args },
+    }, endpoint);
+    const result = res.message?.result;
+    assert.ok(result && !result.isError, name);
+    return JSON.parse(result.content[0].text);
+  };
+  const links = args => use('agent_links', args);
+  assert.equal((await save(address)).status, 200);
+  try {
+    assert.equal((await call(web, 'GET', '/connect/' + script.token)).status, 404);
+    const made = await links({ action: 'create', name: 'Yearloop' });
+    const endpoint = new URL(made.link).pathname;
+    const secret = endpoint.slice('/connect/'.length);
+    assert.ok(made.link === address + endpoint && secret.length > 42 && !made.token);
+    const guide = await call(web, 'GET', endpoint);
+    assert.equal(guide.status, 200);
+    assert.match(guide.headers['content-type'], /^text\/markdown; charset=utf-8/i);
+    assert.equal(guide.headers['cache-control'], 'no-store');
+    assert.equal(guide.headers['referrer-policy'], 'no-referrer');
+    assert.equal(guide.headers['x-robots-tag'], 'noindex');
+    assert.ok(guide.text.split('\n').length < 120 && guide.text.includes(made.link));
+    assert.ok(guide.text.includes(address + '/api/v1') && guide.text.includes('Authorization: Bearer ' + secret));
+    assert.ok(!guide.text.includes(script.token) && !guide.text.includes(ORIGIN));
+    assert.equal((await call(web, 'GET', '/api/v1/status', { headers: { Authorization: 'Bearer ' + secret } })).status, 200);
+    const init = await rpc({}, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+      protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'Link test', version: '1' },
+    } }, endpoint);
+    assert.ok(init.message?.result?.instructions.includes('agent_links'));
+    const tools = await rpc({}, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, endpoint);
+    assert.ok(tools.message.result.tools.some(t => t.name === 'send_message'));
+    assert.ok((await use('status', {}, endpoint)).app);
+    const project = await use('create_project', { name: 'Link attribution', agent: 'kimi', brief: 'Check the link.' }, endpoint);
+    const sent = await use('send_message', { project: project.id, message: '[fake:answer] ' + made.link, wait_seconds: 30 }, endpoint);
+    const chat = await use('get_conversation', { project: project.id }, endpoint);
+    assert.equal(chat.sessions[0].started_by, 'Agent link · Yearloop');
+    assert.ok(!JSON.stringify([sent, chat]).includes(secret));
+    const list = await links({ action: 'list' });
+    assert.ok(!JSON.stringify(list).includes(secret));
+    const row = list.links.find(link => link.id === made.id);
+    assert.equal(row.name, 'Agent link · Yearloop');
+    assert.ok(row.created_at && row.last_used && row.made_by.id);
+    assert.equal(row.sessions, 1);
+    assert.equal((await links({ action: 'delete', id: script.id })).deleted, false);
+    const tokens = await call(web, 'GET', '/api/access-tokens', { cookie });
+    assert.ok(!tokens.text.includes(secret) && tokens.json.some(t => t.id === made.id));
+    const db = new DatabaseSync(path.join(web.dir, 'data', 'app.db'));
+    try {
+      for (const table of ['access_tokens', 'runs', 'run_logs']) {
+        assert.ok(!JSON.stringify(db.prepare('SELECT * FROM ' + table).all()).includes(secret), table);
+      }
+    } finally { db.close(); }
+    const stream = await fetch('http://127.0.0.1:' + web.port + endpoint, {
+      headers: { Accept: 'text/event-stream' }, signal: AbortSignal.timeout(25000),
+    });
+    try {
+      assert.equal(stream.status, 200);
+      assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+    } finally { await stream.body.cancel(); }
+    assert.equal((await call(web, 'DELETE', endpoint)).status, 200);
+    assert.equal((await links({ action: 'delete', id: made.id })).deleted, true);
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const gone = await call(web, method, endpoint, { cookie, headers: auth });
+      assert.equal(gone.status, 404);
+      assert.equal(gone.text.length, 0);
+    }
+    assert.equal((await call(web, 'GET', '/api/v1/status', { headers: { Authorization: 'Bearer ' + secret } })).status, 401);
+    assert.ok(!web.output().includes(secret));
+    const browser = (await call(web, 'POST', '/api/access-tokens', { cookie, body: { agent_link: true, name: 'Laptop' } })).json;
+    assert.ok(browser.link.startsWith(address + '/connect/'));
+    assert.equal((await call(web, 'DELETE', '/api/access-tokens/' + browser.id, { cookie })).status, 200);
+    assert.equal((await call(web, 'GET', new URL(browser.link).pathname)).status, 404);
+    const headers = { 'X-Forwarded-For': '198.51.100.99' };
+    for (let n = 0; n < 30; n++) assert.equal((await call(web, 'GET', '/connect/wrong', { headers })).status, 404);
+    assert.equal((await call(web, 'GET', '/connect/wrong', { headers })).status, 429);
+    await use('delete_project', { project: project.id, confirm_name: project.name, delete_files: true });
+  } finally {
+    await save('');
+    await call(web, 'DELETE', '/api/access-tokens/' + script.id, { cookie });
+  }
 });
 
 test('web MCP work keeps the access token name and id, and MCP status and conversations show who started it', async () => {
@@ -1275,7 +1364,7 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
   assert.deepEqual(message.result.tools.map((tool) => tool.name).sort(),
     ['activity', 'files', 'get_conversation', 'get_project', 'list_projects', 'memory', 'status', 'wait_for_idle', 'wait_for_reply']);
   assert.equal(message.result.tools.find((tool) => tool.name === 'memory').inputSchema.properties.action.const, 'read');
-  for (const [name, args] of [['create_project', {}], ['send_to_projects', {}], ['memory', { action: 'write' }]]) {
+  for (const [name, args] of [['agent_links', { action: 'list' }], ['create_project', {}], ['send_to_projects', {}], ['memory', { action: 'write' }]]) {
     const denied = await rpc(bearer(read), { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } });
     assert.equal(denied.status, 403);
     assert.match(denied.headers['www-authenticate'], /scope="read write", error="insufficient_scope"/);
@@ -1286,6 +1375,11 @@ test('OAuth tokens enforce read and write scopes, resource binding, code checks,
 
   const write = (await exchange(id, await authorizeCode(id, cookie, { write: true }))).json;
   assert.equal(write.scope, 'read write');
+  const link = JSON.parse((await oauthTool(write, 'agent_links', { action: 'create', name: 'OAuth' })).content[0].text);
+  assert.ok(link.link.startsWith(ORIGIN + '/connect/'));
+  const listed = JSON.parse((await oauthTool(write, 'agent_links', { action: 'list' })).content[0].text);
+  assert.ok(listed.links.find(entry => entry.id === link.id)?.made_by?.id);
+  assert.ok(JSON.parse((await oauthTool(write, 'agent_links', { action: 'delete', id: link.id })).content[0].text).deleted);
   const created = await oauthTool(write, 'create_project', { name: 'OAuth fixture', agent: 'kimi', brief: 'A project created to test OAuth permissions.' });
   assert.ok(!created.isError);
   const project = JSON.parse(created.content[0].text).id;

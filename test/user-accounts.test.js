@@ -470,6 +470,7 @@ test('Member limits allow project work but hide owner data and protect other peo
     ['GET', '/api/connected-apps'], ['GET', '/api/agents/kimi/accounts'], ['GET', '/api/guest-login'],
     ['GET', '/api/people'], ['GET', '/oauth/authorize'], ['PUT', '/api/settings', {}],
     ['POST', '/api/agents/kimi/turn-on', {}], ['POST', '/api/access-tokens', { name: 'not allowed' }],
+    ['POST', '/api/access-tokens', { name: 'No link', agent_link: true }],
   ]) {
     const response = await call(web, method, url, { cookie: memberCookie, body });
     assert.equal(response.status, 403, `${method} ${url}`);
