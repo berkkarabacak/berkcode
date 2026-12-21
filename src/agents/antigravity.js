@@ -194,7 +194,7 @@ export async function runAntigravityConversation({
     ctx.abort.signal.addEventListener('abort', onAbort);
     if (ctx.abort.signal.aborted) onAbort();
 
-    caps = await initializeAntigravity(rpc, 60_000);
+    caps = (await initializeAntigravity(rpc, 60_000)).agentCapabilities;
     const append = caps._meta?.antigravity?.systemPrompt?.append;
     const params = { cwd: folder, mcpServers: !grant ? [] : [{ type: 'http', name: MEMORY_SERVER, url: grant.url, headers: [] }],
       ...(append && systemAppend ? { _meta: { antigravity: { systemPrompt: { append: systemAppend } } } } : {}) };

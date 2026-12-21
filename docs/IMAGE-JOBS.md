@@ -74,7 +74,7 @@ Optional `?wait_seconds=0..60` returns early when anything changes.
 - For each frame `error`, `message` contains a fixed explanation and up to 300 characters of redacted provider text.
   - `refused` for a content refusal. Subcrew does not retry it automatically, including after a restart.
   - `generation_failed`: after 2 attempts;
-  - `invalid_output` for missing, multiple or invalid images, or mismatched reference paths, after at most two attempts.
+  - `invalid_output` for missing, multiple or invalid images, mismatched reference paths, or a Codex turn without exactly one completed image call, after at most two attempts.
   - `reference_missing`;
   - `dependency_failed`;
   - `allowance_exhausted`.
@@ -87,10 +87,19 @@ Answers with the image bytes and the right Content-Type, `ETag: "<sha256>"` and 
 - `POST /jobs/:job_id/retry`: queues every `failed` and `not_run` frame again, for example after the allowance refills. It answers 409 `job_running` while the job runs.
 - `DELETE /jobs/:job_id`: cancels the job and deletes its record and files at once. Answers 204.
 
+## How picture turns run
+
+Each scheduled session is a batch. Each frame gets a fresh turn. Subcrew checks the reference paths against the frame when the tool exposes its arguments and copies the result itself.
+
+**ChatGPT.** Codex runs with `--ephemeral` so picture turns do not persist a rollout or image history. Codex 0.179 calls the image generator through the Code Mode `exec` wrapper. Subcrew counts completed image calls and uses the thread ID from `thread.started` to find the output. Success requires exactly one completed image call and exactly one regular PNG, JPEG or WebP file in `<CODEX_HOME>/generated_images/<thread_id>/`. Subcrew validates the bytes before copying and ignores paths in the model's reply.
+
+Picture turns disable the shell, image viewer, web search, hooks, local automation, subagents, goals, sleep, model lookup, tool suggestions and sign-in prompts. They have no MCP servers, shared MCP connections, automatic installation of skill MCP dependencies, memories or external memory imports. Remote plugins and plugin sharing are disabled. The existing Codex restrictions on apps, connectors, plugins, desktop and browser access also apply.
+
+**Google.** Keep Allow Google off pending verification. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) can allow workspace reads and writes without prompting the [ACP client](https://antigravity.google/docs/ide/extensions/acp/). Subcrew supplies no terminal or file system client tools, disables default customizations and passes per-session denials for file reads and writes, commands, unsandboxed actions, URL access and MCP. Only the image generator can receive one-time approval. The CLI accepts these rules, but enforcement for built-in reads and directory listings has not been verified in a live Google session.
+
 ## Allowance rules
 - Before every session Subcrew checks four things: the switch is on, the provider is available, its usage left (weekly) is at least the reserve, and the frames made today are under the daily cap. If one fails, the job stops with `stop_reason`.
-- A session is a scheduled batch. Each frame gets a fresh turn. Codex has no shell, and Subcrew gives Antigravity no terminal or file system client tools. Subcrew requires exactly one image per successful turn, checks the reference paths against the frame when the tool exposes its arguments, and copies the result itself.
-- A picture tool limit stops the job with `allowance_exhausted` and places a picture-only hold on that provider until the reported reset, or for 60 minutes if unknown. Capabilities report `out_of_usage` and `available_again_at`. Coding can continue.
+- A picture tool limit stops the job with `allowance_exhausted` and places a picture-only hold on that provider for 60 minutes when reported by the worker. Subcrew ignores reset times in model replies. A structured tool or provider reset can set a different duration. Every picture hold is capped at 24 hours. Turning Picture jobs off clears picture holds. Turning it back on leaves stopped jobs stopped. Capabilities report `out_of_usage` and `available_again_at`. Coding can continue.
 - Only a Codex session usage limit can rest the ChatGPT account. The same reset and backoff rules apply as for coding sessions.
 - Subcrew never resumes a stopped job by itself and never moves it to another agent or a paid one. Call retry later.
 - `metered_usage` is always false. Subcrew refuses to run rather than use an API key.
@@ -98,7 +107,7 @@ Answers with the image bytes and the right Content-Type, `ETag: "<sha256>"` and 
 ## Retention
 - Pictures and the job are deleted `retention_hours` (default 168) after the job finishes.
 - A reference is deleted 168 hours after its last use.
-- DELETE removes them at once. After copying a result, Subcrew deletes the original reported by Codex inside its `generated_images` folder. DELETE and the hourly sweep retry cleanup of leftover picture files.
+- DELETE removes them at once. After checking a turn, Subcrew removes the original images in that picture thread’s folder, including rejected outputs. DELETE and the hourly sweep retry cleanup of leftover picture files.
 - The provider (OpenAI or Google) may keep its own copies under its own terms; Subcrew cannot delete those.
 
 ## Making about 80 portraits

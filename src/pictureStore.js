@@ -260,8 +260,28 @@ export function trackOriginal(jobId, home, file, threadDir = false) {
 }
 // Record the fresh thread before generation. A crash may prevent item.completed
 // from arriving even though Codex saved an image in its thread directory.
+function threadFolder(home, id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) return null;
+  const dir = path.join(home, 'generated_images', id);
+  return originalRoot(home, dir) ? dir : null;
+}
 export function trackPictureThread(jobId, home, id) {
-  if (typeof id === 'string' && /^[A-Za-z0-9_-]+$/.test(id)) trackOriginal(jobId, home, path.join(home, 'generated_images', id), true);
+  const dir = threadFolder(home, id);
+  if (dir) trackOriginal(jobId, home, dir, true);
+}
+
+const imageFilename = /\.(png|jpe?g|webp)$/i;
+// The thread id comes from thread.started. Never follow a saved path from a
+// message or pick an image from a sibling thread, even for older event shapes.
+export function readThreadImage(home, id) {
+  const dir = threadFolder(home, id);
+  if (!dir) return null;
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return null;
+    const files = fs.readdirSync(dir).filter(name => imageFilename.test(name)).map(name => path.join(dir, name))
+      .filter(file => originalRoot(home, file) && fs.lstatSync(file).isFile());
+    return files.length === 1 ? readFile(files[0], undefined, dir) : null;
+  } catch { return null; }
 }
 function unlinkOriginal(home, file) {
   if (originalRoot(home, file) && fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(file);
@@ -272,7 +292,7 @@ export function cleanOriginals(jobId) {
       if (!thread_dir) unlinkOriginal(home, file);
       else if (originalRoot(home, file) && fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
         for (const name of fs.readdirSync(file)) {
-          if (/\.(png|jpe?g|webp)$/i.test(name)) unlinkOriginal(home, path.join(file, name));
+          if (imageFilename.test(name)) unlinkOriginal(home, path.join(file, name));
         }
         if (!fs.readdirSync(file).length) fs.rmdirSync(file);
       }
@@ -290,7 +310,9 @@ export function removeJob(id) {
   changes.emit(id);
 }
 export function sweepPictures(at = now()) {
-  db.prepare('DELETE FROM picture_holds WHERE until_ms<=?').run(Date.parse(at));
+  // Also discard impossible legacy holds (including dates supplied by a model) at startup.
+  const atMs = Date.parse(at);
+  db.prepare('DELETE FROM picture_holds WHERE until_ms<=? OR until_ms>?').run(atMs, atMs + DAY);
   for (const { job_id } of db.prepare(`SELECT DISTINCT job_id FROM picture_originals
     WHERE job_id NOT IN (SELECT job_id FROM picture_jobs WHERE status='running')`).all()) cleanOriginals(job_id);
   for (const { job_id } of db.prepare('SELECT job_id FROM picture_jobs WHERE expires_at<=?').all(at)) removeJob(job_id);

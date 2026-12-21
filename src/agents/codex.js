@@ -47,6 +47,14 @@ const stop = (child) => killTree(child, { group: process.platform !== 'win32' })
 const toml = (s) => JSON.stringify(String(s));
 const KINDS = { add: 'new', delete: 'deleted', update: 'edited' };
 
+// Keep Code Mode's exec wrapper: 0.179 dispatches the image tool through it.
+// Apps, plugins, browser and desktop access are already disabled by codexBaseArgs.
+const PICTURE_DISABLED_FEATURES = [
+  'hooks', 'shell_snapshot', 'in_app_local_automation', 'multi_agent', 'goals', 'sleep_tool',
+  'model_catalog_lookup', 'tool_suggest', 'auth_elicitation', 'skill_mcp_dependency_install',
+  'mcp_connection_sharing', 'memories', 'external_agent_memory_import', 'remote_plugin', 'plugin_sharing',
+];
+
 /** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
 export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false }) {
   const c = (key, value) => ['-c', `${key}=${value}`];
@@ -54,13 +62,15 @@ export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, 
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
     // A read-only sandbox still allows shell reads. Disable the shell tool itself.
     '--sandbox', pictures ? 'read-only' : 'danger-full-access',
-    ...(pictures ? ['--ignore-user-config', '--ignore-rules', '--no-subagents',
+    ...(pictures ? ['--ephemeral', '--ignore-user-config', '--ignore-rules', '--no-subagents',
+      ...PICTURE_DISABLED_FEATURES.flatMap(feature => ['--disable', feature]),
+      ...c('mcp_servers', '{}'),
       ...c('features.shell_tool', 'false'), ...c('features.view_image', 'false'), ...c('model_provider', '"openai"'), ...c('forced_login_method', '"chatgpt"'),
       ...c('features.image_generation', 'true'), ...c('web_search', '"disabled"')] : []),
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
     ...c('developer_instructions', toml(instructions)),
-    ...(memoryUrl ? [
+    ...(memoryUrl && !pictures ? [
       ...c(`mcp_servers.${MEMORY_SERVER}.url`, toml(memoryUrl)),
       ...c(`mcp_servers.${MEMORY_SERVER}.startup_timeout_sec`, '30'),
       ...c(`mcp_servers.${MEMORY_SERVER}.tool_timeout_sec`, '120'),
@@ -164,7 +174,7 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
   const env = codexEnv(home, { apiKey });
   if (pictures) {
     for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN|OPENAI_|CODEX_CONFIG/i.test(key)) delete env[key];
-    out.images = [];
+    out.imageCalls = 0;
   }
 
   let current = null;
@@ -226,14 +236,13 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
           log('assistant', lastAssistant);
         }
         break;
+      case 'tool_call':
       case 'image_generation':
       case 'image_generation_call':
-        if (pictures && done && !state.done) {
+        if (pictures && done && !state.done && (item.type !== 'tool_call' || item.tool === 'image_generation')) {
           state.done = true;
           step();
-          const file = item.saved_path ?? item.savedPath ?? item.output_path ?? item.path;
-          out.images.push(file);
-          if (file != null) ctx.trackOriginal?.(file);
+          out.imageCalls++;
         }
         break;
       case 'command_execution':
@@ -472,7 +481,7 @@ export async function runCodexConversation({ ctx, pictures = false, picturePaths
       const thread = turn.threadId ?? threadId;
       // feat/agent-credits: Codex writes its rate limits (used percent and reset time of each usage window) into the
       // thread's session file with every model reply. The newest one is the account's reading.
-      if (!apiKey && thread) {
+      if (!apiKey && !pictures && thread) {
         const reading = await readCodexSessionRateLimits(home ?? codexHome(), thread);
         if (reading && !(out.rateLimits?.at > reading.at)) out.rateLimits = reading;
       }

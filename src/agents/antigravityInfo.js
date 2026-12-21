@@ -121,7 +121,15 @@ export function openAntigravity(cmd, home, cwd, handlers = {}, pictures = false)
   if (pictures) {
     for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN/i.test(key)) delete env[key];
   }
-  const child = spawn(cmd.command, [...cmd.args, 'acp', '--process-per-session', ...(pictures ? [] : ['--dangerously-skip-permissions']),
+  // ACP permission requests alone cannot block implicit workspace access. The
+  // global --settings flag must precede acp. Each picture has its own process.
+  const mode = pictures ? [
+    '--settings', JSON.stringify({ permissions: { deny: [
+      'read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)',
+    ] } }),
+    'acp', '--include-default-customizations=false',
+  ] : ['acp', '--process-per-session', '--dangerously-skip-permissions'];
+  const child = spawn(cmd.command, [...cmd.args, ...mode,
     '--disable-telemetry', '--log-file', os.devNull, ...antigravityHomeArgs(home)], {
     cwd, env, detached: process.platform !== 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -141,7 +149,7 @@ export async function initializeAntigravity(rpc, timeout) {
   if (reply?.protocolVersion !== 1) throw new Error('Antigravity CLI must support ACP version 1.');
   const caps = reply.agentCapabilities;
   if (caps?.mcpCapabilities?.http !== true) throw new Error('Antigravity CLI does not support the HTTP connection for project memory. Update the CLI.');
-  return caps;
+  return reply;
 }
 
 export async function closeAntigravity({ rpc, child }, caps, sessionId, { quick = false } = {}) {
@@ -179,6 +187,8 @@ export const {
   peek: peekAntigravityStatus, age: antigravityStatusAge,
 } = statusCache(check);
 
+const cliVersion = text => typeof text === 'string' ? text.match(/v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?/)?.[0] ?? null : null;
+
 async function check(home = antigravityHome()) {
   const cmd = antigravityCommand();
   const status = {
@@ -191,7 +201,7 @@ async function check(home = antigravityHome()) {
     const { stdout } = await execFileAsync(cmd.command, [...cmd.args, '--version'], {
       env: antigravityEnv(), cwd: TMP_DIR, windowsHide: true, timeout: 5000,
     });
-    status.version = stdout.trim().match(/v?\d+\.\d+\.\d+(?:[-+][\w.+-]+)?/)?.[0] ?? null;
+    status.version = cliVersion(stdout);
   } catch { /* A missing version alone does not determine readiness. */ }
 
   const bytes = liveToken(home) ?? savedToken(home);
@@ -209,7 +219,10 @@ async function check(home = antigravityHome()) {
       fs.copyFileSync(cliFile(home, file), target);
     }
     connection = openAntigravity(cmd, probe, cwd);
-    caps = await initializeAntigravity(connection.rpc, 30_000);
+    const handshake = await initializeAntigravity(connection.rpc, 30_000);
+    caps = handshake.agentCapabilities;
+    // The short --version probe can time out under load even when ACP starts successfully.
+    status.version ??= cliVersion(handshake.agentInfo?.version);
     const session = await connection.rpc.request('session/new', { cwd, mcpServers: [] }, 30_000);
     sessionId = session?.sessionId;
     if (!sessionId) throw new Error('Antigravity did not open a session.');
