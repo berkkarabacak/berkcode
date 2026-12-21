@@ -99,10 +99,15 @@
       $shortcut.Arguments = '"' + $start + '"'
       $shortcut.Save()
     }
+    $extension = Join-Path $root 'extension'
+    $module = Join-Path (Join-Path $app $version) 'extension.mjs'
+    & $node --input-type=module -e "import { pathToFileURL } from 'node:url'; const { provision } = await import(pathToFileURL(process.argv[1])); provision(process.argv[2])" $module $root
+    if ($LASTEXITCODE) { throw 'Could not prepare the Chrome extension.' }
     Start-Process -FilePath $node -WorkingDirectory $root -ArgumentList ('"' + $start + '"')
     Write-Host 'Subcrew Flow helper installed. Keep the helper window open to receive pictures.'
-    Write-Host '1. Open Chrome, go to chrome://inspect/#remote-debugging and tick Allow remote debugging.'
-    Write-Host '2. Click Allow in Chrome. Only approve the helper. Any program you approve can control your whole browser.'
-    Write-Host 'Turn remote debugging off when you are done making pictures.'
+    Write-Host 'Open chrome://extensions in your normal Chrome. Switch on Developer mode.'
+    Write-Host 'Click Load unpacked and choose this folder once:'
+    Write-Host $extension
+    Write-Host 'You can turn remote debugging off. The Subcrew debugging banner is expected.'
   } finally { if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
 }

@@ -4,12 +4,11 @@
 
 The helper polls Subcrew from your laptop and uses your existing Google sign-in in everyday Chrome. It opens one Flow tab. It never launches or quits Chrome.
 
-1. Open `chrome://inspect/#remote-debugging` in your normal Chrome and tick **Allow remote debugging for this browser instance**.
-2. When the helper asks, click **Allow** in Chrome.
+1. In your everyday Chrome, open `chrome://extensions` and switch on **Developer mode**. Leave it on for unpacked extension updates.
+2. Click **Load unpacked** and choose `%LOCALAPPDATA%\SubcrewFlowHelper\extension` on Windows. The helper prints the folder path at startup.
+3. Keep Chrome open and sign in to Google there. You can turn remote debugging off. The helper reconnects automatically after Chrome, the helper or the laptop restarts.
 
-**Any program you click Allow for can control your whole Chrome browser**, including other signed-in tabs. Only approve a prompt you expect from the helper. Turn remote debugging off at `chrome://inspect/#remote-debugging` when you are done making pictures.
-
-Chrome asks for [permission on each connection](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session). The helper keeps a single connection open. A refused or timed-out prompt delays the next request by at least five minutes. A restart will try sooner. If Google needs a sign-in, sign in in your normal Chrome. The helper checks again every minute.
+Chrome shows a debugging banner while Subcrew controls its own Flow tab. This is expected. The debugger permission is powerful. Install the extension only from your own trusted Subcrew and keep the helper folder private. If you close the tab or cancel debugging, the helper waits for the next task. Disable the extension or exit the helper to stop it for longer.
 
 The live page driver is in `flow-helper/flowDriver.mjs`. Automated tests use a separate fake driver and make no Google requests.
 
@@ -63,7 +62,7 @@ All paths below are relative to `/api/v1/images/workers`. Every route, including
 Only the installer, `GET /flow-helper/install.ps1`, is public. It contains no credentials.
 
 ```json
-{"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.1.0","state":"ready","wait_seconds":25}
+{"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.2.0","state":"ready","wait_seconds":25}
 ```
 
 Generate a stable worker_id once using 8–64 letters, digits, underscores or hyphens. State is `ready`, `busy`, `needs_sign_in` or `needs_owner`. An optional note explains it. Polls wait 0–25 seconds. Readiness expires after 90 seconds. Each successful poll includes `helper.latest_version` and `settings_version`, a short hash of the Flow switch and its settings. Send the last `settings_version` with the next poll so a change ends the wait early. A response can also include a one-shot `command`. When idle it has `task: null`, poll_after_seconds and reason `idle`, `pacing`, `daily_cap`, `provider_off` or `hold`.
@@ -91,9 +90,17 @@ Use the writable `ctx.dataDir` for `flow-state.json` and `uploads/`. Startup onl
 
 ## Recovery and updates
 
-The helper reads `DevToolsActivePort` in Chrome’s default user data folder. It checks both lines, connects only to the loopback WebSocket at `127.0.0.1` and allows 180 seconds for approval. There is no HTTP discovery or redirect. A missing file or dead port leaves the helper waiting for Chrome.
+### Chrome connection
 
-Playwright uses [noDefaults](https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp-option-no-defaults) to preserve existing settings. An in-process filter blocks automatic attachment to other tabs and allows explicit attachment only to the target the helper creates. Diagnostics are restricted to its own Flow tab. Closing that tab delays replacement until a task arrives. A normal shutdown closes only that tab and disconnects.
+The Manifest V3 extension uses `debugger`, `storage` and `alarms`, with host access to Flow and loopback only. It keeps its own tab ID in session storage. It never searches your open tabs. Playwright sees a single virtual browser target. The extension forwards commands only to its own tab and its child frames or workers. It blocks browser settings, cookie methods, local file paths and unrelated targets. Reference uploads use in-memory buffers. Diagnostics only use the helper’s Flow tab.
+
+The helper listens on `127.0.0.1` on the first free port from 43781 through 43784. It checks the Host and the exact extension Origin derived from the manifest’s public key. An Origin can be forged by another local program. Both peers also prove possession of a random per-install key. Fresh nonces and HKDF derive a session key. AES-GCM protects each message with separate counters in each direction. The Agent link stays outside the extension. A program running as your user with access to private files can still read the pairing key or the Agent link.
+
+The extension sends a heartbeat every 20 seconds. A [Chrome alarm](https://developer.chrome.com/docs/extensions/reference/api/alarms) wakes a stopped service worker. If the helper is waiting for the extension, check that Chrome is open and the extension is enabled. If signed out, sign in in your normal Chrome. The helper checks every minute.
+
+### Installing updates
+
+On installation or the first start after an update from 1.1.1, the helper prepares the stable `extension` folder next to `app`. The owner loads it once. Keep the folder in place. The helper writes versioned extension files before atomically switching the manifest. An older extension reloads when the helper is idle. Bump the extension manifest version for every extension change. Most changes only require a helper release.
 
 Unexpected worker exits trigger a restart after five seconds, doubling up to five minutes. The worker signals readiness after its first successful poll. Requested restarts after readiness start at one second and also double up to five minutes. Exit code 75 before readiness counts as a crash. Ten healthy minutes reset the delay.
 
@@ -101,4 +108,4 @@ A release becomes healthy after a successful poll and one minute of uptime. If u
 
 Bump the numeric x.y.z version in the helper package and lockfile for each release. The installer and updater verify every file before switching `current.txt` and keep the prior version. Both install dependencies with `npm ci` from the checked lockfile. If a folder rename fails, the installer restores the inactive version it moved aside. The supervisor holds the single-instance lock across worker restarts. Windows requests wakefulness only while running.
 
-For isolated tests set `SUBCREW_HELPER_DIR` to a private fixture folder and `SUBCREW_HELPER_FAKE=1`. Never use the fake driver against a real queue. It needs no Chrome or dependency install. The prompts `refused`, `limit`, `error`, `needs_owner` simulate failures and `slow` delays a result for cancellation tests. Run `npm ci --prefix flow-helper --ignore-scripts` before `npm test` from the repository root to include the Playwright protocol test against a simulated Chrome endpoint.
+For isolated tests set `SUBCREW_HELPER_DIR` to a private fixture folder and `SUBCREW_HELPER_FAKE=1`. Never use the fake driver against a real queue. It needs no Chrome or dependency install. The prompts `refused`, `limit`, `error`, `needs_owner` simulate failures and `slow` delays a result for cancellation tests. Run `npm ci --prefix flow-helper --ignore-scripts` before `npm test` for the relay tests. Linux CI also installs Chrome for Testing with `node flow-helper/node_modules/playwright-core/cli.js install chromium --no-shell` and sets `FLOW_CHROMIUM_TEST=1`. Its fresh test profile loads the extension and uses a local fake Flow page.

@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Subcrew Flow helper",
+  "version": "1.0.0",
+  "minimum_chrome_version": "125",
+  "description": "Connect the Subcrew helper on this computer to its own Google Flow tab.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtUmw0WnSc65/fOrnFTOJsCAKI/ld99RpHXMYPobEHRtgxKCmsSNBpvzaim4a22+kJ8H0mElfctliMiJ8c1Ck8ijAHSsFJfJn/BgfhGJbpLppLdOg6ORpPGsIp1Y016qee8/eGjuaTYF2DAZzxTCpzP5+ptllDrNwsgbLRBU7SL+BIN8AVaNO+RgHG+EfHPXxrefym8Rx5vsWnnQM+w+VNpWstcawNv0HoBK/q4Hg/V/57qxpdwk2VJuy9JK+XcTyyYA3UkB9bujuZi8lIvIRBQMsb05E9Kqt0XLt/vR0z7njQc2e5wzNRhI2by0ouNMNi0vKNOzXixjWTE/WmaXbbQIDAQAB",
+  "permissions": [
+    "debugger",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://flow.google.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  }
+}

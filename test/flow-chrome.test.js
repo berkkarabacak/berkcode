@@ -1,54 +1,135 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { chrome, endpoint, portFile } from '../flow-helper/chrome.mjs';
-import { connectChrome, tabTransport } from '../flow-helper/tabTransport.mjs';
+import { chrome } from '../flow-helper/chrome.mjs';
+import { listen, origin, provision } from '../flow-helper/extension.mjs';
+import { channel, ports } from '../flow-helper/extension/wire.js';
+import { tabTransport } from '../flow-helper/tabTransport.mjs';
 
-const portData = '54321\r\n/devtools/browser/unique-id\r\n';
-const openChrome = 'Open Chrome, go to chrome://inspect/#remote-debugging and tick Allow remote debugging.';
-function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-chrome-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir,'DevToolsActivePort');
-  fs.writeFileSync(file, portData);
-  return file;
+const require = createRequire(new URL('../flow-helper/package.json',import.meta.url));
+let WebSocket;
+try { WebSocket = require('playwright-core/lib/utilsBundle').ws; } catch { /* server-only install */ }
+
+function folder(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'flow-chrome-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  return dir;
 }
 
-test('only strict loopback browser endpoints from the default Chrome data folder', t => {
-  assert.equal(portFile('win32','home','local'), path.join('local','Google','Chrome','User Data','DevToolsActivePort'));
-  assert.equal(portFile('darwin','home'), path.join('home','Library','Application Support','Google','Chrome','DevToolsActivePort'));
-  assert.equal(portFile('linux','home'), path.join('home','.config','google-chrome','DevToolsActivePort'));
-  const file = fixture(t);
-  assert.equal(endpoint(file), 'ws://127.0.0.1:54321/devtools/browser/unique-id');
-  for (const data of ['0','65536','-23','001','1e3','1@evil.test','123:123','123 ']) {
-    fs.writeFileSync(file, data+'\n/devtools/browser/test');
-    assert.equal(endpoint(file), undefined);
+test('first start after 1.1.1 provisions a stable private extension, preserving pairing and driver data', t => {
+  const data = folder(t);
+  fs.writeFileSync(path.join(data,'config.json'), 'private-placeholder');
+  fs.writeFileSync(path.join(data,'flow-state.json'), 'existing');
+  const { directory, secret } = provision(data);
+  assert.equal(directory,path.join(data,'extension'));
+  assert.ok(/^[a-f0-9]{64}$/.test(secret));
+  assert.ok(provision(data).secret === secret);
+  assert.ok(provision(folder(t)).secret !== secret);
+  assert.match(origin,/^chrome-extension:\/\/[a-p]{32}$/);
+  assert.equal(fs.readFileSync(path.join(data,'flow-state.json'),'utf8'),'existing');
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory,'manifest.json')));
+  assert.equal(manifest.manifest_version,3);
+  assert.deepEqual(manifest.permissions,['debugger','storage','alarms']);
+  assert.deepEqual(manifest.host_permissions,['https://flow.google.com/*','http://127.0.0.1/*']);
+  assert.equal(manifest.web_accessible_resources,undefined);
+  assert.ok(fs.existsSync(path.join(directory,manifest.background.service_worker)));
+  for (const name of fs.readdirSync(directory,{recursive:true})) {
+    const file = path.join(directory,name);
+    if (fs.statSync(file).isFile()) assert.ok(!fs.readFileSync(file,'utf8').includes('private-placeholder'));
   }
-  for (const suffix of ['', '../private', 'x?port=5', 'x/../y', 'a#b', 'x\nextra', '%2f', 'a\\b', '@evil.test']) {
-    fs.writeFileSync(file,'123\n/devtools/browser/'+suffix);
-    assert.equal(endpoint(file), undefined);
-  }
-  fs.writeFileSync(file,'123\nws://remote/devtools/browser/id');
-  assert.equal(endpoint(file), undefined);
+  const installer = fs.readFileSync(new URL('../flow-helper/install.ps1',import.meta.url),'utf8');
+  assert.match(installer,/provision\(process\.argv/);
+  assert.match(installer,/chrome:\/\/extensions.*Developer mode/);
+  assert.match(installer,/Load unpacked/);
+  assert.doesNotMatch(installer,/chrome-profile|chrome:\/\/inspect/);
 });
 
-function laptop(t) {
-  const file = fixture(t);
+test('loopback rejects web origins, other extensions, wrong pairing on either end and replays', {
+  timeout:10000, skip:!WebSocket,
+}, async t => {
+  const data = folder(t);
+  const links = [];
+  const server = await listen(data, pipe => links.push(pipe));
+  t.after(() => server.close());
+  const second = await listen(folder(t), () => {});
+  t.after(() => second.close());
+  assert.ok(ports.includes(server.port) && ports.includes(second.port) && server.port !== second.port);
+  const url = 'ws://127.0.0.1:' + server.port + '/flow';
+  for (const from of ['https://flow.google.com','http://127.0.0.1','chrome-extension://'+'a'.repeat(32),undefined]) {
+    const socket = new WebSocket(url,{origin:from});
+    const [error] = await once(socket,'error');
+    assert.match(error.message,/401/);
+  }
+  const { secret } = provision(data);
+  const wrong = new WebSocket(url,{origin});
+  await once(wrong,'open');
+  let authorized = false;
+  const unpaired = channel(wrong,provision(folder(t)).secret,false);
+  unpaired.onready = () => { authorized = true; };
+  await once(wrong,'close');
+  assert.equal(authorized,false);
+  assert.equal(links.length,0);
+
+  const socket = new WebSocket(url,{origin});
+  await once(socket,'open');
+  const captured = [];
+  const write = socket.send.bind(socket);
+  socket.send = bytes => { captured.push(bytes); write(bytes); };
+  const joined = new Promise(resolve => {
+    const pipe = channel(socket,secret,false);
+    pipe.onready = () => pipe.send({ type:'join',version:'1.0.0' });
+    pipe.onpacket = resolve;
+  });
+  assert.equal((await joined).type,'accepted');
+  assert.equal(links.length,1);
+  socket.close();
+  await once(socket,'close');
+  const replay = new WebSocket(url,{origin});
+  await once(replay,'open');
+  for (const data of captured) replay.send(data);
+  await once(replay,'close');
+  assert.equal(links.length,1);
+});
+
+test('an older extension reloads only when idle', { skip:!WebSocket, timeout:8000 }, async t => {
+  const data = folder(t);
+  let busy = true;
+  const server = await listen(data, () => {}, () => busy);
+  t.after(() => server.close());
+  const { secret } = provision(data);
+  async function join() {
+    const socket = new WebSocket('ws://127.0.0.1:'+server.port+'/flow',{origin});
+    await once(socket,'open');
+    const pipe = channel(socket,secret,false);
+    const reply = await new Promise(resolve => {
+      pipe.onready = () => pipe.send({ type:'join', version:'0.0.1' });
+      pipe.onpacket = resolve;
+    });
+    pipe.close();
+    await once(socket,'close');
+    return reply.type;
+  }
+  assert.equal(await join(),'accepted');
+  busy = false;
+  assert.equal(await join(),'reload');
+});
+
+test('absent extension waits for owner, signed-out checks are one minute apart, closed tab waits for work', async t => {
+  t.mock.timers.enable({ apis:['Date'] });
   const tabs = [], diagnosed = [], checked = [];
-  const ctx = { sharedBrowser: true };
-  const state = { connects: 0, disconnects: 0, connected: true, signedIn: true };
+  const ctx = { sharedBrowser:true };
+  let connect, signedIn = false;
   const context = {
     pages() { assert.fail('must never enumerate existing tabs'); },
     async newPage() {
       const page = {
-        closed: false, location: 'about:blank',
+        closed:false, location:'https://flow.google.com/',
         isClosed() { return this.closed; },
         url() { return this.location; },
-        async goto(url) { this.location = url; },
         async close() { this.closed = true; },
       };
       tabs.push(page);
@@ -57,192 +138,60 @@ function laptop(t) {
   };
   const driver = {
     async check(tab, options) {
-      assert.equal(options.sharedBrowser, true);
+      assert.equal(options.sharedBrowser,true);
       checked.push(tab);
-      return { state: state.signedIn ? 'ready' : 'needs_sign_in' };
+      return { state:signedIn ? 'ready' : 'needs_sign_in' };
     },
-    async diagnose(tab) { diagnosed.push(tab); return { title: 'Flow' }; },
+    async diagnose(tab) { diagnosed.push(tab); return { title:'Flow' }; },
   };
-  const connect = async (url, opts) => {
-    assert.equal(url, 'ws://127.0.0.1:54321/devtools/browser/unique-id');
-    assert.deepEqual(opts, { timeout: 180000, noDefaults: true });
-    state.connects++;
-    if (state.failure) throw state.failure;
-    if (state.prompt) await state.prompt;
-    return {
-      browser: {
-        contexts: () => [context], isConnected: () => state.connected,
-        close() { assert.fail('must disconnect only'); },
-      },
-      disconnect: () => state.disconnects++,
-    };
-  };
-  const session = chrome(ctx, driver, { file, connect });
-  t.after(() => session.close());
-  return { file, state, session, tabs, diagnosed, checked };
-}
-
-test('one connection, one owned tab, private diagnostics, no replacement until work, tab-only shutdown', async t => {
-  const { session, state, tabs, diagnosed, checked, file } = laptop(t);
-  assert.equal((await session.check()).state, 'ready');
-  assert.equal(tabs[0].url(), 'https://flow.google.com/');
-  assert.equal(await session.forTask(), tabs[0]);
-  assert.equal((await session.diagnose()).title, 'Flow');
+  const session = await chrome(ctx,driver,{
+    start(data,link) { connect = link; return {close(){}}; },
+    connect() { return { isConnected:() => true, contexts:() => [context] }; },
+  });
+  assert.deepEqual(await session.check(),{state:'needs_owner',note:'Install or switch on the Subcrew extension in Chrome (chrome://extensions).'});
+  await connect({},false);
+  const signedOut = { state:'needs_sign_in', note:'Sign in to Google in your normal Chrome.' };
+  assert.deepEqual(await session.check(),signedOut);
+  signedIn = true;
+  t.mock.timers.tick(59999);
+  assert.deepEqual(await session.check(),signedOut);
+  assert.equal(checked.length,1);
+  t.mock.timers.tick(1);
+  assert.equal((await session.check()).state,'ready');
+  assert.equal((await session.diagnose()).title,'Flow');
   for (const url of ['https://accounts.google.com/', 'https://mail.example/', 'https://flow.google.com.example/']) {
     tabs[0].location = url;
     assert.deepEqual(await session.diagnose(), {});
   }
   tabs[0].closed = true;
   await session.check();
-  await session.check();
-  assert.equal(tabs.length, 1);
-  assert.deepEqual(await session.diagnose(), {});
-  assert.deepEqual(diagnosed, [tabs[0]]);
-  assert.equal(await session.forTask(), tabs[1]);
-  assert.deepEqual(checked, tabs);
-  assert.equal(state.connects, 1);
+  assert.equal(tabs.length,1);
+  assert.deepEqual(await session.diagnose(),{});
+  assert.deepEqual(diagnosed,[tabs[0]]);
+  assert.equal(await session.forTask(),tabs[1]);
   await session.close();
-  assert.equal(tabs[1].closed, true);
-  assert.equal(state.disconnects, 1);
-  assert.equal(fs.readFileSync(file,'utf8'), portData);
+  assert.equal(tabs[1].closed,true);
 });
 
-test('missing file, dead port and browser exit wait quietly for Chrome', async t => {
-  t.mock.timers.enable({ apis: ['Date'] });
-  const { session, file, state, tabs } = laptop(t);
-  fs.rmSync(file);
-  const offline = { state:'needs_owner', note: openChrome };
-  assert.deepEqual(await session.check(), offline);
-  assert.equal(state.connects, 0);
-  fs.writeFileSync(file, portData);
-  state.failure = Object.assign(Error(), { code: 'ECONNREFUSED' });
-  assert.deepEqual(await session.check(), offline);
-  state.failure = null;
-  t.mock.timers.tick(5000);
-  assert.equal((await session.check()).state, 'ready');
-  state.connected = false;
-  assert.deepEqual(await session.check(), offline);
-  assert.equal(tabs.length, 1);
-  assert.equal(session.current(), undefined);
-  state.connected = true;
-  t.mock.timers.tick(5000);
-  assert.equal((await session.check()).state, 'ready');
-  assert.equal(tabs.length, 2);
-});
-
-test('pending permission remains a single request, rejection or timeout waits five minutes', async t => {
-  t.mock.timers.enable({ apis: ['Date'] });
-  const { session, state } = laptop(t);
-  let reject;
-  state.prompt = new Promise((_, no) => { reject = no; });
-  const prompt = { state:'needs_owner', note:'Click Allow in Chrome.' };
-  assert.deepEqual(await session.check(), prompt);
-  assert.deepEqual(await session.check(), prompt);
-  reject(Error('Refused'));
-  await new Promise(resolve => setImmediate(resolve));
-  state.prompt = null;
-  t.mock.timers.tick(299999);
-  assert.equal((await session.check()).state, 'needs_owner');
-  assert.equal(state.connects, 1);
-  t.mock.timers.tick(1);
-  state.failure = Error('Timed out');
-  assert.equal((await session.check()).state, 'needs_owner');
-  t.mock.timers.tick(299999);
-  await session.check();
-  assert.equal(state.connects, 2);
-});
-
-test('signed-out helpers recheck the same tab once a minute without opening windows', async t => {
-  t.mock.timers.enable({ apis: ['Date'] });
-  const { session, state, tabs, checked } = laptop(t);
-  state.signedIn = false;
-  const signedOut = { state:'needs_sign_in', note:'Sign in to Google in your normal Chrome.' };
-  assert.deepEqual(await session.check(), signedOut);
-  state.signedIn = true;
-  t.mock.timers.tick(59999);
-  assert.deepEqual(await session.check(), signedOut);
-  assert.equal(checked.length, 1);
-  t.mock.timers.tick(1);
-  assert.equal((await session.check()).state, 'ready');
-  assert.equal(tabs.length, 1);
-  assert.equal(state.connects, 1);
-});
-
-test('the CDP transport blocks browser-wide overrides, foreign targets and unrelated sessions', async () => {
+test('transport never forwards browser commands, foreign session requests or unowned child events', async () => {
   const sent = [], received = [];
-  const socket = Object.assign(new EventEmitter(), { send: text => sent.push(JSON.parse(text)) });
-  const transport = tabTransport(socket);
-  transport.onmessage = message => received.push(message);
-  for (const method of ['Browser.close','Browser.setDownloadBehavior','Target.getTargets','Target.closeTarget','Target.attachToTarget']) {
-    transport.send({ id: 1, method, params: { targetId:'personal' } });
+  const pipe = { send: msg => sent.push(msg) };
+  const transport = tabTransport(pipe);
+  transport.onmessage = msg => received.push(msg);
+  transport.send({id:1,method:'Browser.getVersion'});
+  transport.send({id:2,method:'Target.setAutoAttach'});
+  transport.send({id:3,method:'Target.createTarget',params:{url:'about:blank'}});
+  pipe.onpacket({type:'reply',id:3});
+  const sessionId = received[0].params.sessionId;
+  for (const method of ['Browser.close','Storage.getCookies','Network.setCookie','Security.enable','Target.getTargets','Target.attachToTarget']) {
+    transport.send({id:4,method,sessionId});
   }
-  transport.send({ id: 2, method: 'Page.navigate', sessionId: 'other' });
-  socket.emit('message', JSON.stringify({ sessionId:'other', method:'Page.frameNavigated' }));
-  assert.equal(received.length,0);
+  transport.send({id:5,method:'Page.navigate',sessionId:'foreign'});
+  pipe.onpacket({type:'event',child:'foreign',method:'Page.loadEventFired'});
   await Promise.resolve();
-  assert.equal(sent.length,0);
-  assert.equal(received.filter(r => r.error).length,6);
+  assert.equal(sent.length,1);
+  assert.equal(received.filter(r=>r.error).length,7);
+  pipe.onpacket({type:'event',method:'Target.attachedToTarget',params:{sessionId:'frame',targetInfo:{type:'iframe'}}});
+  transport.send({id:6,method:'Runtime.enable',sessionId:'frame'});
+  assert.equal(sent[1].child,'frame');
 });
-
-test('installer gives the two steps without creating a profile and helper never starts or kills Chrome', () => {
-  const installer = fs.readFileSync(new URL('../flow-helper/install.ps1',import.meta.url),'utf8');
-  assert.ok(installer.includes(openChrome));
-  assert.ok(installer.includes('Click Allow in Chrome.'));
-  assert.doesNotMatch(installer, /chrome-profile/);
-  for (const file of ['chrome','worker','tabTransport']) {
-    const source = fs.readFileSync(new URL('../flow-helper/'+file+'.mjs',import.meta.url),'utf8');
-    assert.doesNotMatch(source, /child_process|\.kill\(|\.launch\(|Browser\.close|Browser\.setDownloadBehavior|chrome-profile/);
-  }
-});
-
-// Exercise the actual pinned Playwright against an in-memory simulation of
-// Chrome on loopback. CI installs the helper dependency on both platforms.
-const helperRequire = createRequire(new URL('../flow-helper/package.json', import.meta.url));
-let installed = false;
-try { installed = !!helperRequire.resolve('playwright-core'); } catch { /* server-only install */ }
-test('Playwright attaches exclusively to the newly created target and disconnects without closing Chrome',
-  { skip: installed ? false : 'Run npm ci --prefix flow-helper first', timeout: 15000 }, async t => {
-    const { wsServer } = helperRequire('playwright-core/lib/utilsBundle');
-    const server = new wsServer({ host: '127.0.0.1', port: 0 });
-    t.after(() => {
-      for (const socket of server.clients) socket.terminate();
-      server.close();
-    });
-    await once(server, 'listening');
-    const sent = [];
-    server.on('connection', socket => socket.on('message', data => {
-      const request = JSON.parse(data);
-      sent.push(request);
-      const { id, method, sessionId } = request;
-      const event = (method, params) => socket.send(JSON.stringify({ method, params }));
-      const result = {
-        'Browser.getVersion': { product: 'Chrome/145.0', userAgent: 'Chrome' },
-        'Target.getTargetInfo': { targetInfo: { type: 'browser' } },
-        'Target.createTarget': { targetId: 'mine' },
-        'Target.attachToTarget': { sessionId: 'own' },
-        'Page.getFrameTree': { frameTree: { frame: { id: 'mine', url: 'about:blank', loaderId: 'L', securityOrigin: 'about:blank' } } },
-      }[method] ?? {};
-      if (method === 'Target.attachToTarget') {
-        for (const [sessionId,targetId] of [['foreign','personal'],['own','mine']]) {
-          event('Target.attachedToTarget', { sessionId, targetInfo: { type:'page', browserContextId:'ctx', targetId, url:'about:blank' } });
-        }
-      }
-      if (method === 'Target.closeTarget') event('Target.detachedFromTarget', { sessionId:'own', targetId:'mine' });
-      socket.send(JSON.stringify({ id, sessionId, result }));
-    }));
-    const connection = await connectChrome('ws://127.0.0.1:'+server.address().port+'/devtools/browser/test',
-      { timeout: 5000, noDefaults: true }, new AbortController().signal);
-    const page = await connection.browser.contexts()[0].newPage();
-    await page.close();
-    const disconnected = once(connection.browser, 'disconnected');
-    connection.disconnect();
-    await disconnected;
-    assert.deepEqual(sent.filter(r => !r.sessionId).map(r => r.method), [
-      'Browser.getVersion','Target.getTargetInfo','Target.createTarget','Target.attachToTarget','Target.closeTarget',
-    ]);
-    for (const { params, sessionId, method } of sent) {
-      if (sessionId) assert.equal(sessionId, 'own');
-      if (params?.targetId) assert.equal(params.targetId, 'mine');
-      assert.doesNotMatch(method, /^Browser\.(?!getVersion)/);
-    }
-  });
