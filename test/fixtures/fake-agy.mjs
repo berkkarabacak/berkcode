@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
+  if (process.env.FAKE_AGY_SLOW_VERSION) await delay(10000);
   console.log('1.5.23');
   process.exit(0);
 }

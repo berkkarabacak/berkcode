@@ -6,7 +6,7 @@ import { endRestBackOff, restAccount } from './accounts.js';
 import { pictureReport } from './agents/pictureEvents.js';
 import { redact } from './redact.js';
 import {
-  changes, checkDirectory, cleanOriginals, folderOf, framesOf, framesToday, inspectImage, jobById, originalRoot,
+  changes, checkDirectory, cleanOriginals, folderOf, framesOf, framesToday, inspectImage, jobById, readThreadImage,
   outputPath, pictureStatus, problem, providerText, readFile, referencePaths, removeJob, requireJob, sweepPictures, today, TYPES, writeFile,
 } from './pictureStore.js';
 import { endActivity, holdPictures, inspectProvider, nextDay, pictureHold, providerOrder, runPicture, sessionContext } from './pictureProviders.js';
@@ -50,16 +50,19 @@ function clearOutput(f) {
 }
 
 function collect(frame, result) {
-  if (result.invalidPaths || result.images?.length !== 1) return null;
-  const [file] = result.images;
+  if (result.invalidPaths) return null;
   let bytes;
   if (result.codexHome) {
-    const root = originalRoot(result.codexHome, file);
-    if (root) bytes = readFile(file, undefined, root);
-  } else if (Buffer.isBuffer(file)) {
-    if (file.length <= 32 * 1024 * 1024) bytes = file;
-  } else if (typeof file === 'string') {
-    bytes = readFile(file, undefined, path.join(folderOf(frame.job_id), 'out'));
+    if (result.imageCalls !== 1) return null;
+    bytes = readThreadImage(result.codexHome, result.sessionId);
+  } else {
+    if (result.images?.length !== 1) return null;
+    const [file] = result.images;
+    if (Buffer.isBuffer(file)) {
+      if (file.length <= 32 * 1024 * 1024) bytes = file;
+    } else if (typeof file === 'string') {
+      bytes = readFile(file, undefined, path.join(folderOf(frame.job_id), 'out'));
+    }
   }
   const info = bytes && inspectImage(bytes);
   if (!info) return null;
@@ -72,7 +75,12 @@ function reportOf(result) {
   if (tool && tool.status !== 'error') return tool;
   // Some CLI versions report only "failed" on the tool event. The worker's
   // structured reply can still distinguish a refusal or a picture limit.
-  try { return pictureReport(JSON.parse(result.summary)) ?? tool; } catch { return tool; }
+  // A model reply can signal a picture limit, but cannot set its duration.
+  try {
+    const reply = pictureReport(JSON.parse(result.summary));
+    if (reply) return { status: reply.status, message: reply.message };
+  } catch { /* No structured worker reply. */ }
+  return tool;
 }
 
 function reconcile(ctx, frame, result) {
@@ -85,7 +93,7 @@ function reconcile(ctx, frame, result) {
   if (agent === 'codex' && result.usageLimit && !stopReason) {
     const resting = restAccount(account, result.usageLimit.resetAt);
     again = new Date(resting.rest_until).toISOString();
-  } else if (report?.status === 'limit' || (agent === 'antigravity' && result.usageLimit)) {
+  } else if (stopReason !== 'picture_jobs_off' && (report?.status === 'limit' || (agent === 'antigravity' && result.usageLimit))) {
     again = holdPictures(job.provider, report?.resetAt ?? result.usageLimit?.resetAt);
   } else if (result.outcomes?.[0] === 'success') endRestBackOff(account.id);
 
@@ -94,7 +102,7 @@ function reconcile(ctx, frame, result) {
   else if (!result.invalidPaths && report?.status === 'refused') fail(frame, 'refused', diagnostic);
   else if ((!stopReason && !result.fatal) || stopReason === 'timeout') {
     if (frame.attempts >= 2) {
-      const failed = !result.invalidPaths && !result.images?.length && (report?.status === 'error' || result.outcomes?.[0] === 'error');
+      const failed = !result.invalidPaths && !result.imageCalls && !result.images?.length && (report?.status === 'error' || result.outcomes?.[0] === 'error');
       fail(frame, failed ? 'generation_failed' : 'invalid_output', diagnostic);
     } else {
       db.prepare("UPDATE picture_frames SET status='queued' WHERE job_id=? AND frame_id=?").run(job.job_id, frame.frame_id);
@@ -254,6 +262,7 @@ export function retryJob(id) {
 
 export function pictureSettingsChanged() {
   if (!getSetting('picture_jobs')) {
+    db.exec('DELETE FROM picture_holds');
     for (const job of pending()) cancelJob(job.job_id, false, 'picture_jobs_off').catch(console.error);
   } else wakePictures();
 }

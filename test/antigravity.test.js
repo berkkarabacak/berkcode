@@ -160,6 +160,18 @@ test('checks version and discovers models and thinking levels on a private copy 
   assert.equal(events().at(-1).method, 'session/close');
 });
 
+test('a slow version command still gets the running CLI version from ACP', async () => {
+  installToken();
+  process.env.FAKE_AGY_SLOW_VERSION = '1';
+  try {
+    const status = await antigravityStatus({ refresh: true });
+    assert.equal(status.loggedIn, true);
+    assert.equal(status.version, '1.5.23');
+  } finally {
+    delete process.env.FAKE_AGY_SLOW_VERSION;
+  }
+});
+
 test('lets agy finish saving after stdin ends', async () => {
   const p = project('graceful-close');
   process.env.FAKE_AGY_SLOW_CLOSE = '1';

@@ -102,7 +102,7 @@ export const SETTINGS_PAGES = {
     subtitle: 'Let connected apps make pictures using your subscription allowance.',
     rows: [
       row('jobs', 'Picture jobs', 'Turn off to stop active jobs and block new requests.'),
-      row('google', 'Allow Google', 'Enable only after checking that Antigravity can make pictures on your Google AI plan.'),
+      row('google', 'Allow Google', 'Antigravity can read workspace files without asking. Subcrew requests a block, but enforcement is unverified. Keep off until access and Google AI plan coverage are verified.'),
       row('google_first', 'Try Google first', 'Automatic jobs start with ChatGPT unless you choose Google first. Each job stays with one provider.'),
       row('reserve', 'Keep in reserve', 'Jobs stop if the remaining allowance falls below this percentage or cannot be checked. Set 0 to allow unknown usage.'),
       row('daily', 'Pictures per day', 'Across both providers. The count resets at midnight UTC.'),

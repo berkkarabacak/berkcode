@@ -27,7 +27,8 @@ const { getProject } = await import('../src/projects.js');
 const store = await import('../src/pictureStore.js');
 const queue = await import('../src/pictureQueue.js');
 const { invalidateCodexStatus } = await import('../src/agents/codexInfo.js');
-const { picturePrompt } = await import('../src/pictureProviders.js');
+const { codexExecArgs } = await import('../src/agents/codex.js');
+const { holdPictures, pictureHold, picturePrompt } = await import('../src/pictureProviders.js');
 
 const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -231,7 +232,7 @@ test('reserve, usage limits during a session and daily cap stop work', async () 
   assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
   db.exec('DELETE FROM picture_holds');
   const known = await finished(await submit(make('known','known limit')));
-  assert.ok(Math.abs(Date.parse(known.available_again_at) - Date.now() - 1800000) < 10000);
+  assert.ok(Math.abs(Date.parse(known.available_again_at) - Date.now() - 3600000) < 10000);
   assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
   db.exec('DELETE FROM picture_holds');
   const failed = await finished(await submit(make('runner','runner limit')));
@@ -278,7 +279,10 @@ test('pause holds queued work, no paid sign-in or stand-in, no backups, memory o
     assert.ok(s.args.includes('features.view_image=false'));
     assert.ok(s.args.includes('--no-subagents'));
     assert.equal(s.args[s.args.indexOf('--sandbox') + 1], 'read-only');
-    assert.doesNotMatch(s.args.join(' '), /mcp_servers|resume/);
+    assert.ok(s.args.includes('--ephemeral'));
+    assert.ok(s.args.includes('features.apps=false') && s.args.includes('features.plugins=false'));
+    assert.ok(s.args.includes('mcp_servers={}'));
+    assert.doesNotMatch(s.args.join(' '), /mcp_servers\.|resume/);
   }
   assert.equal(backupInfo({ withFiles: true }).file_count, 0);
   for (const row of db.prepare("SELECT * FROM runs WHERE trigger='pictures'").all()) {
@@ -389,6 +393,70 @@ test('one frame per turn, no shifts after a failed frame, portable filenames and
   const invalid = await finished(await submit(make('invalid-events', 'multiple', 'wrong paths', 'missing')));
   assert.deepEqual(invalid.frames.map(f => f.error), Array(3).fill('invalid_output'));
   assert.ok(invalid.frames.every(f => f.attempts === 2 && !f.image_url));
+});
+
+test('Codex 0.179 requires exactly one completed image call and one file in the fresh thread', async () => {
+  const valid = await finished(await submit(make('thread-images', 'live', 'legacy', 'legacy call')));
+  assert.equal(valid.status, 'done');
+  assert.ok(valid.frames.every(f => f.sha256 === store.digest(png) && f.attempts === 1));
+  const invalid = await finished(await submit(make('missing-or-extra', 'empty', 'multiple', 'no call', 'extra call')));
+  assert.ok(invalid.frames.every(f => f.error === 'invalid_output' && f.attempts === 2));
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'codex', 'generated_images')), []);
+});
+
+test('thread collection rejects escapes, links and mismatched folders', () => {
+  const home = path.join(tmp, 'test-profile');
+  const dir = path.join(home, 'generated_images', 'test-1');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'saved.JPEG'), png);
+  assert.deepEqual(store.readThreadImage(home, 'test-1'), png);
+  for (const id of ['../test-1', 'x/../test-1', 'other', '.', '', undefined]) assert.equal(store.readThreadImage(home, id), null);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(dir, path.join(home, 'generated_images', 'redirect'));
+    assert.equal(store.readThreadImage(home, 'redirect'), null);
+    fs.symlinkSync(path.join(tmp, 'fixture.png'), path.join(dir, 'linked.png'));
+    fs.unlinkSync(path.join(dir, 'saved.JPEG'));
+    assert.equal(store.readThreadImage(home, 'test-1'), null);
+  }
+});
+
+test('picture exec is ephemeral and disables additional tools without changing coding', () => {
+  const base = { folder: tmp, memoryUrl: 'http://localhost/unused', instructions: '' };
+  const coding = codexExecArgs(base);
+  const pictures = codexExecArgs({ ...base, pictures: true });
+  for (const arg of ['--ephemeral', '--ignore-user-config', '--no-subagents', 'features.shell_tool=false',
+    'features.view_image=false', 'web_search="disabled"', 'mcp_servers={}']) {
+    assert.ok(pictures.includes(arg), arg);
+    assert.ok(!coding.includes(arg), arg);
+  }
+  for (const feature of ['hooks', 'memories', 'external_agent_memory_import', 'mcp_connection_sharing',
+    'skill_mcp_dependency_install', 'goals', 'sleep_tool', 'model_catalog_lookup', 'multi_agent', 'tool_suggest']) {
+    assert.equal(pictures[pictures.indexOf(feature) - 1], '--disable', feature);
+    assert.ok(!coding.includes(feature));
+  }
+  // Existing shared protections must stay in force for coding as well.
+  for (const arg of ['features.apps=false', 'features.plugins=false']) {
+    assert.ok(pictures.includes(arg) && coding.includes(arg));
+  }
+  assert.ok(coding.some(arg => arg.includes(base.memoryUrl)));
+  assert.ok(!pictures.some(arg => arg.includes(base.memoryUrl)));
+});
+
+test('model reset dates are ignored, provider holds are bounded, and switching off clears them', async () => {
+  db.prepare("INSERT INTO picture_holds VALUES ('chatgpt', ?)").run(Date.parse('2099-01-01T00:00:00Z'));
+  store.sweepPictures();
+  assert.equal(pictureHold('chatgpt'), null);
+  const job = await finished(await submit(make('far-future', 'far limit')));
+  assert.equal(job.stop_reason, 'allowance_exhausted');
+  assert.ok(Math.abs(Date.parse(job.available_again_at) - Date.now() - 3600000) < 10000);
+  assert.ok(Math.abs(Date.parse(holdPictures('google', '2099-01-01T00:00:00Z')) - Date.now() - 86400000) < 10000);
+  setSetting('picture_jobs', false);
+  queue.pictureSettingsChanged();
+  setSetting('picture_jobs', true);
+  queue.pictureSettingsChanged();
+  assert.equal(pictureHold('chatgpt'), null);
+  assert.equal(pictureHold('google'), null);
+  assert.equal((await call('GET', '/capabilities')).providers[0].available, true);
 });
 
 test('capabilities and submission share the per-home account and usage probe', async () => {

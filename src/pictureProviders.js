@@ -8,7 +8,7 @@ import { runCodexConversation } from './agents/codex.js';
 import { runAntigravityConversation } from './agents/antigravity.js';
 import { createSteps, finishRunActivity, runEndReason } from './activity.js';
 import { PICTURE_DIR } from './paths.js';
-import { folderOf, framesToday, MAX_REFERENCE, problem, requireOn, trackOriginal, trackPictureThread, TYPES } from './pictureStore.js';
+import { folderOf, framesToday, MAX_REFERENCE, problem, requireOn, trackPictureThread, TYPES } from './pictureStore.js';
 
 const agents = { chatgpt: 'codex', google: 'antigravity' };
 export const providerOrder = () => getSetting('picture_google_first') ? ['google','chatgpt'] : ['chatgpt','google'];
@@ -33,7 +33,8 @@ export function pictureHold(id) {
 
 export function holdPictures(id, reset) {
   const at = resetTime(reset);
-  const until = at > Date.now() ? at : Date.now() + 3600_000;
+  const nowMs = Date.now();
+  const until = at > nowMs ? Math.min(at, nowMs + 86400_000) : nowMs + 3600_000;
   db.prepare(`INSERT INTO picture_holds VALUES (?,?) ON CONFLICT(provider)
     DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)`).run(id, until);
   return pictureHold(id);
@@ -114,7 +115,7 @@ export function picturePrompt(job, frame) {
 Call ${google ? 'the built-in image generator generate_image once with the prompt, ImagePaths and AspectRatio when supplied' : 'the built-in image tool once with the prompt, only the listed referenced_image_paths (omit when none) and transparent_background false'}.
 Do not use other tools, view or copy the output, read or write files, or retry. Reply only with JSON {"status":"ok"}.
 For content refusals use status "refused", for a picture usage or rate limit "limit", and for any other failure "error".
-Include the provider's error in "message" and its reset time in "reset_at" (UTC ISO 8601) only when given.
+Include the provider's error in "message".
 
 ${JSON.stringify(request, null, 2)}`;
 }
@@ -141,7 +142,6 @@ export async function runPicture(ctx, frame) {
   const run = agent === 'codex' ? runCodexConversation : runAntigravityConversation;
   if (agent === 'codex') {
     const profile = home ?? codexHome();
-    ctx.trackOriginal = file => trackOriginal(job.job_id, profile, file);
     ctx.rememberSession = id => trackPictureThread(job.job_id, profile, id);
   }
   const options = { ctx, picturePaths: frame.paths, projectId, folder: folderOf(job.job_id), home, runId, pictures: true, pictureAccount: ctx.login,
