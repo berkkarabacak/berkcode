@@ -10,7 +10,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Change KIMI_VERSION to a newer release to upgrade the CLI.
-ARG KIMI_VERSION=2.10.1
+ARG KIMI_VERSION=2.10.2
 
 # Kimi Code CLI with its official installer (glibc build) into /opt/kimi-code; its login lives in the volume.
 RUN set -eu; \
