@@ -2,13 +2,14 @@
 
 [Windows setup and removal](../flow-helper/README.md) · [Picture jobs API](IMAGE-JOBS.md)
 
-The helper polls your Subcrew from your laptop. There is no inbound laptop port to expose. The owner signs into a separate Chrome profile in a plain window with debugging off. After that window closes, the helper starts visible Chrome with a temporary local debugging port and connects Playwright to one tab. It uses the installed Chrome, with no browser download. The server receives pictures and diagnostics. Google credentials stay in Chrome.
+The helper polls Subcrew from your laptop and uses your existing Google sign-in in everyday Chrome. It opens one Flow tab. It never launches or quits Chrome.
 
-The plain Chrome window opens Google sign-in directly and returns you to Flow.
+1. Open `chrome://inspect/#remote-debugging` in your normal Chrome and tick **Allow remote debugging for this browser instance**.
+2. When the helper asks, click **Allow** in Chrome.
 
-> Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.
+**Any program you click Allow for can control your whole Chrome browser**, including other signed-in tabs. Only approve a prompt you expect from the helper. Turn remote debugging off at `chrome://inspect/#remote-debugging` when you are done making pictures.
 
-If you close the window before signing in, the helper says “Not signed in yet. Opening the sign-in window again.” It waits five seconds before reopening Google sign-in.
+Chrome asks for [permission on each connection](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session). The helper keeps a single connection open. A refused or timed-out prompt delays the next request by at least five minutes. A restart will try sooner. If Google needs a sign-in, sign in in your normal Chrome. The helper checks again every minute.
 
 The live page driver is in `flow-helper/flowDriver.mjs`. Automated tests use a separate fake driver and make no Google requests.
 
@@ -62,7 +63,7 @@ All paths below are relative to `/api/v1/images/workers`. Every route, including
 Only the installer, `GET /flow-helper/install.ps1`, is public. It contains no credentials.
 
 ```json
-{"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.0.3","state":"ready","wait_seconds":25}
+{"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.1.0","state":"ready","wait_seconds":25}
 ```
 
 Generate a stable worker_id once using 8–64 letters, digits, underscores or hyphens. State is `ready`, `busy`, `needs_sign_in` or `needs_owner`. An optional note explains it. Polls wait 0–25 seconds. Readiness expires after 90 seconds. Each successful poll includes `helper.latest_version` and `settings_version`, a short hash of the Flow switch and its settings. Send the last `settings_version` with the next poll so a change ends the wait early. A response can also include a one-shot `command`. When idle it has `task: null`, poll_after_seconds and reason `idle`, `pacing`, `daily_cap`, `provider_off` or `hold`.
@@ -80,17 +81,19 @@ A task includes task_id (`wt_…`), lease_token, job_id, frame_id, attempt, prom
 
 ## Driver handoff
 
-Replace only `flow-helper/flowDriver.mjs`. Export three async functions. The helper supplies the Playwright page and `ctx = { log(text), dataDir }`.
+The driver receives only the helper’s own Playwright page and `ctx = { log(text), dataDir, sharedBrowser: true }`. The shared browser flag skips the download path that would change Chrome’s download settings.
 
 - `check(page, ctx)` returns `{state, note?}`. Use ready, needs_sign_in or needs_owner. Keep returning needs_owner while a human decision is pending.
 - `generate(page, task, ctx)` receives `{prompt, aspectRatio, model, references: [{path, mediaType}], acceptUploadRights, timeoutMs}`. The driver gets 300,000 ms. The worker keeps renewing the lease and allows one more minute for a specific driver error before its own safety timeout. Use the files as supplied and return `{bytes: Buffer, mediaType}`. Throw `new DriverError(kind, message, {retryAfterSeconds})` from `./errors.mjs`. The helper owns retries, heartbeat, delivery and temporary file cleanup.
 - `diagnose(page)` returns `{url, title, text, screenshot}`. The screenshot is a PNG Buffer. Omit sensitive information.
 
-Use the writable `ctx.dataDir` for `flow-state.json`, `uploads/` and `downloads/`. Startup only removes abandoned temporary reference folders. Release files and recovery records live under `app/`. Updates only switch the top-level version pointer `current.txt` and preserve driver data.
+Use the writable `ctx.dataDir` for `flow-state.json` and `uploads/`. Startup only removes abandoned temporary reference folders. Release files and recovery records live under `app/`. Updates only switch the top-level version pointer `current.txt` and preserve driver data.
 
 ## Recovery and updates
 
-Before either Chrome launch, the helper checks for an old debugging session in its own profile and tries to close that specific browser. If Chrome hands off to an existing window and exits immediately, close the helper's Chrome window. The helper reports `needs_owner` and tries again.
+The helper reads `DevToolsActivePort` in Chrome’s default user data folder. It checks both lines, connects only to the loopback WebSocket at `127.0.0.1` and allows 180 seconds for approval. There is no HTTP discovery or redirect. A missing file or dead port leaves the helper waiting for Chrome.
+
+Playwright uses [noDefaults](https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp-option-no-defaults) to preserve existing settings. An in-process filter blocks automatic attachment to other tabs and allows explicit attachment only to the target the helper creates. Diagnostics are restricted to its own Flow tab. Closing that tab delays replacement until a task arrives. A normal shutdown closes only that tab and disconnects.
 
 Unexpected worker exits trigger a restart after five seconds, doubling up to five minutes. The worker signals readiness after its first successful poll. Requested restarts after readiness start at one second and also double up to five minutes. Exit code 75 before readiness counts as a crash. Ten healthy minutes reset the delay.
 
@@ -98,4 +101,4 @@ A release becomes healthy after a successful poll and one minute of uptime. If u
 
 Bump the numeric x.y.z version in the helper package and lockfile for each release. The installer and updater verify every file before switching `current.txt` and keep the prior version. Both install dependencies with `npm ci` from the checked lockfile. If a folder rename fails, the installer restores the inactive version it moved aside. The supervisor holds the single-instance lock across worker restarts. Windows requests wakefulness only while running.
 
-For isolated tests set `SUBCREW_HELPER_DIR` to a private fixture folder and `SUBCREW_HELPER_FAKE=1`. Never use the fake driver against a real queue. It needs no Chrome or dependency install. The prompts `refused`, `limit`, `error`, `needs_owner` simulate failures and `slow` delays a result for cancellation tests. Run `npm test` from the repository root.
+For isolated tests set `SUBCREW_HELPER_DIR` to a private fixture folder and `SUBCREW_HELPER_FAKE=1`. Never use the fake driver against a real queue. It needs no Chrome or dependency install. The prompts `refused`, `limit`, `error`, `needs_owner` simulate failures and `slow` delays a result for cancellation tests. Run `npm ci --prefix flow-helper --ignore-scripts` before `npm test` from the repository root to include the Playwright protocol test against a simulated Chrome endpoint.

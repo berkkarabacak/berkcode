@@ -1,10 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { chrome } from '../flow-helper/chrome.mjs';
 import { acquire, running } from '../flow-helper/lock.mjs';
 import { install, publish, repair, sha256 } from '../flow-helper/update.mjs';
 import { generate, ownerPause, diagnostics, retrySeconds } from '../flow-helper/generation.mjs';
@@ -61,76 +59,6 @@ test('only consecutive early crashes roll back, and a different release clears t
   recordExit(data, next, 60001, false, true);
   for (let i = 0; i < 3; i++) recordExit(data, next, 100, false);
   assert.equal(currentVersion(data), next);
-});
-
-test('both launch modes close only the stale helper browser and report a Chrome hand-off', async t => {
-  const dataDir = folder(t);
-  const profile = path.join(dataDir, 'chrome-profile');
-  fs.mkdirSync(profile);
-  const file = path.join(profile, 'DevToolsActivePort');
-  const events = [];
-  const browser = chrome({ dataDir, log() {} }, {
-    executable: () => 'fake-chrome',
-    async connect(url, { timeout }) {
-      events.push([url, timeout]);
-      return {
-        newBrowserCDPSession: async () => ({ send: method => events.push(method) }),
-        close: async () => {},
-      };
-    },
-    start(exe, args) {
-      assert.equal(fs.existsSync(file), false);
-      events.push(args.includes('--remote-debugging-port=0') ? 'work' : 'sign in');
-      const child = Object.assign(new EventEmitter(), { exitCode: null });
-      setImmediate(() => {
-        child.emit('spawn');
-        setImmediate(() => { child.exitCode = 0; child.emit('exit', 0); });
-      });
-      return child;
-    },
-  });
-  for (const mode of ['open', 'signIn']) {
-    fs.writeFileSync(file, '54321\r\n/devtools/browser/unique-id\r\n');
-    await assert.rejects(browser[mode](), { kind: 'needs_owner', message: "Close the helper's Chrome window" });
-    assert.deepEqual(events.splice(0), [
-      ['ws://127.0.0.1:54321/devtools/browser/unique-id', 1500], 'Browser.close', mode === 'open' ? 'work' : 'sign in',
-    ]);
-  }
-  fs.writeFileSync(file, '12345\nnot-a-browser');
-  await assert.rejects(browser.signIn(), { kind: 'needs_owner' });
-  assert.deepEqual(events, ['sign in']);
-});
-
-test('plain Chrome opens Google sign-in and waits five seconds before retrying', async t => {
-  const messages = [], launches = [];
-  const session = chrome({ dataDir: folder(t), log: message => messages.push(message) }, {
-    executable: () => 'fake-chrome',
-    start(exe, args) {
-      launches.push({ args, time: performance.now() });
-      const child = Object.assign(new EventEmitter(), { exitCode: null });
-      setImmediate(() => {
-        child.emit('spawn');
-        setImmediate(() => { child.exitCode = 0; child.emit('exit', 0); });
-      });
-      return child;
-    },
-  });
-  const instruction = 'Sign in to Google in the Chrome window that just opened. When Flow greets you by name (Hi ...), close that window. The helper then starts by itself.';
-  // The fake process exits immediately, triggering the existing hand-off guard.
-  await assert.rejects(session.signIn(), { kind: 'needs_owner' });
-  assert.deepEqual(messages, [instruction]);
-  const start = performance.now();
-  const retry = session.signIn({ retry: true });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(messages, [instruction, 'Not signed in yet. Opening the sign-in window again.']);
-  assert.equal(launches.length, 1);
-  await assert.rejects(retry, { kind: 'needs_owner' });
-  assert.equal(messages[2], instruction);
-  assert.ok(launches[1].time - start >= 4990);
-  for (const { args } of launches) {
-    assert.equal(args.at(-1), 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fflow.google.com%2F');
-    assert.ok(!args.some(arg => arg.startsWith('--remote-debugging')));
-  }
 });
 
 test('an owner pause keeps the reason for ten minutes', t => {
@@ -244,31 +172,6 @@ test('retry delay is an integer and account pages never invoke diagnostics', asy
   assert.ok((await diagnostics(driver,{ url: () => 'https://flow.google.com/' })).screenshot);
 });
 
-test('Chrome connection retries when the debugging port file arrives early', async t => {
-  const dataDir = folder(t);
-  let calls = 0;
-  const page = { url: () => 'https://flow.google.com/' };
-  const child = Object.assign(new EventEmitter(), { exitCode: null });
-  const session = chrome({ dataDir, log() {} }, {
-    executable: () => 'fake-chrome',
-    start(exe, args) {
-      assert.equal(args.at(-1), 'https://flow.google.com/');
-      assert.ok(args.includes('--remote-debugging-port=0'));
-      fs.writeFileSync(path.join(dataDir,'chrome-profile','DevToolsActivePort'),'54545\n/devtools/browser/test');
-      setImmediate(() => child.emit('spawn'));
-      return child;
-    },
-    async connect() {
-      if (++calls < 2) throw Error('Port is not listening yet.');
-      return { contexts: () => [{ pages: () => [page] }], isConnected: () => false };
-    },
-  });
-  assert.equal(await session.open(),page);
-  assert.equal(calls,2);
-  child.exitCode = 0;
-  await session.close();
-});
-
 test('empty, damaged or invalid recovery data is repaired without losing the installed version', t => {
   const data = folder(t);
   fs.mkdirSync(path.join(data, 'app'));
@@ -326,26 +229,6 @@ test('only one supervisor may remove a stale lock and a crashed reclaimer can be
   fs.writeFileSync(guard, 'stale too');
   assert.equal(acquire(lock), true);
   assert.equal(fs.existsSync(guard), false);
-});
-
-test('closing Chrome during startup safely interrupts the connection wait', async t => {
-  const dataDir = folder(t);
-  const child = Object.assign(new EventEmitter(), { exitCode: null });
-  const session = chrome({ dataDir, log() {} }, {
-    executable: () => 'fake-chrome',
-    start() {
-      setImmediate(() => {
-        child.emit('spawn');
-        setImmediate(() => {
-          void session.close();
-          child.exitCode = 0;
-          child.emit('exit', 0);
-        });
-      });
-      return child;
-    },
-  });
-  await assert.rejects(session.open(), /Chrome was closed during startup/);
 });
 
 test('one malformed URL preserves diagnostics and never bypasses another account page check', async () => {

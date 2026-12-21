@@ -44,7 +44,7 @@
       if ($owner.ProcessName -eq 'node') { throw 'Close the running Subcrew Flow helper window before installing again.' }
     }
   }
-  foreach ($folder in @($app, (Join-Path $root 'chrome-profile'), (Join-Path $root 'logs'))) {
+  foreach ($folder in @($app, (Join-Path $root 'logs'))) {
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
   }
   $stage = Join-Path $app ('.download-' + [guid]::NewGuid().ToString('N'))
@@ -101,5 +101,8 @@
     }
     Start-Process -FilePath $node -WorkingDirectory $root -ArgumentList ('"' + $start + '"')
     Write-Host 'Subcrew Flow helper installed. Keep the helper window open to receive pictures.'
+    Write-Host '1. Open Chrome, go to chrome://inspect/#remote-debugging and tick Allow remote debugging.'
+    Write-Host '2. Click Allow in Chrome. Only approve the helper. Any program you approve can control your whole browser.'
+    Write-Host 'Turn remote debugging off when you are done making pictures.'
   } finally { if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
 }

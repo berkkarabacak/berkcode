@@ -37,12 +37,12 @@ function log(text) {
     fs.appendFileSync(file, line + '\n');
   } catch { /* A logging error must not lose a finished picture. */ }
 }
-const ctx = { log, dataDir };
-let request, worker, chrome, page, paused;
+const ctx = { log, dataDir, sharedBrowser: true };
+let request, worker, chrome, paused;
 
 async function report(level, message, diagnose = true) {
   try {
-    const d = diagnose && page ? await diagnostics(driver, page) : {};
+    const d = !diagnose ? {} : fake ? await diagnostics(driver, {}) : await chrome.diagnose();
     const screenshot = d.screenshot?.length <= 1024 * 1024 ? Buffer.from(d.screenshot).toString('base64') : undefined;
     await request('/' + worker.worker_id + '/reports', { json: {
       level, message: safe(message).slice(0, 500), url: safe(d.url).split(/[?#]/)[0].slice(0, 4096),
@@ -53,7 +53,6 @@ async function report(level, message, diagnose = true) {
 }
 
 async function close() {
-  page = undefined;
   await chrome?.close().catch(() => {});
 }
 
@@ -67,7 +66,7 @@ async function work(task) {
     if (lost || finished) return;
     lost = true;
     log('Lease ended. Discarding this picture.');
-    void close();
+    void chrome?.dropTab().catch(() => {});
   }
   const beat = setInterval(async () => {
     if (lost || finished || checking) return;
@@ -108,6 +107,8 @@ async function work(task) {
       references.push({ path: file, mediaType: ref.media_type });
     }
     if (lost || shutdown.signal.aborted) return;
+    const page = fake ? {} : await chrome.forTask();
+    if (lost || shutdown.signal.aborted) return;
     const result = await generate(driver, page, task, references, ctx);
     if (!Buffer.isBuffer(result.bytes) || !result.mediaType) throw Error('No picture returned.');
     await deliver('/result', { bytes: result.bytes, type: result.mediaType });
@@ -117,11 +118,11 @@ async function work(task) {
     if (lost || shutdown.signal.aborted) return;
     const kind = err instanceof DriverError && ['needs_owner','limit','refused'].includes(err.kind) ? err.kind : 'error';
     const message = safe(err.message || 'Picture generation failed.').slice(0, 500);
-    if (kind === 'needs_owner') paused = ownerPause(message);
+    if (kind === 'needs_owner' && !err.checkBrowser) paused = ownerPause(message);
     log(message);
     await deliver('/fail', { json: { kind, message, retry_after_seconds: retrySeconds(err.retryAfterSeconds) } });
     await report('error', message);
-    if (kind === 'needs_owner' && message.includes('timed out')) await close();
+    if (kind === 'needs_owner' && message.includes('timed out')) await chrome?.dropTab();
   } finally {
     finished = true;
     clearInterval(beat);
@@ -130,39 +131,31 @@ async function work(task) {
 }
 
 async function loop() {
-  let signIn = !fake && !fs.existsSync(path.join(dataDir, 'chrome-profile', 'Default'));
-  let awaitingSignInCheck = false;
-  if (!fake) chrome = (await import('./chrome.mjs')).chrome(ctx);
+  if (!fake) chrome = (await import('./chrome.mjs')).chrome(ctx, driver);
   log('Subcrew Flow helper ' + version + (fake ? ' (fake driver)' : '') + ' started.');
   let delay = 1000, previousState, settingsVersion, failedUpdate, ready = false;
   while (!shutdown.signal.aborted) {
     try {
       // Keep polling for commands while a human decision is pending.
       let status = paused?.();
-      if (!status && signIn) status = { state: 'needs_sign_in' };
       if (!status) {
         try {
-          if (!page || page.isClosed?.()) {
-            await close();
-            page = fake ? {} : await chrome.open();
-          }
-          status = await driver.check(page, ctx);
-          if (status.state !== 'needs_sign_in') awaitingSignInCheck = false;
+          status = fake ? await driver.check({}, ctx) : await chrome.check();
         } catch (err) {
           status = { state: 'needs_owner', note: safe(err.message) };
           paused = ownerPause(status.note, 30000);
           await report('error', status.note);
-          await close();
         }
       }
       const { state, note } = status;
-      if (state !== previousState) {
-        log(note || state.replaceAll('_', ' '));
-        if (state === 'needs_owner' && page && !paused?.()) await report('info', note || 'Flow needs your attention.');
-        previousState = state;
+      const description = note || state.replaceAll('_', ' ');
+      if (description !== previousState) {
+        log(description);
+        if (state === 'needs_owner' && (fake || chrome.current()) && !paused?.()) await report('info', note || 'Flow needs your attention.');
+        previousState = description;
       }
       const reply = await request('/poll', { json: { ...worker, state, settings_version: settingsVersion, note: safe(note).slice(0, 500),
-        wait_seconds: state === 'needs_sign_in' || fake ? 0 : 25 } });
+        wait_seconds: fake ? 0 : state === 'ready' ? 25 : state === 'needs_sign_in' ? 8 : 3 } });
       if (!ready) {
         ready = true;
         const prove = () => {
@@ -198,20 +191,7 @@ async function loop() {
         }
       }
       if (reply.command === 'update') log(blocked ? 'Waiting for a different version.' : 'Already up to date.');
-      if (state === 'needs_sign_in' && !fake) {
-        try {
-          page = undefined;
-          await chrome.signIn({ retry: awaitingSignInCheck, signal: shutdown.signal });
-          signIn = false;
-          awaitingSignInCheck = true;
-        } catch (err) {
-          if (shutdown.signal.aborted) break;
-          const note = safe(err.message);
-          signIn = true;
-          paused = ownerPause(note, 30000);
-          await report('error', note);
-        }
-      } else if (!reply.task && !recheck) await pause(fake ? 200 : 1000 * Math.min(15, reply.poll_after_seconds));
+      if (!reply.task && !recheck) await pause(fake ? 200 : 1000 * Math.min(15, reply.poll_after_seconds));
       delay = 1000;
     } catch (err) {
       if (shutdown.signal.aborted) break;

@@ -5,7 +5,8 @@ import { DriverError } from './errors.mjs';
 
 const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 export async function check() { return { state: process.env.SUBCREW_FAKE_STATE || 'ready' }; }
-export async function generate(page, task) {
+export async function generate(page, task, ctx) {
+  if (ctx.sharedBrowser !== true) throw Error('A shared browser is required.');
   if (task.references.length && !task.acceptUploadRights) {
     throw new DriverError('needs_owner', "Check Agree to Flow's upload notice in Picture jobs.");
   }
