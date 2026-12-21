@@ -190,6 +190,7 @@ async function createZipRestorePoint(project, runId, sizeLimitMb) {
 
 /** Takes a restore point of the project folder. Never throws: a failure is returned as a warning. */
 export async function createRestorePoint(project, runId, sizeLimitMb) {
+  if (project.picture_provider) return { type: 'none' };
   try {
     if (!project.github_repo && project.restore_mode === 'git' && (await isGitRepo(project.folder))) {
       return await createGitRestorePoint(project.folder, `before run #${runId}`);

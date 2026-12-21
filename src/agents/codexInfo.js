@@ -267,13 +267,19 @@ const modelFrom = (m) => ({
 });
 
 /** Asks "codex app-server" who is signed in and which models there are. */
-async function probe(cmd, env) {
+async function probe(cmd, env, pictures = false) {
   const child = spawn(cmd.command, [...cmd.args, ...codexBaseArgs(), 'app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
   const rpc = new JsonRpcConnection(child, { name: 'Codex CLI' });
   try {
     await rpc.request('initialize', { clientInfo: { name: 'claude-agent-runner', title: 'Claude Agent Runner', version: appVersion() } }, 45_000);
     rpc.notify('initialized');
     const account = await rpc.request('account/read', {}, 45_000);
+    if (pictures) {
+      // Only a positive account/read answer from the selected home authorizes a picture session.
+      if (account?.account?.type !== 'chatgpt') return null;
+      const limits = await rpc.request('account/rateLimits/read', {}, 5000).catch(() => null);
+      return { at: Date.now(), type: account.account.type, home: env.CODEX_HOME, rateLimits: limits?.rateLimits ?? limits?.rate_limits };
+    }
     let models = [];
     try {
       const listed = await rpc.request('model/list', {}, 45_000);
@@ -288,6 +294,18 @@ async function probe(cmd, env) {
   }
 }
 
+const pictureChecks = statusCache(async home => {
+  const cmd = codexCommand();
+  if (!cmd) return null;
+  return probe(cmd, codexEnv(home), true).catch(() => null);
+}, 60_000);
+
+export const pictureLogin = home => pictureChecks.status({ home, waitForFresh: true });
+export function invalidateCodexStatus(home) {
+  invalidateStatus(home);
+  pictureChecks.invalidate(home);
+}
+
 /** "codex login status", for Codex versions without the app server: true, false, or null when it cannot tell. */
 async function loginStatus(cmd, env, apiKey = false) {
   try {
@@ -298,7 +316,7 @@ async function loginStatus(cmd, env, apiKey = false) {
   }
 }
 
-export const { status: codexStatus, invalidate: invalidateCodexStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache((home) => check(home, false));
+export const { status: codexStatus, invalidate: invalidateStatus, peek: peekCodexStatus, age: codexStatusAge } = statusCache((home) => check(home, false));
 export const { status: openAiStatus, invalidate: invalidateOpenAiStatus, peek: peekOpenAiStatus, age: openAiStatusAge } = statusCache((home) => check(home, true));
 
 async function check(home, apiKey) {

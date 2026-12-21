@@ -97,6 +97,21 @@ export const SETTINGS_PAGES = {
       row('spending', 'Spent this month', '', { keywords: 'cost usage credit' }),
     ],
   },
+  'picture-jobs': {
+    title: 'Picture jobs', icon: 'picture', ownerOrDesktop: true,
+    subtitle: 'Let connected apps make pictures using your subscription allowance.',
+    rows: [
+      row('jobs', 'Picture jobs', 'Turn off to stop active jobs and block new requests.'),
+      row('google', 'Allow Google', 'Enable only after checking that Antigravity can make pictures on your Google AI plan.'),
+      row('google_first', 'Try Google first', 'Automatic jobs start with ChatGPT unless you choose Google first. Each job stays with one provider.'),
+      row('reserve', 'Keep in reserve', 'Jobs stop if the remaining allowance falls below this percentage or cannot be checked. Set 0 to allow unknown usage.'),
+      row('daily', 'Pictures per day', 'Across both providers. The count resets at midnight UTC.'),
+      row('batch', 'Pictures per session', 'From 1 to 8, in frame order.'),
+      row('parallel', 'Sessions at once', 'From 1 to 3 per provider.'),
+      row('days', 'Keep pictures for', 'After a job finishes. Uploaded references last 7 days after their last use.'),
+      row('recent', 'Recent jobs', 'Check progress, cancel work or delete pictures.'),
+    ],
+  },
   github: {
     title: 'GitHub', icon: 'github', subtitle: 'Connect GitHub to work on repositories from the app.',
     rows: [row('github-token', 'GitHub token', 'Use a token with permission to read and write contents and pull requests.', { keywords: 'repositories permissions account' })],
@@ -203,7 +218,7 @@ export const SETTINGS_GROUPS = [
   { title: 'App', pages: ['general', 'limits', 'task-levels'] },
   { title: 'Subscription agents', pages: agentPages(true) },
   { title: 'Pay-per-use agents', pages: agentPages(false) },
-  { title: 'Integrations', pages: ['github', 'claude-code'] },
+  { title: 'Integrations', pages: ['github', 'claude-code', 'picture-jobs'] },
   { title: 'Access', pages: ['people', 'account', 'sign-in', 'web-address', 'share'] },
   { title: 'Data and help', pages: ['backup', 'move', 'help'] },
 ];
@@ -223,7 +238,8 @@ const roleAllows = (page, role) => (!page.owner || role === 'owner') && (!page.p
   (role !== 'member' || Boolean(page.member));
 
 export function settingsAvailable(entry, flags = {}) {
-  return (entry.mode !== 'desktop' || !flags.serverMode) &&
+  return (!entry.ownerOrDesktop || !flags.serverMode || flags.me?.role === 'owner') &&
+    (entry.mode !== 'desktop' || !flags.serverMode) &&
     (entry.mode !== 'web' || Boolean(flags.serverMode)) &&
     (!entry.tray || Boolean(flags.trayAvailable)) && (!entry.restart || Boolean(flags.canRestart)) &&
     (!entry.forRole || (Boolean(flags.serverMode) && flags.me?.role === entry.forRole)) &&

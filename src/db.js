@@ -68,6 +68,33 @@ CREATE TABLE IF NOT EXISTS settings (
 
 CREATE TABLE IF NOT EXISTS agent_accounts (${accountColumns});
 
+CREATE TABLE IF NOT EXISTS picture_references (
+  reference_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL UNIQUE,
+  media_type TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, bytes INTEGER NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS picture_jobs (
+  job_id TEXT PRIMARY KEY, client_job_id TEXT NOT NULL UNIQUE, body_hash TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK(provider IN ('chatgpt','google')), aspect_ratio TEXT,
+  status TEXT NOT NULL DEFAULT 'queued', stop_reason TEXT, available_again_at TEXT,
+  created_at TEXT NOT NULL, queued_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS picture_queue ON picture_jobs(provider, status, queued_at);
+CREATE TABLE IF NOT EXISTS picture_frames (
+  job_id TEXT NOT NULL REFERENCES picture_jobs(job_id) ON DELETE CASCADE,
+  frame_id TEXT NOT NULL, position INTEGER NOT NULL, prompt TEXT NOT NULL, refs TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
+  media_type TEXT, width INTEGER, height INTEGER, bytes INTEGER, sha256 TEXT,
+  error TEXT, message TEXT, finished_at TEXT,
+  PRIMARY KEY(job_id, frame_id)
+);
+CREATE TABLE IF NOT EXISTS picture_holds (provider TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS picture_originals (
+  file TEXT PRIMARY KEY, home TEXT NOT NULL, job_id TEXT NOT NULL, thread_dir INTEGER NOT NULL
+);
+-- Counts survive deletion of the pictures themselves.
+CREATE TABLE IF NOT EXISTS picture_usage (day TEXT PRIMARY KEY, frames INTEGER NOT NULL);
+
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -362,6 +389,9 @@ addColumnIfMissing('runs', 'agent_note', 'TEXT');
 // out of usage or credit another agent does the work for a while (home_agent below keeps the project's own agent).
 addColumnIfMissing('projects', 'agent', "TEXT NOT NULL DEFAULT 'claude'");
 // Thinking effort for agents that support it (Kimi: low / high / max; ChatGPT: low to ultra, see projects.js).
+// Private activity rows have no chat, schedule, memory or project backup.
+addColumnIfMissing('projects', 'picture_provider', 'TEXT');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS picture_project ON projects(picture_provider)');
 addColumnIfMissing('projects', 'effort', 'TEXT');
 addColumnIfMissing('projects', 'provider_sort', "TEXT NOT NULL DEFAULT 'automatic'");
 addColumnIfMissing('runs', 'agent', 'TEXT');

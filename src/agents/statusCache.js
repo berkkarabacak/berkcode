@@ -1,5 +1,5 @@
 /** Keep each CLI home's readiness separate. The default home uses the undefined key. */
-export function statusCache(check) {
+export function statusCache(check, ttl = 10 * 60_000) {
   const cached = new Map();
   const pending = new Map();
   const age = (home) => Date.now() - (cached.get(home)?.at ?? -Infinity);
@@ -20,7 +20,7 @@ export function statusCache(check) {
   return {
     async status({ refresh: force = false, home, waitForFresh = false } = {}) {
       if (force || !cached.has(home)) return refresh(home);
-      if (age(home) >= 10 * 60_000) {
+      if (age(home) >= ttl) {
         if (waitForFresh) return refresh(home);
         refresh(home).catch(() => {});
       }

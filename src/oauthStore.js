@@ -68,7 +68,7 @@ export function startConsent(client, sessionHash, { redirectUri, resource, codeC
   return request;
 }
 
-export function finishConsent(request, sessionHash, { allow, write }) {
+export function finishConsent(request, sessionHash, { allow, write, pictures = false }) {
   return transaction(() => {
     const at = Date.now();
     const pending = db.prepare(`DELETE FROM oauth_pending WHERE request_hash = ? AND session_hash = ?
@@ -82,7 +82,7 @@ export function finishConsent(request, sessionHash, { allow, write }) {
     if (approvedBy === null && SERVER_MODE) return pending;
     db.prepare(`INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, resource, challenge, scope, expires_at, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(tokenHash(code), pending.client_id, pending.redirect_uri, pending.resource,
-      pending.challenge, write && new URL(pending.resource).pathname === '/api/mcp' ? 'read write' : 'read', at + CODE_MS, approvedBy);
+      pending.challenge, (new URL(pending.resource).pathname === '/api/mcp' ? write : pictures) ? 'read write' : 'read', at + CODE_MS, approvedBy);
     return { ...pending, code };
   }, 'IMMEDIATE');
 }

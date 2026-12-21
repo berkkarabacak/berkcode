@@ -8,6 +8,7 @@ import { checkFailure, modelRefused } from './checkFailure.js';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { matchPicturePaths, pictureReport } from './pictureEvents.js';
 import { codexUsageLimit } from './usageLimit.js';
 import {
   codexCommand, codexEnv, codexStatus, openAiStatus, codexBaseArgs, explainCodexError, explainOpenAiCodexError,
@@ -47,12 +48,15 @@ const toml = (s) => JSON.stringify(String(s));
 const KINDS = { add: 'new', delete: 'deleted', update: 'edited' };
 
 /** The command line for one prompt: a new thread, or the next prompt of thread `resumeId`. The prompt comes on stdin. */
-export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null }) {
+export function codexExecArgs({ folder, model, effort, memoryUrl, instructions, resumeId = null, pictures = false }) {
   const c = (key, value) => ['-c', `${key}=${value}`];
   return [
     'exec', '--json', '--skip-git-repo-check', '--cd', folder,
-    // Like the other agents: no sandbox and no questions (nobody is there to answer them); the rules keep it in its folder.
-    '--sandbox', 'danger-full-access',
+    // A read-only sandbox still allows shell reads. Disable the shell tool itself.
+    '--sandbox', pictures ? 'read-only' : 'danger-full-access',
+    ...(pictures ? ['--ignore-user-config', '--ignore-rules', '--no-subagents',
+      ...c('features.shell_tool', 'false'), ...c('features.view_image', 'false'), ...c('model_provider', '"openai"'), ...c('forced_login_method', '"chatgpt"'),
+      ...c('features.image_generation', 'true'), ...c('web_search', '"disabled"')] : []),
     ...codexBaseArgs(),
     ...c('approval_policy', '"never"'),
     ...c('developer_instructions', toml(instructions)),
@@ -108,9 +112,12 @@ function codexUsage(usage) {
  * Runs one ChatGPT session. Returns a result in the shape shared by all agents:
  * A blocked turn can also return usageLimit with a vendor reset time, if known.
  */
-export async function runCodexConversation({ ctx, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
+export async function runCodexConversation({ ctx, pictures = false, picturePaths = [], pictureAccount, checkOnly = false, projectId, folder, limits, prompt, freshPrompt = prompt, resumeId, runId, log, memoryWritten, onTurnEnd, systemAppend = '', home, initialTurnSteps = 0, initialTurnLimited = true,
   steps = NO_STEPS, usageBaseline = null, apiKey = false, onCost = null }) {
   const out = { sessionId: null, resumed: false, resumeFailedReason: null, outcomes: [], summary: null, turns: 0, error: null, fatal: false, costTotal: null, model: limits.model ?? null, monthlyLimit: false };
+  if (pictures && (apiKey || resumeId || pictureAccount?.type !== 'chatgpt' || pictureAccount.home !== (home ?? codexHome()))) {
+    throw new Error('Pictures require a freshly checked ChatGPT account.');
+  }
   const statusCheck = apiKey ? openAiStatus : codexStatus;
   const cmd = codexCommand();
   if (!cmd) {
@@ -120,7 +127,8 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
     return out;
   }
 
-  let status = await statusCheck({ home }).catch(() => null);
+  // Picture jobs use a separate account/read check and enforce ChatGPT login on exec.
+  let status = pictures ? null : await statusCheck({ home }).catch(() => null);
   if (status?.installed && !status.loggedIn) status = await statusCheck({ refresh: true, home }).catch(() => null);
   // Not signed in with ChatGPT (or signed in with an API key, which is billed per use): say so right away, instead of
   // after Codex has retried for half a minute. When the check itself did not get an answer, the run still tries.
@@ -151,9 +159,13 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
   }
   out.model = model ?? info?.id ?? null;
 
-  const grant = checkOnly ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
-  const instructions = checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
+  const grant = checkOnly || pictures ? null : grantMemoryAccess({ projectId, changedBy: `run #${runId}`, onWrite: (p) => memoryWritten.add(p) });
+  const instructions = pictures ? systemAppend : checkOnly ? 'Reply directly without using tools.' : `${String(systemAppend).trim()}\n${CODEX_RULES}`.trim();
   const env = codexEnv(home, { apiKey });
+  if (pictures) {
+    for (const key of Object.keys(env)) if (/API_KEY|AUTH_TOKEN|OPENAI_|CODEX_CONFIG/i.test(key)) delete env[key];
+    out.images = [];
+  }
 
   let current = null;
   let lastAssistant = '';
@@ -185,6 +197,16 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
   const stepKey = (item) => `${turnNo}:${item.id}`;
   const startStep = (item, entry) => steps.start({ key: stepKey(item), kind: codexStepKind(item), label: entry?.content, logSeq: entry?.seq });
   const onItem = (phase, item) => {
+    if (pictures && item && (['image_generation', 'image_generation_call'].includes(item.type) ||
+        ['image_gen', 'imagegen', 'image_generation', 'image_gen.imagegen'].includes(item.name ?? item.tool))) {
+      const args = ['arguments', 'input', 'args'].filter(key => Object.hasOwn(item, key)).map(key => item[key]);
+      if (Object.hasOwn(item, 'referenced_image_paths')) args.push(item);
+      if (args.some(value => !matchPicturePaths(value, picturePaths))) out.invalidPaths = true;
+      if (phase === 'item.completed') {
+        const report = pictureReport(item);
+        if (report) out.pictureReport = report;
+      }
+    }
     if (!item?.id) return;
     const state = seen.get(item.id) ?? {};
     seen.set(item.id, state);
@@ -202,6 +224,16 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
         if (done && item.text?.trim()) {
           lastAssistant = item.text.trim();
           log('assistant', lastAssistant);
+        }
+        break;
+      case 'image_generation':
+      case 'image_generation_call':
+        if (pictures && done && !state.done) {
+          state.done = true;
+          step();
+          const file = item.saved_path ?? item.savedPath ?? item.output_path ?? item.path;
+          out.images.push(file);
+          if (file != null) ctx.trackOriginal?.(file);
         }
         break;
       case 'command_execution':
@@ -282,7 +314,7 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
       seen = new Map();
       turnNo++;
       lastEventAt = Date.now();
-      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId })], {
+      const child = spawn(cmd.command, [...cmd.args, ...codexExecArgs({ folder, pictures, model, effort, memoryUrl: grant?.url, instructions, resumeId: threadId })], {
         cwd: folder,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -351,11 +383,13 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
           case 'turn.failed':
             turn.failed = String(ev.error?.message ?? 'The turn failed.');
             turn.failedLimit = codexUsageLimit(ev);
+            if (pictures) out.diagnostic = redact(turn.failed);
             break;
           case 'error':
             // "Reconnecting... 2/5" notices are retries, not the end; the last error before the end is.
             if (!/^Reconnecting\b/i.test(String(ev.message ?? ''))) {
               turn.lastError = String(ev.message ?? ev.error?.message ?? '');
+              if (pictures) out.diagnostic = redact(turn.lastError);
               const limit = codexUsageLimit(ev);
               if (limit && (!turn.errorLimit || limit.resetAt)) turn.errorLimit = limit;
             }
@@ -387,7 +421,7 @@ export async function runCodexConversation({ ctx, checkOnly = false, projectId, 
 
   const problemOf = (turn) => turn.failed || turn.lastError || stderrProblem(turn.stderr) || `Codex CLI stopped (exit code ${turn.code ?? 'unknown'}).`;
   const limitOf = (turn) => {
-    const limits = [turn.failedLimit, turn.errorLimit, codexUsageLimit(problemOf(turn))];
+    const limits = [turn.failedLimit, turn.errorLimit, pictures ? null : codexUsageLimit(problemOf(turn))];
     return limits.find((limit) => limit?.resetAt) ?? limits.find(Boolean);
   };
   const fail = (message, usageLimit) => {

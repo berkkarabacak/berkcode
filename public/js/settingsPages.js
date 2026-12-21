@@ -38,6 +38,47 @@ function generalPage({ settings, serverMode, trayAvailable }) {
   return `<div id="settings-form">${settingsSection('Display', appearance)}${behaviour}${computer}</div>`;
 }
 
+function picturesPage({ settings }) {
+  const field = (id, unit) => instantRow('picture-jobs', id, 'picture_' + id, settings['picture_' + id], { unit });
+  return settingsSection('Access', field('jobs') + field('google') + field('google_first'),
+    'Only subscription tools are used. Jobs stop when the allowance runs out.') +
+    settingsSection('Limits and storage', field('reserve', '%') + field('daily') + field('batch') + field('parallel') + field('days', 'days')) +
+    settingsSection('Recent jobs', '<div id="setting-recent" tabindex="-1" aria-live="polite">Loading…</div>');
+}
+
+function wirePictures(root) {
+  const box = $('#setting-recent', root);
+  const base = '/api/settings/picture-jobs';
+  let last = '', timer, request = 0;
+  async function show() {
+    clearTimeout(timer);
+    const current = ++request;
+    const jobs = await api('GET', base).catch(() => null);
+    if (!box.isConnected || current !== request) return;
+    const html = !jobs ? '<p class="settings-note">Could not load jobs.</p>' : jobs.map(job => {
+      const active = ['queued', 'running'].includes(job.status);
+      const id = esc(job.job_id);
+      return settingRow({
+        name: job.job_id,
+        description: `${job.status} · ${job.frames_done}/${job.frames_total} done · ${job.provider === 'chatgpt' ? 'ChatGPT' : 'Google'} · ${fmtTime(job.created_at)}`,
+        control: `<div class="setting-actions">${active ? `<button type="button" class="small" data-cancel="${id}">Cancel</button>` : ''}
+          <button type="button" class="small danger" data-delete="${id}">Delete</button></div>`,
+      });
+    }).join('') || '<p class="settings-note">No picture jobs yet.</p>';
+    if (html !== last) box.innerHTML = last = html;
+    timer = setTimeout(showIfOpen, 5000);
+  }
+  function showIfOpen() { if (box.isConnected) show(); }
+  box.onclick = async event => {
+    const { cancel, delete: remove } = event.target.dataset;
+    if (remove && !await confirmModal('Delete this job?', 'This stops the job and permanently deletes its pictures.', 'Delete')) return;
+    if (!cancel && !remove) return;
+    const url = cancel ? `${base}/${cancel}/cancel` : `${base}/${remove}`;
+    if (await attempt(() => api(cancel ? 'POST' : 'DELETE', url))) showIfOpen();
+  };
+  show();
+}
+
 function limitsPage({ settings }) {
   const field = (id, key, unit) => instantRow('limits', id, key, settings[key], { unit });
   return settingsSection('Every run', field('step-limit', 'default_turn_limit') + field('time-limit', 'default_max_minutes', 'minutes'),
@@ -391,6 +432,7 @@ const pages = {
   openai: (context) => paidAgentPage('openai', context),
   openrouter: (context) => paidAgentPage('openrouter', context),
   github: githubPage,
+  'picture-jobs': picturesPage,
   'claude-code': claudeCodePage,
   people: peoplePage,
   account: accountPage,
@@ -442,6 +484,7 @@ export function wireSettingsPage(root, page, context) {
       wireOpenRouterSettings($('#openrouter-settings', root), { masked: settings.openrouter_key_masked, onChange: context.onOpenRouterKeyChanged });
     }
   }
+  if (page === 'picture-jobs') wirePictures(root);
   if (page === 'github') wireGitHubToken(root, { masked: settings.github_token_masked, onChange: refresh });
   if (page === 'claude-code') {
     const refreshApps = wireConnectedApps(root, { serverMode });

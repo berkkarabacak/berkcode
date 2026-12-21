@@ -96,12 +96,12 @@ function hydrate(row) {
 }
 
 export function getProject(id) {
-  return hydrate(db.prepare('SELECT * FROM projects WHERE id = ?').get(Number(id)));
+  return hydrate(db.prepare('SELECT * FROM projects WHERE picture_provider IS NULL AND id = ?').get(Number(id)));
 }
 
 /** In the owner's order (dragged in the sidebar); projects never placed come first, by name. */
 export function listProjects() {
-  return db.prepare('SELECT * FROM projects ORDER BY position IS NOT NULL, position, name COLLATE NOCASE').all().map(hydrate);
+  return db.prepare('SELECT * FROM projects WHERE picture_provider IS NULL ORDER BY position IS NOT NULL, position, name COLLATE NOCASE').all().map(hydrate);
 }
 
 /**
@@ -112,7 +112,7 @@ export function listProjects() {
  * at the same time. The order and all folder changes are one transaction.
  */
 export function setProjectOrder(ids, move = null, moves = []) {
-  const known = new Set(db.prepare('SELECT id FROM projects').all().map((r) => r.id));
+  const known = new Set(db.prepare('SELECT id FROM projects WHERE picture_provider IS NULL').all().map((r) => r.id));
   const order = [...new Set(ids.map(Number))].filter((id) => known.has(id));
   const place = db.prepare('UPDATE projects SET position = ? WHERE id = ?');
   transaction(() => {

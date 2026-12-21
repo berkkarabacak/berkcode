@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import yazl from 'yazl';
 import { SERVER_MODE, PUBLIC_URL, PUBLIC_HOST, LISTEN_HOST, isLoopback } from './serverMode.js';
-import { mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
+import { imagePath, imageVersion, mountAuth, mountGuestLimits, mountGuestLoginSettings, mountResourceAuth, mountAccessTokenSettings, ensureOwner, createSession, personInfo, requireBrowser, sessionOf, sessionCookie, userById } from './auth.js';
 import { mountMemberLimits } from './memberLimits.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountSignInPages } from './signinPages.js';
@@ -43,6 +43,7 @@ import { checkOpenAiKey, OPENAI_NO_KEY } from './openaiApi.js';
 import { availabilityFacts, planWithReadyAgent, turnAgentBackOn, runAvailabilityTick, startAvailabilityWatcher, standInText, STAND_IN_AGENTS } from './availability.js';
 import { mountMemoryMcp, setServerPort } from './mcpHttp.js';
 import { mountControlMcp } from './controlMcp.js';
+import { pictureSettingsChanged, startPictures, shutdownPictures } from './pictureQueue.js';
 import { mountPublicApi } from './publicApi.js';
 import { loadCredits } from './credits.js';
 import { mountVoice } from './voice.js';
@@ -119,11 +120,13 @@ app.use((req, res, next) => {
 });
 app.use('/api', (req, res, next) => {
   const origin = req.get('origin');
-  if (origin && !acceptsOrigin(origin)) return res.status(403).json({ error: 'Forbidden' });
+  if (origin && !acceptsOrigin(origin)) return res.status(403).json(imagePath(req.originalUrl)
+    ? { ...imageVersion, error: 'forbidden', message: 'Forbidden origin.' } : { error: 'Forbidden' });
   next();
 });
 mountOAuth(app);
-app.use(express.json({ limit: '5mb' }));
+const appJson = express.json({ limit: '5mb' });
+app.use((req, res, next) => imagePath(req.path) ? next() : appJson(req, res, next));
 app.use((err, req, res, next) => {
   if (!/^\/api\/agents\/[^/]+\/accounts\/[^/]+\/login\/code\/?$/i.test(req.path)) return next(err);
   // The JSON parser's default error can include the submitted authorization code.
@@ -511,6 +514,7 @@ async function updateSettingsFromBody(input) {
     if (SIGN_IN_SETTINGS.includes(key)) continue;
     if (key in DEFAULTS && !['github_token', 'openrouter_key', 'openai_key', 'heartbeat', 'budget_paused_month', 'key_file_hash', 'api_key_source', 'copy_settings_hash', 'access_password_hash', 'guest_password_hash', 'signup_mode', 'web_address'].includes(key)) setSetting(key, value);
   }
+  if (Object.keys(body).some(key => key.startsWith('picture_'))) pictureSettingsChanged();
   if (budgetPaused() && monthCost() < getSetting('monthly_cap_usd')) setSetting('budget_paused_month', '');
   // Switching the icon on starts it right away; switching it off makes it close itself within a few seconds.
   if ('tray_icon' in body && getSetting('tray_icon')) startTray();
@@ -1602,7 +1606,7 @@ async function shutdown(code = 0) {
   trayShuttingDown();
   console.log('Shutting down: stopping active runs…');
   const grace = Number(process.env.RUNNER_SHUTDOWN_GRACE_MS);
-  await Promise.all([stopAllRuns(Number.isFinite(grace) && grace > 0 ? grace : undefined), stopLogins()]);
+  await Promise.all([shutdownPictures(), stopAllRuns(Number.isFinite(grace) && grace > 0 ? grace : undefined), stopLogins()]);
   try {
     const info = JSON.parse(fs.readFileSync(RUNTIME_INFO, 'utf8'));
     if (info.pid === process.pid) fs.rmSync(RUNTIME_INFO, { force: true });
@@ -1696,6 +1700,7 @@ try {
 }
 recordAppStart(getSetting('heartbeat'));
 recoverInterruptedRuns();
+startPictures();
 setInterval(drainQueues, 5_000).unref();
 startScheduler();
 // feat/agent-stand-in: notes which agents are out of usage or credit, and lets waiting messages go once an agent can

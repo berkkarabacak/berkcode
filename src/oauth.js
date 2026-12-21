@@ -66,7 +66,8 @@ function consentPage(client, redirect, request, { canWrite, writeChecked }) {
     (canWrite
       ? '<label><input type="checkbox" name="write" value="yes"' + (writeChecked ? ' checked' : '') +
         '><span>Make changes: send messages to agents, stop, undo, create and change projects</span></label>'
-      : '') +
+      : '<label><input type="checkbox" name="pictures" value="yes"><span>Make changes to picture jobs and references</span></label>' +
+        '<p class="muted">Picture write access lets this app spend your subscription’s picture allowance.</p>') +
     '</fieldset><div class="oauth-consent-actions"><button type="submit" name="decision" value="cancel">Cancel</button>' +
     '<button type="submit" name="decision" value="allow" class="primary">Allow</button></div></form></main></body></html>';
 }
@@ -131,7 +132,7 @@ function decideConsent(req, res) {
   if (typeof request !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(request) || !['allow', 'cancel'].includes(decision)) {
     return res.status(400).send('Open the connection request again and choose Allow or Cancel.');
   }
-  const pending = finishConsent(request, req.session.token_hash, { allow: decision === 'allow', write: write === 'yes' });
+  const pending = finishConsent(request, req.session.token_hash, { allow: decision === 'allow', write: write === 'yes', pictures: req.body.pictures === 'yes' });
   if (!pending) return res.status(400).send('This connection request has expired or belongs to another browser. Start again from your client.');
   const destination = new URL(pending.redirect_uri);
   // Keep the registered callback’s query parameters and set the authorization response fields.
@@ -184,7 +185,7 @@ export function mountOAuth(app) {
     resource_name: 'Claude Agent Runner',
   });
   app.get([RESOURCE_METADATA, RESOURCE_METADATA + MCP_PATH], oauthTransport, resourceMetadata(MCP_PATH, OAUTH_SCOPES));
-  app.get(RESOURCE_METADATA + PUBLIC_API_PATH, oauthTransport, resourceMetadata(PUBLIC_API_PATH, ['read']));
+  app.get(RESOURCE_METADATA + PUBLIC_API_PATH, oauthTransport, resourceMetadata(PUBLIC_API_PATH, OAUTH_SCOPES));
   app.get('/.well-known/oauth-authorization-server', oauthTransport, (req, res) => {
     const issuer = appOrigin(req);
     res.set('Access-Control-Allow-Origin', '*').json({

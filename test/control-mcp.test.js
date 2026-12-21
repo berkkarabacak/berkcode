@@ -229,6 +229,7 @@ test('Claude Code sees the tools and the instructions, and the state of the app'
   // feat/agent-credits: status is compact by default (no model lists), detail: true answers as before.
   const status = await tool('status');
   assert.match(status.app, /^Claude Agent Runner /);
+  assert.deepEqual(status.picture_jobs, { on: false, queued_jobs: 0, running_frames: 0, frames_today: 0 });
   assert.equal(status.kimi.ready, true);
   assert.equal(status.kimi.models, undefined, 'no model lists unless asked');
   assert.ok(status.kimi.model_count > 0);
@@ -1215,6 +1216,7 @@ test('OAuth consent uses recognized scopes to suggest write access', async () =>
   const page = await call(web, 'GET', authorization(id, { scope: 'read write profile', resource: apiResource }), { cookie });
   assert.equal(page.status, 200);
   assert.doesNotMatch(page.text, /name="write"/);
+  assert.match(page.text, /spend your subscription’s picture allowance/);
   assert.equal((await consent(cookie, receipt(page), 'cancel')).status, 303);
 });
 
