@@ -435,7 +435,7 @@ async function addReference(page, reference, index, state, ctx, time) {
       waiting.catch(() => {}); // a failed click below must not leave this rejection unhandled
       await page.getByRole('button', { name: /Upload media/ }).first().click();
       const chooser = await waiting.catch(() => { throw changed('the Upload media button did not ask for a file'); });
-      await chooser.setFiles(file);
+      await chooser.setFiles({ name: path.basename(file), mimeType: reference.mediaType, buffer: bytes });
       await agreeToRights(page, ctx);
       uploadedNow = true;
       // Flow either puts the upload straight into the prompt box or lists it in the library first.

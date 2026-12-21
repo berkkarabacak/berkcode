@@ -131,7 +131,11 @@ async function work(task) {
 }
 
 async function loop() {
-  if (!fake) chrome = (await import('./chrome.mjs')).chrome(ctx, driver);
+  if (!fake) {
+    const { chrome: connect } = await import('./chrome.mjs');
+    chrome = await connect(ctx, driver);
+    log('Chrome extension folder: ' + path.join(dataDir, 'extension'));
+  }
   log('Subcrew Flow helper ' + version + (fake ? ' (fake driver)' : '') + ' started.');
   let delay = 1000, previousState, settingsVersion, failedUpdate, ready = false;
   while (!shutdown.signal.aborted) {
@@ -171,7 +175,11 @@ async function loop() {
       if (recheck) paused = undefined;
       const latest = reply.helper.latest_version;
       const blocked = await skipRelease(dataDir, latest, report);
-      if (reply.task) await work(reply.task);
+      if (reply.task) {
+        chrome?.setBusy(true);
+        try { await work(reply.task); }
+        finally { chrome?.setBusy(false); }
+      }
       if (reply.command === 'report') await report('info', 'Requested helper report.');
       if (reply.command === 'restart') return 75;
       if (!blocked && latest !== version) {

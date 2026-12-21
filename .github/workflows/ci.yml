@@ -25,7 +25,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm ci --prefix flow-helper --ignore-scripts --no-audit --no-fund
+      - run: node flow-helper/node_modules/playwright-core/cli.js install chromium --no-shell
       - run: npm test
+        env:
+          FLOW_CHROMIUM_TEST: '1'
       - name: The server scripts pass shellcheck
         run: shellcheck -x -S warning deploy/*.sh .github/container-checks.sh
 
