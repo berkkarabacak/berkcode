@@ -1,9 +1,10 @@
+import { apiInfo } from './pictureOpenAi.js';
 import { mountWorkers } from './flowApi.js';
 import express from 'express';
 import { hideAgentLinkKey } from './redact.js';
 import { imageVersion, requireBrowser, requireOwner } from './auth.js';
 import { hasWriteScope } from './oauthStore.js';
-import { capabilities, chooseProvider } from './pictureProviders.js';
+import { capabilities, chooseProvider, flowInfo } from './pictureProviders.js';
 import { cancelJob, retryJob, wakePictures } from './pictureQueue.js';
 import {
   byClient, changes, createJob, deleteReference, digest, existing, frameOf, invalid, jobView, MAX_REFERENCE, normalize,
@@ -43,12 +44,15 @@ async function submit(req, res) {
   const request = normalize(req.body);
   let job = existing(request);
   if (!job) {
-    const { providers } = await capabilities();
+    // A paid request never needs to start Codex, even to probe its login.
+    const paid = apiInfo(request.aspect_ratio);
+    const providers = request.provider === 'google' ? [flowInfo()]
+      : request.provider === 'openai_api' || paid.available ? [paid] : (await capabilities(request.aspect_ratio)).providers;
     // A concurrent submission may have committed while we checked the subscription.
     requireOn();
     job = existing(request);
     if (!job) {
-      const provider = chooseProvider(request.provider, providers);
+      const provider = chooseProvider(request.provider, providers, request.allow_browser);
       const queued = createJob(request, provider, providers.find(p => p.id === provider)?.via);
       send(res, queued, 202);
       wakePictures();
@@ -62,6 +66,7 @@ export function mountPictureApi(app) {
   // Browser controls remain available to the owner even after the public switch is turned off.
   const settings = '/api/settings/picture-jobs';
   app.use(settings, requireBrowser, requireOwner);
+  app.get(settings + '/api-status', (req, res) => res.json(apiInfo()));
   app.get(settings, (req, res) => res.json(recentJobs()));
   app.post(settings + '/:id/cancel', async (req, res) => { await cancelJob(req.params.id); empty(res); });
   app.delete(settings + '/:id', async (req, res) => { await cancelJob(req.params.id, true); empty(res); });

@@ -1,4 +1,5 @@
 import { cleanup, fail, finish, markDone, prepare, settle } from './pictureFrames.js';
+import { apiInfo, claimApi, makeImage, recordImage } from './pictureOpenAi.js';
 import { maintainFlow } from './flowQueue.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,9 +10,9 @@ import { pictureReport } from './agents/pictureEvents.js';
 import { redact } from './redact.js';
 import {
   changes, cleanOriginals, folderOf, framesOf, framesToday, inspectImage, jobById, readThreadImage,
-  outputPath, pictureStatus, problem, readFile, removeJob, requireJob, sweepPictures, TYPES, writeFile,
+  outputPath, subscriptionRunning, problem, readFile, removeJob, requireJob, sweepPictures, TYPES, writeFile,
 } from './pictureStore.js';
-import { endActivity, holdPictures, inspectProvider, nextDay, pictureHold, providerOrder, runPicture, sessionContext } from './pictureProviders.js';
+import { endActivity, holdPictures, inspectProvider, nextDay, pictureHold, flowInfo, routes, runPicture, sessionContext } from './pictureProviders.js';
 
 const active = new Map();
 const pending = () => db.prepare("SELECT * FROM picture_jobs WHERE status IN ('queued','running') ORDER BY queued_at,rowid").all();
@@ -49,6 +50,14 @@ function reportOf(result) {
   return tool;
 }
 
+function canUseFlow(job) {
+  return job.allow_browser && routes[job.requested ?? job.provider].includes('google') &&
+    framesToday() < getSetting('picture_daily') && flowInfo().available;
+}
+function toFlow(job) {
+  db.prepare("UPDATE picture_jobs SET via='flow_helper',provider='google',status='queued' WHERE job_id=?").run(job.job_id);
+}
+
 function reconcile(ctx, frame, result) {
   const { job, account, stopReason, agent } = ctx;
   const report = reportOf(result);
@@ -63,9 +72,17 @@ function reconcile(ctx, frame, result) {
     again = holdPictures(job.provider, report?.resetAt ?? result.usageLimit?.resetAt);
   } else if (result.outcomes?.[0] === 'success') endRestBackOff(account.id);
 
+  db.prepare('UPDATE picture_frames SET model=? WHERE job_id=? AND frame_id=?')
+    .run(result.model ?? 'Codex default', frame.job_id, frame.frame_id);
   if (info) markDone(frame, info);
-  else if (again) fail(frame, 'allowance_exhausted', diagnostic);
-  else if (!result.invalidPaths && report?.status === 'refused') fail(frame, 'refused', diagnostic);
+  else if (report?.status === 'refused') fail(frame, 'refused', diagnostic);
+  else if (!stopReason && (again || result.fatal || result.outcomes?.[0] === 'error') && canUseFlow(job)) {
+    ctx.flow = true;
+  }
+  else if (again) {
+    fail(frame, 'allowance_exhausted', diagnostic);
+    db.prepare('UPDATE picture_frames SET attempts=attempts-1 WHERE job_id=? AND frame_id=?').run(frame.job_id, frame.frame_id);
+  }
   else if ((!stopReason && !result.fatal) || stopReason === 'timeout') {
     if (frame.attempts >= 2) {
       const failed = !result.invalidPaths && !result.imageCalls && !result.images?.length && (report?.status === 'error' || result.outcomes?.[0] === 'error');
@@ -83,6 +100,7 @@ function endBatch(job, reason, again, fatal) {
     WHERE job_id=? AND status='running'`).run(job.job_id);
   if (reason === 'stopped') finish(job, 'cancelled');
   else if (reason === 'picture_jobs_off') finish(job, 'stopped', reason);
+  else if ((again || fatal) && canUseFlow(job) && framesOf(job.job_id).some(f => f.status === 'queued')) toFlow(job);
   else if (again) finish(job, 'stopped', 'allowance_exhausted', again);
   else if (fatal) finish(job, 'stopped', 'no_image_provider');
   else {
@@ -103,10 +121,10 @@ async function execute(ctx) {
       turns += result.turns ?? 0;
       again = transaction(() => reconcile(ctx, frame, result));
       cleanOriginals(job.job_id);
-      if (again || ctx.stopReason || result.fatal) break;
+      if (again || ctx.stopReason || result.fatal || ctx.flow) break;
       changes.emit(job.job_id);
     }
-    transaction(() => endBatch(job, ctx.stopReason, again, result.fatal));
+    transaction(() => endBatch(job, ctx.stopReason, again, result.fatal || ctx.flow));
   } catch (err) {
     console.error('Picture session failed:', redact(err.message));
     transaction(() => endBatch(job, ctx.stopReason, again, true));
@@ -125,62 +143,121 @@ function claim(id, { account, login, info }) {
   if (!job || !['queued','running'].includes(job.status) || active.has(id) || closing) return;
   if (!getSetting('picture_jobs')) return finish(job, 'stopped', 'picture_jobs_off');
   if (pausedSince() || info.unavailable_reason === 'app_paused') return;
-  if (!info.available || (job.provider === 'google' && !getSetting('picture_google'))) {
+  if (!info.available) {
+    if (canUseFlow(job)) return toFlow(job);
     const limited = ['reserve','out_of_usage'].includes(info.unavailable_reason);
     return finish(job, 'stopped', limited ? 'allowance_exhausted' : 'no_image_provider', info.available_again_at);
   }
   const remaining = getSetting('picture_daily') - framesToday();
   if (remaining <= 0) return finish(job, 'stopped', 'daily_cap', nextDay());
   // Reserve space for every frame already in flight, across both providers.
-  const room = remaining - pictureStatus().running_frames;
+  const room = remaining - subscriptionRunning();
   if (room <= 0) return;
-  const batch = prepare(job, Math.min(room, getSetting('picture_batch')));
+  const batch = prepare(job, Math.min(room, apiInfo(job.aspect_ratio).available ? 1 : getSetting('picture_batch')));
   if (!batch.length) {
     cleanup(job);
     return settle(job);
   }
   fs.mkdirSync(path.join(folderOf(id), 'out'), { recursive: true, mode: 0o700 });
   db.prepare("UPDATE picture_jobs SET status='running',started_at=coalesce(started_at,?) WHERE job_id=?").run(now(), id);
-  const start = db.prepare("UPDATE picture_frames SET status='running',attempts=attempts+1 WHERE job_id=? AND frame_id=?");
+  const start = db.prepare("UPDATE picture_frames SET status='running',route='chatgpt',model='Codex default',attempts=attempts+1 WHERE job_id=? AND frame_id=?");
   for (const f of batch) start.run(id, f.frame_id);
   return sessionContext(job, batch, account, login);
 }
 
-const checking = new Set();
-let closing = false, timer, hourly;
-async function dispatch(provider) {
-  if (checking.has(provider) || closing || pausedSince()) return;
-  checking.add(provider);
-  try {
-    const count = () => [...active.values()].filter(c => c.job.provider === provider).length;
-    for (const job of pending()) {
-      if (closing || count() >= getSetting('picture_parallel')) break;
-      const id = job.job_id;
-      if (job.via || job.provider !== provider || active.has(id)) continue;
-      if (framesToday() < getSetting('picture_daily') && framesToday() + pictureStatus().running_frames >= getSetting('picture_daily')) break;
-      const choice = await inspectProvider(provider, { localOnly: true });
-      if (closing) break;
-      // Serialize the last pause check and the running row with pause-new-work.
-      let ctx;
-      try {
-        ctx = transaction(() => claim(id, choice), 'IMMEDIATE');
-      } catch (err) {
-        console.error('Picture preparation failed:', redact(err.message));
-        transaction(() => finish(job, 'stopped', 'no_image_provider'));
-        cleanup(job);
-      }
-      if (ctx) {
-        active.set(id, ctx);
-        ctx.finished = execute(ctx);
-      }
-      changes.emit(id);
+let checking = false, rescan = false, closing = false, timer, hourly;
+function startPaid(job, batch) {
+  const abort = new AbortController();
+  const ctx = { job, batch, paid: true, requestStop(reason) { this.stopReason = reason; abort.abort(); } };
+  active.set(job.job_id, ctx);
+  ctx.finished = Promise.allSettled(batch.map(async frame => {
+    const result = await makeImage(frame, abort.signal);
+    transaction(() => recordImage(frame, result), 'IMMEDIATE');
+    changes.emit(job.job_id);
+  })).then(() => {
+    transaction(() => {
+      // A failure while saving the response must never replay a paid call.
+      for (const f of framesOf(job.job_id)) if (f.status === 'running') fail(f, 'billing_unknown');
+      endBatch(job, ctx.stopReason);
+    });
+  }).finally(() => {
+    active.delete(job.job_id);
+    cleanup(job);
+    changes.emit(job.job_id);
+    wakePictures();
+  });
+}
+
+function tryPaid(job) {
+  if (!job.requested || !routes[job.requested].includes('openai_api')) return false;
+  const first = framesOf(job.job_id).find(f => f.status === 'queued');
+  let unavailable = apiInfo(job.aspect_ratio);
+  if (!first?.api_skipped && unavailable.available) {
+    const used = [...active.values()].reduce((n,c) => n + (c.paid ? c.batch.length : 0), 0);
+    const room = getSetting('picture_api_parallel') - used;
+    if (room <= 0) return true;
+    const claim = transaction(() => claimApi(job, room), 'IMMEDIATE');
+    if (!claim.unavailable) {
+      if (claim.batch.length) startPaid(job, claim.batch);
+      return true;
     }
-  } finally { checking.delete(provider); }
+    unavailable = claim.unavailable;
+  }
+  if (job.requested === 'openai_api') {
+    const limit = ['daily_budget','monthly_budget','rate_limit','insufficient_quota'].includes(unavailable.unavailable_reason);
+    finish(job, 'stopped', limit ? 'allowance_exhausted' : 'no_image_provider', unavailable.available_again_at);
+    return true;
+  }
+  return false;
+}
+
+async function dispatch() {
+  if (closing || pausedSince()) return;
+  if (checking) { rescan = true; return; }
+  checking = true;
+  try {
+    for (const row of pending()) {
+      if (closing || pausedSince() || !getSetting('picture_jobs')) break;
+      const id = row.job_id;
+      const job = jobById(id);
+      if (!job || job.finished_at || job.via === 'flow_helper' || active.has(id)) continue;
+      try {
+        if (job.provider === 'google' && job.requested !== 'auto') {
+          finish(job, 'stopped', 'no_image_provider');
+          continue;
+        }
+        if (tryPaid(job)) continue;
+        if ([...active.values()].filter(c => !c.paid).length >= getSetting('picture_parallel')) continue;
+        if (framesToday() < getSetting('picture_daily') && framesToday() + subscriptionRunning() >= getSetting('picture_daily')) continue;
+        const choice = await inspectProvider('chatgpt');
+        if (closing) break;
+        // Serialize the last pause check and the running row with pause-new-work.
+        const ctx = transaction(() => {
+          if (!jobById(id) || jobById(id).finished_at) return;
+          db.prepare("UPDATE picture_jobs SET via=NULL,provider='chatgpt' WHERE job_id=?").run(id);
+          return claim(id, choice);
+        }, 'IMMEDIATE');
+        if (ctx) {
+          active.set(id, ctx);
+          ctx.finished = execute(ctx);
+        }
+      } catch {
+        if (jobById(id)) transaction(() => finish(job, 'stopped', 'no_image_provider'));
+        cleanup(job);
+      } finally { changes.emit(id); }
+    }
+  } finally {
+    checking = false;
+    if (rescan) {
+      rescan = false;
+      queueMicrotask(wakePictures);
+    }
+  }
 }
 export function wakePictures() {
   if (closing || !getSetting('picture_jobs')) return;
   maintainFlow();
-  for (const provider of providerOrder()) dispatch(provider).catch(err => console.error('Picture queue:', redact(err.message)));
+  return dispatch().catch(err => console.error('Picture queue:', redact(err.message)));
 }
 export async function cancelJob(id, remove = false, reason = 'stopped') {
   const job = requireJob(id);
@@ -198,9 +275,9 @@ export function retryJob(id) {
   const job = requireJob(id);
   if (['running','queued'].includes(job.status)) problem(409, 'job_running', 'This job is already active.');
   transaction(() => {
-    const changed = db.prepare(`UPDATE picture_frames SET status='queued',attempts=0,error=NULL,message=NULL,finished_at=NULL
+    const changed = db.prepare(`UPDATE picture_frames SET status='queued',attempts=0,api_skipped=0,error=NULL,message=NULL,finished_at=NULL
       WHERE job_id=? AND status IN ('failed','not_run')`).run(id);
-    if (changed.changes) db.prepare(`UPDATE picture_jobs SET status='queued',stop_reason=NULL,available_again_at=NULL,queued_at=?,
+    if (changed.changes) db.prepare(`UPDATE picture_jobs SET status='queued',via=CASE WHEN requested='google' THEN 'flow_helper' ELSE NULL END,stop_reason=NULL,available_again_at=NULL,queued_at=?,
       started_at=NULL,finished_at=NULL,expires_at=NULL WHERE job_id=?`).run(now(), id);
   });
   changes.emit(id);
@@ -215,7 +292,16 @@ export function pictureSettingsChanged() {
 }
 export function recoverPictures() {
   for (const job of pending()) {
-    if (job.via || job.status !== 'running') continue;
+    if (job.via === 'flow_helper' || job.status !== 'running') continue;
+    if (job.via === 'openai_api') {
+      transaction(() => {
+        for (const f of framesOf(job.job_id)) if (f.status === 'running') fail(f, 'billing_unknown');
+        db.prepare("UPDATE picture_jobs SET status='queued' WHERE job_id=?").run(job.job_id);
+        settle(job);
+      });
+      cleanup(job);
+      continue;
+    }
     const batch = framesOf(job.job_id).filter(f => f.status === 'running');
     transaction(() => {
       let again;

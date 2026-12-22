@@ -28,7 +28,7 @@ export function finish(job, status, reason = null, again = null) {
 }
 export function settle(job) {
   const frames = framesOf(job.job_id);
-  if (frames.some(f => f.status === 'queued')) return;
+  if (frames.some(f => f.status === 'queued' || f.status === 'running')) return;
   const done = frames.filter(f => f.status === 'done').length;
   finish(job, done === frames.length ? 'done' : done ? 'partial' : 'failed');
 }
@@ -36,17 +36,17 @@ export function fail(f, error, message) {
   db.prepare("UPDATE picture_frames SET status='failed',error=?,message=?,finished_at=? WHERE job_id=? AND frame_id=?")
     .run(error, providerText(message) || null, now(), f.job_id, f.frame_id);
 }
-export function markDone(f, info) {
+export function markDone(f, info, metered = false) {
   db.prepare(`UPDATE picture_frames SET status='done',media_type=?,bytes=?,width=?,height=?,sha256=?,finished_at=?
     WHERE job_id=? AND frame_id=?`).run(info.media_type, info.bytes, info.width, info.height, info.sha256, now(), f.job_id, f.frame_id);
-  db.prepare('INSERT INTO picture_usage VALUES (?,1) ON CONFLICT(day) DO UPDATE SET frames=frames+1').run(today());
+  if (!metered) db.prepare('INSERT INTO picture_usage VALUES (?,1) ON CONFLICT(day) DO UPDATE SET frames=frames+1').run(today());
 }
 const suffixes = [...Object.values(TYPES), 'refused.txt', 'limit.txt', 'error.txt'];
 function clearOutput(f) {
   for (const suffix of suffixes) fs.rmSync(outputPath(f, suffix), { force: true });
 }
 
-export function prepare(job, count) {
+export function prepare(job, count, api = false) {
   checkDirectory(path.join(folderOf(job.job_id), 'out'));
   const copies = new Map();
   const batch = [];
@@ -54,7 +54,8 @@ export function prepare(job, count) {
     if (f.status !== 'queued') continue;
     const { paths, error, wait } = referencePaths(f, copies);
     // Allow a dependency to finish, including its second attempt, before starting its consumer.
-    if (wait) break;
+    if (wait && api) continue;
+    if (wait || (api && f.api_skipped)) break;
     if (error) {
       fail(f, error);
       continue;

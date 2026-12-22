@@ -37,6 +37,7 @@ export function requireOn() {
 
 export const today = () => now().slice(0, 10);
 export const framesToday = () => db.prepare('SELECT frames FROM picture_usage WHERE day = ?').get(today())?.frames ?? 0;
+export const subscriptionRunning = () => db.prepare("SELECT count(*) n FROM picture_frames WHERE status='running' AND route IS NOT 'openai_api'").get().n;
 export function pictureStatus() {
   return {
     on: getSetting('picture_jobs'),
@@ -132,6 +133,7 @@ export const byClient = client => db.prepare('SELECT * FROM picture_jobs WHERE c
 export const framesOf = id => db.prepare('SELECT * FROM picture_frames WHERE job_id=? ORDER BY position').all(id);
 export const frameOf = (id, frame) => db.prepare('SELECT * FROM picture_frames WHERE job_id=? AND frame_id=?').get(id, frame);
 const errorMessages = {
+  billing_unknown: 'OpenAI may have billed this request. Check usage before manually retrying.',
   refused: 'The provider refused this picture.',
   generation_failed: 'The provider could not make this picture.',
   invalid_output: 'The provider did not return exactly one valid picture.',
@@ -140,28 +142,32 @@ const errorMessages = {
   reference_missing: 'A reference is missing.',
 };
 export const providerText = text => typeof text === 'string' ? redact(text).trim().slice(0, 300) : '';
-export function jobView({ job_id, body_hash, queued_at, via, ...job }) {
-  const frames = framesOf(job_id).map(({ frame_id, position, prompt, refs, job_id, ...frame }) => ({
-    frame_id, index: position, ...frame,
+export function jobView({ job_id, body_hash, queued_at, via, requested, allow_browser, ...job }) {
+  const frames = framesOf(job_id).map(({ frame_id, position, prompt, refs, job_id, api_skipped, cost_estimated, ...frame }) => ({
+    frame_id, index: position, ...frame, cost_estimated: Boolean(cost_estimated),
     message: frame.error ? [errorMessages[frame.error], providerText(frame.message)].filter(Boolean).join(' ') : null,
     image_url: frame.status === 'done' ? `/api/v1/images/jobs/${job_id}/frames/${frame_id}` : null,
   }));
-  return { job_id, ...job, ...(via && { via }), metered_usage: false, frames_total: frames.length,
+  return { job_id, ...job, ...(via && { via }), requested_provider: requested ?? job.provider, allow_browser: Boolean(allow_browser),
+    metered_usage: frames.some(f => f.cost_usd > 0), cost_usd: Number(frames.reduce((sum, f) => sum + f.cost_usd, 0).toFixed(6)), frames_total: frames.length,
     frames_done: frames.filter(f => f.status === 'done').length,
     frames_failed: frames.filter(f => f.status === 'failed').length, frames };
 }
 export function recentJobs() {
   return db.prepare(`SELECT j.job_id,j.status,j.provider,j.created_at,count(*) frames_total,sum(f.status='done') frames_done
     FROM picture_jobs j JOIN picture_frames f USING(job_id) WHERE j.expires_at IS NULL OR j.expires_at>?
-    GROUP BY j.job_id ORDER BY j.rowid DESC LIMIT 10`).all(now());
+    GROUP BY j.job_id ORDER BY j.rowid DESC LIMIT 10`).all(now()).map(j => ({ ...j,
+    frames: db.prepare('SELECT frame_id,route,model,cost_usd,cost_estimated FROM picture_frames WHERE job_id=? ORDER BY position').all(j.job_id),
+  }));
 }
 
 const external = /^job:(img_[A-Za-z0-9_-]+)\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 export function normalize(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) invalid('body');
-  const { client_job_id, provider = 'auto', aspect_ratio, frames } = body;
+  const { client_job_id, provider = 'auto', allow_browser = true, aspect_ratio, frames } = body;
   if (typeof client_job_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(client_job_id)) invalid('client_job_id');
-  if (!['auto','chatgpt','google'].includes(provider)) invalid('provider');
+  if (typeof allow_browser !== 'boolean') invalid('allow_browser');
+  if (!['auto','chatgpt','google','openai_api'].includes(provider)) invalid('provider');
   if (aspect_ratio !== undefined && !['1:1','2:3','3:2','3:4','4:3','9:16','16:9'].includes(aspect_ratio)) invalid('aspect_ratio');
   if (!Array.isArray(frames) || !frames.length) invalid('frames');
   if (frames.length > 120) problem(413, 'too_many_frames', 'Send at most 120 frames.');
@@ -179,7 +185,7 @@ export function normalize(body) {
     seen.add(frame_id);
     return { frame_id, prompt, references };
   });
-  const request = { client_job_id, provider, aspect_ratio, frames: normalized };
+  const request = { client_job_id, provider, aspect_ratio, frames: normalized, ...(!allow_browser && { allow_browser }) };
   return { ...request, body_hash: digest(JSON.stringify(request)) };
 }
 export function existing(request) {
@@ -196,8 +202,8 @@ export function createJob(request, provider, via = null) {
   const { client_job_id, body_hash, aspect_ratio, frames } = request;
   const created_at = now();
   transaction(() => {
-    db.prepare(`INSERT INTO picture_jobs(job_id,client_job_id,body_hash,provider,via,aspect_ratio,created_at,queued_at)
-      VALUES (?,?,?,?,?,?,?,?)`).run(job_id, client_job_id, body_hash, provider, via, aspect_ratio ?? null, created_at, created_at);
+    db.prepare(`INSERT INTO picture_jobs(job_id,client_job_id,body_hash,provider,via,aspect_ratio,created_at,queued_at,requested,allow_browser)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(job_id, client_job_id, body_hash, provider === 'openai_api' ? 'chatgpt' : provider, via, aspect_ratio ?? null, created_at, created_at, request.provider, Number(request.allow_browser !== false));
     const insert = db.prepare('INSERT INTO picture_frames(job_id,frame_id,position,prompt,refs) VALUES (?,?,?,?,?)');
     for (const [i, f] of frames.entries()) {
       for (const ref of f.references) {
@@ -212,7 +218,7 @@ export function createJob(request, provider, via = null) {
       insert.run(job_id, f.frame_id, i, f.prompt, JSON.stringify(f.references));
     }
   });
-  return { job_id, client_job_id, status: 'queued', provider, frames_total: frames.length, created_at, poll_after_seconds: 10 };
+  return { job_id, client_job_id, status: 'queued', provider: provider === 'openai_api' ? 'chatgpt' : provider, via, frames_total: frames.length, created_at, poll_after_seconds: 10 };
 }
 
 export function referencePaths(frame, copies) {

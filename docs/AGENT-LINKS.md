@@ -27,7 +27,7 @@ A link has the form `https://subcrew.example.com/connect/<secret>`. Never paste 
 Replace `<link>` with the full URL. Subcrew requires no separate sign-in or authorization header for this endpoint. Clients may ask for permission to install or call tools.
 
 - **MCP** uses Streamable HTTP at the exact link. POST sends JSON-RPC requests. GET with `Accept: text/event-stream` opens a stream. DELETE ends the transport. It leaves the credential active.
-- **REST** uses `Authorization: Bearer <secret>` at `/api/v1`. Copy only the final path segment for the token. Check `GET /api/v1/status`. REST is read-only except for [Picture jobs](IMAGE-JOBS.md). Never submit customer photos.
+- **REST** uses `Authorization: Bearer <secret>` at `/api/v1`. Copy only the final path segment for the token. Check `GET /api/v1/status`. REST is read-only except for [Picture jobs](IMAGE-JOBS.md). Automatic pictures try paid OpenAI credits first, then the ChatGPT subscription and finally optional Google Flow. Use `allow_browser: false` to exclude Flow. Never submit customer photos.
 - **Project work** uses the [control MCP tools](../CLAUDE_CODE.md). Ordinary script tokens still use bearer headers. Project memory URLs under `/mcp/` remain separate.
 
 ## Review and revoke

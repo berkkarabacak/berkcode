@@ -7,6 +7,7 @@ import { DEFAULTS, getSetting } from './settings.js';
 import { APP_ROOT } from './paths.js';
 import { redact } from './redact.js';
 import { checkDimensions, digest, inspectImage, invalid, problem } from './pictureStore.js';
+import { wakePictures } from './pictureQueue.js';
 import { flowWindow } from './pictureProviders.js';
 import { failTask, forgetWorker, heartbeat, leaseSeconds, maintainFlow, pollFlow, result, taskReference } from './flowQueue.js';
 
@@ -127,6 +128,11 @@ export function mountWorkers(app, base, send) {
     res.once('close', close);
     try {
       while (connected()) {
+        // A previous lease can leave the next automatic frame awaiting
+        // routing. Give the API and Codex first choice before handing it out.
+        if (db.prepare("SELECT 1 FROM picture_jobs WHERE status='queued' AND requested='auto' AND via IS NULL AND provider='google' LIMIT 1").get())
+          await wakePictures();
+        if (!connected()) break;
         const answer = pollFlow(id, connected);
         if (!answer) break;
         const settings_version = settingsVersion();

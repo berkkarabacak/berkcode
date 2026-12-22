@@ -8,13 +8,16 @@ import { DEFAULT_STAND_IN_ORDER, parseStandInOrder } from '../public/js/availabi
 
 export const DEFAULTS = {
   picture_jobs: false,
-  picture_google: false,
+  picture_api: true,
+  picture_api_model: 'gpt-image-2.6-sunburst',
+  picture_api_quality: 'medium',
+  picture_api_parallel: 4,
+  picture_api_daily_usd: 5,
   picture_flow: false,
   picture_flow_rights: false,
   picture_flow_daily: 100,
   picture_flow_gap: 45,
   picture_flow_model: 'Nano Banana 3',
-  picture_google_first: false,
   picture_reserve: 25,
   picture_daily: 100,
   picture_batch: 4,
@@ -92,7 +95,7 @@ export const DEFAULTS = {
   mail_last_attempt: '',
 };
 
-const BOOLEAN = new Set(['picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_google', 'picture_google_first', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
+const BOOLEAN = new Set(['picture_jobs', 'picture_flow', 'picture_flow_rights', 'picture_api', 'start_with_windows', 'catch_up_missed', 'switch_accounts_on_limit', 'tray_icon', 'autostart_prompted', 'auto_stand_in', 'keep_going_paid', 'github_signin', 'google_signin', 'mail_on']);
 // Sign-in and email settings are sent only to an owner, by their own route (GET /api/settings/sign-in): not to a Member or
 // a guest with the other settings.
 export const SIGN_IN_SETTINGS = ['github_client_id', 'github_client_secret', 'github_signin', 'google_client_id', 'google_client_secret', 'google_signin',
@@ -119,8 +122,10 @@ function normalize(key, value) {
     const n = Number(value);
     const [min, max] = SETTINGS_RANGES[key];
     if (!Number.isFinite(n)) return DEFAULTS[key];
-    return Math.min(max, Math.max(min, key.startsWith('picture_') ? Math.floor(n) : n));
+    return Math.min(max, Math.max(min, key.startsWith('picture_') && key !== 'picture_api_daily_usd' ? Math.floor(n) : n));
   }
+  if (key === 'picture_api_model') return ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'].includes(value) ? value : DEFAULTS[key];
+  if (key === 'picture_api_quality') return ['low', 'medium', 'high'].includes(value) ? value : DEFAULTS[key];
   if (key === 'picture_flow_model') return String(value ?? '').trim().slice(0, 100) || DEFAULTS[key];
   if (BOOLEAN.has(key)) return value === true || value === 'true';
   if (key === 'stand_in_order') return JSON.stringify(parseStandInOrder(value));

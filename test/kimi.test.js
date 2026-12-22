@@ -210,10 +210,13 @@ test('Stop ends a Kimi run cleanly', async () => {
 });
 
 test('the step limit ends a runaway Kimi run as limit reached', async () => {
-  const project = newProject('kimi-loop', { task: 'Loop. [fake:loop]', turn_limit: 3 });
+  // Distinct steps keep the separate repeated-step detector out of this test
+  // even when a busy process receives a whole batch of steps before cancelling.
+  const project = newProject('kimi-loop', { task: 'Keep reading. [fake:many]', turn_limit: 3 });
   const run = await runAndWait(project.id);
   assert.equal(run.status, 'limit_reached', run.error);
   assert.match(run.error, /Step limit reached \(3 steps\)/);
+  assert.ok(run.logs.some((l) => l.type === 'warning' && /The step limit \(3 steps\) was reached/.test(l.content)));
 });
 
 test('0 means no limit: a long Kimi run is not stopped, and Claude without a budget keeps the monthly cap', async () => {

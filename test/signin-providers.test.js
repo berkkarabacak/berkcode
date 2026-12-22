@@ -147,6 +147,7 @@ async function signIn(server, body) {
 
 function withDb(fn) {
   const db = new DatabaseSync(path.join(web.dir, 'data', 'app.db'));
+  db.exec('PRAGMA busy_timeout = 5000');
   try { return fn(db); } finally { db.close(); }
 }
 const userCount = () => withDb((db) => db.prepare('SELECT COUNT(*) AS n FROM users').get().n);

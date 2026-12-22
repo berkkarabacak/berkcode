@@ -20,7 +20,7 @@ An Agent link gives full owner access. Use one per laptop and revoke it if the l
 
 ## Routing
 
-The external provider stays `google`. Enable Picture jobs and **Allow Flow helpers** to use a ready laptop. Flow is preferred at submission. The separate **Allow Google** switch still permits the unverified Antigravity route when Flow is unavailable. Leave it off to use Flow alone. Try Google first controls the order for `auto`. Existing jobs, including retries, stay on the original route. Flow uses no weekly reserve percentage.
+Select `google` for Flow alone. This slow browser route suits small batches. Enable Picture jobs and **Allow Flow helpers** to use a ready laptop. Automatic jobs try the paid OpenAI API and ChatGPT subscription before Flow. Send `allow_browser: false` to exclude it. Antigravity is disabled for pictures. Flow uses no weekly reserve percentage.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Only the installer, `GET /flow-helper/install.ps1`, is public. It contains no cr
 {"worker_id":"laptop_01","provider":"flow","name":"Laptop","version":"1.2.0","state":"ready","wait_seconds":25}
 ```
 
-Generate a stable worker_id once using 8–64 letters, digits, underscores or hyphens. State is `ready`, `busy`, `needs_sign_in` or `needs_owner`. An optional note explains it. Polls wait 0–25 seconds. Readiness expires after 90 seconds. Each successful poll includes `helper.latest_version` and `settings_version`, a short hash of the Flow switch and its settings. Send the last `settings_version` with the next poll so a change ends the wait early. A response can also include a one-shot `command`. When idle it has `task: null`, poll_after_seconds and reason `idle`, `pacing`, `daily_cap`, `provider_off` or `hold`.
+Generate a stable worker_id once using 8–64 letters, digits, underscores or hyphens. State is `ready`, `busy`, `needs_sign_in` or `needs_owner`. An optional note explains it. Polls wait 0–25 seconds. A live lease keeps Google available for queueing while Settings shows “working”. Each helper still takes one frame at a time. Polls, heartbeats, results and failure reports refresh last seen. Without a live lease a helper goes offline after 90 seconds of silence. Each successful poll includes `helper.latest_version` and `settings_version`, a short hash of the Flow switch and its settings. Send the last `settings_version` with the next poll so a change ends the wait early. A response can also include a one-shot `command`. When idle it has `task: null`, poll_after_seconds and reason `idle`, `pacing`, `daily_cap`, `provider_off` or `hold`.
 
 Keep only one poll open per helper. A replacement poll, disconnection or deletion ends the old wait. A superseded or deleted poll can return 410 `poll_ended`.
 

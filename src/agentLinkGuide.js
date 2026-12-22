@@ -58,7 +58,7 @@ Call ${address}/api/v1/status to check access. Send this HTTP header on every re
 Authorization: Bearer ${secret}
 \`\`\`
 
-REST is read-only except for [picture jobs](https://github.com/berkkarabacak/berkcode/blob/main/docs/IMAGE-JOBS.md) at ${address}/api/v1/images. Never use customer photos. Use MCP to run code projects.
+REST is read-only except for [picture jobs](https://github.com/berkkarabacak/berkcode/blob/main/docs/IMAGE-JOBS.md) at ${address}/api/v1/images. Pictures can spend OpenAI API credits. Automatic pictures try the paid API, ChatGPT subscription, then slow Google Flow. Send allow_browser: false to exclude Flow. Never use customer photos. Use MCP to run code projects.
 
 ## Run a code project
 
@@ -68,7 +68,7 @@ REST is read-only except for [picture jobs](https://github.com/berkkarabacak/ber
 4. Call wait_for_reply with the returned ticket until the work ends.
 5. Check get_conversation, files and the test results before reporting back.
 
-Prefer subscriptions. Use paid agents only when the owner asked. Only then set allow_paid when using suggested selection.
+For coding, prefer subscriptions. Use paid agents only when the owner asked. Only then set allow_paid when using suggested selection.
 Never resend after a timeout. Check wait_for_reply first, or get_conversation if the ticket was lost.
 
 Read the [full guide](https://github.com/berkkarabacak/berkcode/blob/main/CLAUDE_CODE.md).

@@ -5,7 +5,7 @@ export async function desktopScriptAuth(base) {
   const page = await fetch(new URL('/', base));
   assert.equal(page.status, 200);
   const cookie = page.headers.get('set-cookie').split(';')[0];
-  await page.body.cancel();
+  await page.arrayBuffer();
   const response = await fetch(new URL('/api/access-tokens', base), {
     method: 'POST',
     headers: { Cookie: cookie, 'Content-Type': 'application/json' },

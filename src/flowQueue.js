@@ -6,7 +6,7 @@ import { cleanup, fail, finish, markDone, prepare, settle } from './pictureFrame
 import { flowInfo, holdPictures, nextDay } from './pictureProviders.js';
 import {
   changes, checkDimensions, digest, folderOf, frameOf, framesOf, framesToday, inspectImage, jobById, outputPath,
-  pictureStatus, problem, readFile, TYPES, writeFile,
+  subscriptionRunning, problem, readFile, TYPES, writeFile,
 } from './pictureStore.js';
 
 export const leaseSeconds = 180;
@@ -50,7 +50,11 @@ function advance(job) {
     fail(frame, 'dependency_failed');
     failed.add(frame.frame_id);
   }
-  db.prepare("UPDATE picture_jobs SET status='queued' WHERE job_id=?").run(job.job_id);
+  // After handing back an automatic job, start selection again for the next
+  // frame. Keep an owner's blocked frame here until the helper is ready.
+  const next = job.requested === 'auto' && framesOf(job.job_id).find(f => f.status === 'queued');
+  db.prepare("UPDATE picture_jobs SET status='queued',via=? WHERE job_id=?")
+    .run(next && next.route !== 'flow_helper' ? null : 'flow_helper', job.job_id);
   settle(job);
 }
 
@@ -92,7 +96,7 @@ export function pollFlow(workerId, connected = () => true) {
     if (!getSetting('picture_jobs') || !getSetting('picture_flow') || pausedSince()) return { reason: 'provider_off' };
     if (info.unavailable_reason === 'out_of_usage') return { reason: 'hold' };
     const leased = db.prepare('SELECT count(*) n FROM flow_tasks WHERE expires_ms IS NOT NULL').get().n;
-    if (info.frames_left_today <= leased || framesToday() + pictureStatus().running_frames >= getSetting('picture_daily')) {
+    if (info.frames_left_today <= leased || framesToday() + subscriptionRunning() >= getSetting('picture_daily')) {
       return { reason: 'daily_cap' };
     }
     if (worker?.state !== 'ready' || !info.available ||
@@ -119,7 +123,7 @@ export function pollFlow(workerId, connected = () => true) {
         .run(task_id, job_id, frame_id, workerId, deadline(), JSON.stringify(refs), digest(lease_token));
       db.prepare('INSERT OR REPLACE INTO flow_pacing VALUES(1,?)').run(Date.now());
       db.prepare("UPDATE picture_jobs SET status='running',started_at=coalesce(started_at,?) WHERE job_id=?").run(now(), job_id);
-      db.prepare("UPDATE picture_frames SET status='running',attempts=? WHERE job_id=? AND frame_id=?").run(attempts, job_id, frame_id);
+      db.prepare("UPDATE picture_frames SET status='running',attempts=?,route='flow_helper',model=? WHERE job_id=? AND frame_id=?").run(attempts, getSetting('picture_flow_model'), job_id, frame_id);
       changes.emit(job_id);
       const references = refs.map(({ file, ...ref }) => ({ ...ref, url: '/api/v1/images/workers/tasks/' + task_id + '/references/' + ref.index }));
       return { task: { task_id, lease_token, job_id, frame_id, attempt: attempts, prompt, aspect_ratio: job.aspect_ratio,
@@ -130,9 +134,16 @@ export function pollFlow(workerId, connected = () => true) {
   }, 'IMMEDIATE');
 }
 
-export function heartbeat({ id, hash }) {
-  if (!db.prepare('UPDATE flow_tasks SET expires_ms=? WHERE task_id=? AND lease_hash=? AND expires_ms>?')
-    .run(deadline(), id, hash, Date.now()).changes) gone();
+function seen(task) {
+  db.prepare('UPDATE flow_workers SET last_seen=? WHERE worker_id=?').run(now(), task.worker_id);
+}
+
+export function heartbeat(lease) {
+  transaction(() => {
+    const task = ownedTask(lease);
+    db.prepare('UPDATE flow_tasks SET expires_ms=? WHERE task_id=?').run(deadline(), lease.id);
+    seen(task);
+  }, 'IMMEDIATE');
 }
 export function taskReference(lease, index) {
   const task = ownedTask(lease);
@@ -145,6 +156,7 @@ export function taskReference(lease, index) {
 export function result(lease, bytes, type) {
   transaction(() => {
     const task = ownedTask(lease, true);
+    seen(task);
     if (task.result_sha && bytes && digest(bytes) === task.result_sha) return;
     if (task.expires_ms <= Date.now()) gone();
     if (!Object.hasOwn(TYPES, type)) problem(415, 'unsupported_type', 'Send a PNG, JPEG or WebP image.');
@@ -163,7 +175,11 @@ export function result(lease, bytes, type) {
 }
 
 export function failTask(lease, kind, message, retry) {
-  transaction(() => release(ownedTask(lease), kind, message, retry), 'IMMEDIATE');
+  transaction(() => {
+    const task = ownedTask(lease);
+    seen(task);
+    release(task, kind, message, retry);
+  }, 'IMMEDIATE');
   maintainFlow();
 }
 export function forgetWorker(id) {
