@@ -1,4 +1,4 @@
-import { test, after, beforeEach, describe } from 'node:test';
+import { test, after, beforeEach, afterEach, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import fs from 'node:fs';
@@ -87,8 +87,8 @@ beforeEach(() => {
   setSetting('picture_daily', 100);
   setSetting('picture_parallel', 1);
   setSetting('picture_reserve', 25);
-  setSetting('picture_google', false);
-  setSetting('picture_google_first', false);
+  setSetting('picture_api', true);
+  setSetting('picture_api_daily_usd', 5);
   setSetting('picture_batch', 4);
   db.exec("UPDATE agent_accounts SET rest_until=NULL,reset_known=0; DELETE FROM picture_holds; DELETE FROM picture_usage");
 });
@@ -118,8 +118,8 @@ test('owner, script, scopes, origin, off switch and public method boundary', asy
   assert.equal((await call('POST', '/jobs', {}, write)).code, 400);
   assert.equal((await call('POST', '/jobs', {}, cookie('owner'))).code, 400);
   const capabilities = await call('GET', '/capabilities');
-  assert.equal(capabilities.providers[0].allowance.left_percent, 80);
-  assert.equal(capabilities.providers[1].unavailable_reason, 'switched_off');
+  assert.equal(capabilities.providers[1].allowance.left_percent, 80);
+  assert.equal(capabilities.providers[2].unavailable_reason, 'switched_off');
   assert.deepEqual(capabilities.limits, { max_frames_per_job: 120, max_prompt_chars: 4000, max_reference_bytes: 10485760,
     reference_types: ['image/png','image/jpeg','image/webp'], frames_per_session: 4, sessions_at_once: 1,
     frames_per_day: 100, frames_today: 0, retention_hours: 168 });
@@ -239,8 +239,8 @@ test('reserve, usage limits during a session and daily cap stop work', async () 
   assert.equal((await submit(make('limit2','no'))).reason, 'usage_limit');
   assert.ok(Math.abs(Date.parse(stopped.available_again_at) - Date.now() - 3600000) < 10000);
   const capabilities = await call('GET', '/capabilities');
-  assert.equal(capabilities.providers[0].unavailable_reason, 'out_of_usage');
-  assert.equal(capabilities.providers[0].available_again_at, stopped.available_again_at);
+  assert.equal(capabilities.providers[1].unavailable_reason, 'out_of_usage');
+  assert.equal(capabilities.providers[1].available_again_at, stopped.available_again_at);
   assert.equal(db.prepare("SELECT rest_until FROM agent_accounts WHERE agent='codex'").get().rest_until, null);
   db.exec('DELETE FROM picture_holds');
   const known = await finished(await submit(make('known','known limit')));
@@ -270,7 +270,7 @@ test('pause holds queued work, no paid sign-in or stand-in, no backups, memory o
   pauseNewWork();
   const job = store.createJob(store.normalize(make('paused','x')), 'chatgpt');
   const paused = await call('GET', '/capabilities');
-  assert.equal(paused.providers[0].unavailable_reason, 'app_paused');
+  assert.equal(paused.providers[1].unavailable_reason, 'app_paused');
   queue.wakePictures();
   assert.equal(store.requireJob(job.job_id).status, 'queued');
   process.env.PICTURE_AUTH = 'apiKey';
@@ -314,19 +314,14 @@ test('pause holds queued work, no paid sign-in or stand-in, no backups, memory o
   assert.match(prompt, /"ImagePaths"/);
 });
 
-test('owner order selects Google only after opt-in and its fresh session gets no MCP', async () => {
-  const profile = path.join(tmp, 'antigravity', 'antigravity-cli');
-  fs.mkdirSync(profile, { recursive: true });
-  fs.writeFileSync(path.join(profile, 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
-  const body = { ...make('google','portrait'), aspect_ratio: '3:4' };
+test('legacy Google preferences cannot enable Antigravity or put Google first', async () => {
+  db.exec("INSERT OR REPLACE INTO settings(key,value) VALUES ('picture_google','true'),('picture_google_first','true')");
+  const body = make('google','portrait');
   assert.equal((await submit({ ...body, provider: 'google' })).error, 'no_image_provider');
-  setSetting('picture_google', true);
-  setSetting('picture_google_first', true);
-  setSetting('picture_reserve', 0);
   const done = await finished(await submit(body));
-  assert.equal(done.provider, 'google');
+  assert.equal(done.provider, 'chatgpt');
   assert.equal(done.status, 'done');
-  assert.match(fs.readFileSync(path.join(tmp, 'google-prompt'), 'utf8'), /"AspectRatio": "3:4"/);
+  assert.equal(fs.existsSync(path.join(tmp, 'google-prompt')), false);
 });
 
 test('FIFO scheduling reserves daily space across simultaneous sessions', async () => {
@@ -468,7 +463,7 @@ test('model reset dates are ignored, provider holds are bounded, and switching o
   queue.pictureSettingsChanged();
   assert.equal(pictureHold('chatgpt'), null);
   assert.equal(pictureHold('google'), null);
-  assert.equal((await call('GET', '/capabilities')).providers[0].available, true);
+  assert.equal((await call('GET', '/capabilities')).providers[1].available, true);
 });
 
 test('capabilities and submission share the per-home account and usage probe', async () => {
@@ -587,7 +582,6 @@ describe('Google Flow helper', () => {
     await poll();
     assert.equal((await google()).via, 'flow_helper');
     assert.equal((await google()).frames_left_today, 100);
-    setSetting('picture_google_first', true);
     setSetting('picture_reserve', 100);
     const ref = await call('POST', '/references', png);
     const anchor = await submit(make('flow-anchor','anchor'));
@@ -673,11 +667,10 @@ describe('Google Flow helper', () => {
     assert.equal((await list())[0].state, 'offline');
   });
 
-  test('Flow is preferred while ready, and jobs never move between Google routes', async () => {
+  test('Google only uses Flow, even when Antigravity is signed in', async () => {
     const profile = path.join(tmp, 'antigravity', 'antigravity-cli');
     fs.mkdirSync(profile, { recursive: true });
     fs.writeFileSync(path.join(profile, 'antigravity-oauth-token'), JSON.stringify({ token: { fixture: true } }));
-    setSetting('picture_google', true);
     setSetting('picture_reserve', 0);
     setSetting('picture_flow_gap', 0);
     assert.equal(getSetting('picture_flow_gap'), 15);
@@ -688,14 +681,14 @@ describe('Google Flow helper', () => {
     const flow = await job('flow-first', 'test');
     assert.equal(store.requireJob(flow.job_id).via, 'flow_helper');
     await poll({ state: 'busy' });
-    assert.equal((await google()).agent, 'antigravity');
+    assert.equal((await google()).available, false);
     queue.wakePictures();
     assert.equal(store.requireJob(flow.job_id).status, 'queued');
     await queue.cancelJob(flow.job_id);
     const local = await job('flow-unavailable', 'test');
-    assert.equal(store.requireJob(local.job_id).via, null);
+    assert.equal(local.error, 'no_image_provider');
     assert.equal((await poll()).task, null);
-    assert.equal((await finished(local)).status, 'done');
+    assert.equal(fs.existsSync(path.join(tmp, 'google-prompt')), false);
   });
 
   test('Flow fails every dependent frame across independent queued work without another poll', async () => {
@@ -1094,5 +1087,241 @@ describe('Google Flow helper', () => {
       if (child.connected) child.send('stop');
       if (child.exitCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(7000) }).catch(() => child.kill());
     }
+  });
+});
+
+describe('OpenAI Images API', () => {
+  let fake, requests, peak, running;
+  const key = 'fixture-only';
+  const pictureCost = (10 * 5 + 20 * 8 + 1152 * 30) / 1e6;
+  const info = async () => (await call('GET', '/capabilities')).providers[0];
+  const worker = { worker_id: 'flow_api_test', provider: 'flow', version: '1', name: 'Test', state: 'ready' };
+  const poll = () => call('POST', '/workers/poll', worker);
+  beforeEach(async () => {
+    db.exec('DELETE FROM picture_api_hold; DELETE FROM picture_spend; DELETE FROM openai_spending; DELETE FROM flow_workers; DELETE FROM flow_pacing; DELETE FROM flow_usage');
+    requests = [];
+    peak = running = 0;
+    setSetting('picture_flow', false);
+    setSetting('openai_monthly_cap_usd', 50);
+    setSetting('picture_api_parallel', 4);
+    setSetting('picture_api_quality', 'medium');
+    const { createServer } = await import('node:http');
+    fake = createServer(async (req, res) => {
+      assert.equal(req.headers.authorization === 'Bearer ' + key, true);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      const edit = req.url === '/v1/images/edits';
+      const form = edit && await new Response(bytes, { headers: req.headers }).formData();
+      const fields = edit ? Object.fromEntries(form) : JSON.parse(bytes);
+      const refs = edit ? await Promise.all(form.getAll('image[]').map(async file => Buffer.from(await file.arrayBuffer()))) : [];
+      requests.push({ ...fields, url: req.url, refs });
+      peak = Math.max(peak, ++running);
+      await sleep(80);
+      running--;
+      if (fields.prompt === 'disconnect') return res.destroy();
+      const errors = {
+        refused: [400, 'moderation_blocked'], credit: [429, 'insufficient_quota'],
+        throttle: [429, 'rate_limit_exceeded'], down: [503, 'server_error'], denied: [401, 'invalid_api_key'],
+      };
+      const failure = errors[fields.prompt];
+      if (failure) {
+        res.writeHead(failure[0], { 'Retry-After': '123' });
+        return res.end(JSON.stringify({ error: { code: failure[1], message: key } }));
+      }
+      res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }],
+        usage: { input_tokens_details: { text_tokens: 10, image_tokens: 20 }, output_tokens: 1152 } }));
+    });
+    fake.listen(0, '127.0.0.1');
+    await once(fake, 'listening');
+    process.env.RUNNER_OPENAI_BASE_URL = 'http://127.0.0.1:' + fake.address().port + '/v1';
+    setSetting('openai_key', key);
+  });
+  afterEach(async () => {
+    setSetting('openai_key', '');
+    delete process.env.RUNNER_OPENAI_BASE_URL;
+    await new Promise(resolve => fake.close(resolve));
+  });
+
+  test('API first, parallel independent frames, ordered edit references, actual usage and idempotence', async () => {
+    const { openAiMonthCost } = await import('../src/projects.js');
+    setSetting('picture_daily', 1);
+    db.prepare('INSERT INTO picture_usage VALUES (?,1)').run(store.today());
+    const ref = await call('POST', '/references', png);
+    const body = { ...make('paid-chain','base','edit','other','more','another','last'), aspect_ratio: '3:4' };
+    body.frames[1].references = [ref.reference_id, 'frame:f0'];
+    const before = sessions().length;
+    const queued = await submit(body);
+    assert.equal(queued.via, 'openai_api');
+    assert.equal((await submit(body)).job_id, queued.job_id);
+    const done = await finished(queued);
+    assert.equal(done.status, 'done');
+    assert.equal(done.metered_usage, true);
+    assert.equal(peak, 4);
+    assert.equal(requests.length, 6);
+    assert.equal(requests[0].url, '/v1/images/generations');
+    assert.equal(requests[0].size, '960x1280');
+    assert.equal(requests[0].quality, 'medium');
+    assert.equal(requests[0].model, 'gpt-image-2.6-sunburst');
+    const edit = requests.find(r => r.prompt === 'edit');
+    assert.equal(edit.url, '/v1/images/edits');
+    assert.deepEqual(edit.refs, [png, png]);
+    assert.equal(edit.input_fidelity, undefined);
+    assert.ok(done.frames.every(f => f.width === 1 && f.height === 1 && f.route === 'openai_api' &&
+      f.model === requests[0].model && f.cost_usd === pictureCost && !f.cost_estimated));
+    assert.equal(store.framesToday(), 1);
+    const settings = origin + '/api/settings/picture-jobs';
+    const recent = await fetch(settings, { headers: cookie('owner') }).then(r => r.json());
+    const row = recent.find(j => j.job_id === done.job_id).frames[0];
+    assert.equal(row.route, 'openai_api');
+    assert.equal(row.cost_usd, pictureCost);
+    assert.equal(row.model, requests[0].model);
+    assert.equal(sessions().length, before);
+    assert.equal((await submit(body)).code, 200);
+    assert.equal((await submit({ ...body, allow_browser: false })).code, 409);
+    assert.equal((await call('DELETE', '/jobs/' + done.job_id)).code, 204);
+    assert.ok(Math.abs(openAiMonthCost() - 6 * pictureCost) < 1e-8);
+    assert.ok(Math.abs((await info()).budget_left_today_usd - (5 - 6 * pictureCost)) < 1e-8);
+  });
+
+  for (const [prompt, reason] of [['credit','insufficient_quota'],['throttle','rate_limit'],['down','outage'],['denied','invalid_key']]) {
+    test(prompt + ' falls through to subscription without consuming an attempt', async () => {
+      const job = await finished(await submit({ ...make('fallback-' + prompt, prompt), provider: 'chatgpt' }));
+      assert.equal(job.status, 'done');
+      assert.equal(job.frames[0].route, 'chatgpt');
+      assert.equal(job.frames[0].attempts, 1);
+      assert.equal(job.frames[0].cost_usd, 0);
+      assert.ok(!JSON.stringify(job).includes(key));
+      const api = await info();
+      assert.equal(api.unavailable_reason, reason);
+      const status = await fetch(origin + '/api/settings/picture-jobs/api-status', { headers: cookie('owner') }).then(r => r.json());
+      assert.equal(status.unavailable_reason, reason);
+      assert.equal(status.available_again_at, api.available_again_at);
+      const duration = Date.parse(api.available_again_at) - Date.now();
+      assert.ok(Math.abs(duration - (prompt === 'credit' ? 21600000 : 123000)) < 15000);
+      assert.equal((await submit({ ...make('strict-' + prompt, 'another'), provider: 'openai_api' })).job_id, undefined);
+      assert.equal(requests.length, 1);
+    });
+  }
+
+  test('refusals and ambiguous disconnects do not fall through or replay', async () => {
+    const job = await finished(await submit(make('terminal-api','refused','disconnect')));
+    assert.deepEqual(job.frames.map(f => f.error), ['refused','billing_unknown']);
+    assert.equal(job.frames[0].cost_usd, 0);
+    assert.ok(job.frames[1].cost_estimated && job.frames[1].cost_usd > 0);
+    assert.equal(requests.length, 2);
+    assert.equal((await submit(make('terminal-api','refused','disconnect'))).job_id, job.job_id);
+    assert.ok(!JSON.stringify(job).includes(key));
+  });
+
+  test('pricing follows the official 3:4 calculator and coding refusals do not block images', async () => {
+    const { apiInfo } = await import('../src/pictureOpenAi.js');
+    const { setCreditHold, clearCreditHold } = await import('../src/availability.js');
+    for (const [quality, dollars] of [['low',.01953],['medium',.03456],['high',.04185]]) {
+      setSetting('picture_api_quality', quality);
+      assert.equal(apiInfo('3:4').estimated_price_usd, dollars);
+      assert.equal(apiInfo('4:3').size, '1280x960');
+    }
+    try {
+      setCreditHold('openai', { reason: 'refused' });
+      assert.equal(apiInfo().available, true);
+      clearCreditHold('openai');
+      setCreditHold('openai', { reason: 'credit' });
+      assert.equal(apiInfo().unavailable_reason, 'insufficient_quota');
+      assert.equal((await finished(await submit(make('credit-held','portrait')))).frames[0].route, 'chatgpt');
+      assert.equal(requests.length, 0);
+    } finally { clearCreditHold('openai'); }
+  });
+
+  test('parallel jobs reserve daily dollars and share the coding cap', async () => {
+    const { currentMonthKey, openAiMonthCost } = await import('../src/projects.js');
+    setSetting('picture_api_daily_usd', .05);
+    const jobs = await Promise.all(['one','two','three'].map(p => submit(make('race-' + p, p))));
+    const answers = await Promise.all(jobs.map(finished));
+    assert.equal(requests.length, 1);
+    assert.equal(answers.filter(j => j.frames[0].route === 'chatgpt').length, 2);
+    assert.equal((await info()).unavailable_reason, 'daily_budget');
+    setSetting('picture_api_daily_usd', 5);
+    db.prepare('UPDATE openai_spending SET cost_usd=49.99 WHERE month=?').run(currentMonthKey());
+    assert.equal((await info()).unavailable_reason, 'monthly_budget');
+    assert.equal((await finished(await submit(make('monthly','x')))).frames[0].route, 'chatgpt');
+    assert.equal(openAiMonthCost(), 49.99);
+  });
+
+  test('no key, API switch, browser veto, restricted providers and Flow last', async () => {
+    setSetting('picture_flow', true);
+    await poll();
+    setSetting('picture_api', false);
+    assert.equal((await finished(await submit(make('switch','first')))).frames[0].route, 'chatgpt');
+    setSetting('picture_api', true);
+    setSetting('openai_key', '');
+    assert.equal((await info()).unavailable_reason, 'no_key');
+    assert.equal((await finished(await submit(make('missing-key','a')))).frames[0].route, 'chatgpt');
+    assert.equal((await submit({ ...make('no-api','a'), provider: 'openai_api' })).code, 503);
+    assert.equal((await submit({ ...make('bad-browser','a'), allow_browser: 1 })).field, 'allow_browser');
+    const queued = await submit(make('codex-to-flow','limit'));
+    await until(() => store.jobById(queued.job_id).via === 'flow_helper');
+    const task = (await poll()).task;
+    assert.equal(task.attempt, 1);
+    await call('POST', '/workers/tasks/' + task.task_id + '/result', png, { ...script, 'X-Flow-Lease': task.lease_token });
+    assert.equal((await finished(queued)).frames[0].route, 'flow_helper');
+    assert.equal((await submit({ ...make('no-flow','a'), allow_browser: false })).code, 429);
+    assert.equal((await submit({ ...make('only-openai','a'), provider: 'chatgpt' })).code, 429);
+    assert.equal((await submit({ ...make('google-veto','a'), provider: 'google', allow_browser: false })).code, 503);
+    assert.equal(requests.length, 0);
+  });
+
+  test('an automatic job checks API availability again after a Flow frame', async () => {
+    setSetting('picture_flow', true);
+    await poll();
+    setSetting('picture_api', false);
+    setSetting('picture_reserve', 100);
+    const queued = await submit(make('flow-then-api','one','two'));
+    const task = (await poll()).task;
+    setSetting('picture_api', true);
+    const response = await call('POST', '/workers/tasks/' + task.task_id + '/result', png, { ...script, 'X-Flow-Lease': task.lease_token });
+    assert.equal(response.code, 200);
+    assert.equal((await poll()).task, null);
+    const job = await finished(queued);
+    assert.deepEqual(job.frames.map(f => f.route), ['flow_helper','openai_api']);
+    assert.equal(job.frames[0].model, 'Nano Banana 3');
+    assert.equal(requests.length, 1);
+  });
+
+  test('explicit API, settings, per-frame fallback and browser veto with a ready helper', async () => {
+    setSetting('picture_flow', true);
+    await poll();
+    setSetting('picture_api_parallel', 1);
+    setSetting('picture_api_quality', 'high');
+    const body = { ...make('route-mix', 'first', 'down', 'last'), aspect_ratio: '16:9' };
+    const job = await finished(await submit(body));
+    assert.deepEqual(job.frames.map(f => f.route), ['openai_api','chatgpt','chatgpt']);
+    assert.deepEqual(job.frames.map(f => f.attempts), [1,1,1]);
+    assert.equal(requests[0].quality, 'high');
+    assert.equal(requests[0].size, '1536x864');
+    assert.equal(peak, 1);
+    assert.equal((await poll()).task, null);
+    db.exec('DELETE FROM picture_api_hold');
+    const strict = await finished(await submit({ ...make('paid-only','credit'), provider: 'openai_api' }));
+    assert.equal(strict.status, 'stopped');
+    assert.equal(strict.frames[0].attempts, 0);
+    const blocked = await finished(await submit({ ...make('no-browser-limit','limit'), allow_browser: false }));
+    assert.equal(blocked.status, 'stopped');
+    assert.equal((await poll()).task, null);
+  });
+
+  test('restart retains an in-flight reservation and never replays the POST', async () => {
+    const { claimApi } = await import('../src/pictureOpenAi.js');
+    const { openAiMonthCost } = await import('../src/projects.js');
+    const queued = store.createJob(store.normalize(make('interrupted-api','one')), 'openai_api', 'openai_api');
+    const job = store.jobById(queued.job_id);
+    const { batch } = claimApi(job, 1);
+    queue.recoverPictures();
+    queue.wakePictures();
+    const done = await finished(queued);
+    assert.equal(done.frames[0].error, 'billing_unknown');
+    assert.equal(done.frames[0].attempts, 1);
+    assert.equal(openAiMonthCost(), batch[0].reserved);
+    assert.equal(requests.length, 0);
   });
 });

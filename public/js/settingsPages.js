@@ -40,8 +40,15 @@ function generalPage({ settings, serverMode, trayAvailable }) {
 
 function picturesPage({ settings }) {
   const field = (id, unit) => instantRow('picture-jobs', id, 'picture_' + id, settings['picture_' + id], { unit });
-  return settingsSection('Access', field('jobs') + field('google') + field('google_first'),
-    'Only subscription tools are used. Jobs stop when the allowance runs out.') +
+  const select = (id, values) => {
+    const key = 'picture_' + id;
+    const options = values.map(v => `<option${v === settings[key] ? ' selected' : ''}>${v}</option>`).join('');
+    return instantRow('picture-jobs', id, key, settings[key], { options });
+  };
+  return settingsSection('Access', field('jobs'), 'Automatic jobs try the paid API, then ChatGPT through Codex, then Google Flow.') +
+    settingsSection('OpenAI API', field('api') + select('api_model', ['gpt-image-2.6-sunburst','gpt-image-2.6-flare']) +
+      select('api_quality', ['low','medium','high']) + field('api_parallel') + field('api_daily_usd', 'USD') +
+      '<p id="picture-api-status" class="settings-note"></p>') +
     settingsSection('Google Flow helper', field('flow') + field('flow_rights') + field('flow_daily') + field('flow_gap', 'seconds') +
       instantRow('picture-jobs', 'flow_model', 'picture_flow_model', settings.picture_flow_model, { text: true }) +
       '<div id="flow-workers"></div>') +
@@ -70,8 +77,13 @@ function wirePictures(root) {
   async function show() {
     clearTimeout(timer);
     const current = ++request;
-    const [jobs, list] = await Promise.all([api('GET', base), api('GET', workers + '?summary=1')].map(p => p.catch(() => null)));
+    const [jobs, list, status] = await Promise.all([api('GET', base), api('GET', workers + '?summary=1'), api('GET', base + '/api-status')].map(p => p.catch(() => null)));
     if (!box.isConnected || current !== request) return;
+    if (status) {
+      const why = status.available ? 'Ready' : status.unavailable_reason.replaceAll('_', ' ');
+      const until = status.available_again_at ? ' until ' + fmtTime(status.available_again_at) : '';
+      $('#picture-api-status', root).textContent = `${why}${until} · $${status.budget_left_today_usd.toFixed(2)} left today · $${status.budget_left_month_usd.toFixed(2)} left this month · about $${status.estimated_price_usd.toFixed(5)} per square image plus inputs`;
+    }
     const rows = list?.workers.map(w => settingRow({
       name: w.name,
       description: flowWorkerDescription(w),
@@ -83,6 +95,8 @@ function wirePictures(root) {
       const id = esc(job.job_id);
       return settingRow({
         name: job.job_id,
+        detail: '<details><summary>Frame costs</summary>' + job.frames.map(f =>
+          `<div>${esc(f.frame_id)} · ${esc(f.route || 'Waiting')} · ${esc(f.model || '—')} · ${f.cost_estimated ? 'estimated ' : ''}$${f.cost_usd.toFixed(6)}</div>`).join('') + '</details>',
         description: `${job.status} · ${job.frames_done}/${job.frames_total} done · ${job.provider === 'chatgpt' ? 'ChatGPT' : 'Google'} · ${fmtTime(job.created_at)}`,
         control: `<div class="setting-actions">${active ? `<button type="button" class="small" data-cancel="${id}">Cancel</button>` : ''}
           <button type="button" class="small danger" data-delete="${id}">Delete</button></div>`,

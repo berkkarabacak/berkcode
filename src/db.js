@@ -112,6 +112,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS flow_job_task ON flow_tasks(job_id) WHERE expi
 CREATE TABLE IF NOT EXISTS flow_usage (worker_id TEXT NOT NULL, made_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS flow_usage_time ON flow_usage(made_ms);
 CREATE TABLE IF NOT EXISTS flow_pacing (id INTEGER PRIMARY KEY, last_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS picture_spend (day TEXT PRIMARY KEY, cost_usd REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS picture_api_hold (id INTEGER PRIMARY KEY, reason TEXT NOT NULL, until_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS picture_usage (day TEXT PRIMARY KEY, frames INTEGER NOT NULL);
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -387,6 +389,13 @@ function addColumnIfMissing(table, column, definition) {
 }
 // 'owner', 'member' or 'guest'. user_id is null for guests, desktop sessions and sessions made before accounts.
 addColumnIfMissing('picture_jobs', 'via', 'TEXT');
+addColumnIfMissing('picture_jobs', 'requested', 'TEXT');
+addColumnIfMissing('picture_jobs', 'allow_browser', 'INTEGER DEFAULT 1');
+addColumnIfMissing('picture_frames', 'route', 'TEXT');
+addColumnIfMissing('picture_frames', 'model', 'TEXT');
+addColumnIfMissing('picture_frames', 'cost_usd', 'REAL DEFAULT 0');
+addColumnIfMissing('picture_frames', 'cost_estimated', 'INTEGER DEFAULT 0');
+addColumnIfMissing('picture_frames', 'api_skipped', 'INTEGER DEFAULT 0');
 addColumnIfMissing('flow_tasks', 'lease_hash', 'TEXT');
 addColumnIfMissing('sessions', 'role', "TEXT NOT NULL DEFAULT 'owner'");
 addColumnIfMissing('sessions', 'user_id', 'INTEGER');

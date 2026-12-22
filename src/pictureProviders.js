@@ -5,13 +5,18 @@ import { accountCredit, codexCredit, parseCodexRateLimits, recordCodexReading, s
 import { pictureLogin, codexHome } from './agents/codexInfo.js';
 import { resetTime } from './agents/usageLimit.js';
 import { runCodexConversation } from './agents/codex.js';
-import { runAntigravityConversation } from './agents/antigravity.js';
+import { apiInfo } from './pictureOpenAi.js';
 import { createSteps, finishRunActivity, runEndReason } from './activity.js';
 import { PICTURE_DIR } from './paths.js';
 import { folderOf, framesToday, MAX_REFERENCE, problem, requireOn, trackPictureThread, TYPES } from './pictureStore.js';
 
-const agents = { chatgpt: 'codex', google: 'antigravity' };
-export const providerOrder = () => getSetting('picture_google_first') ? ['google','chatgpt'] : ['chatgpt','google'];
+const agents = { chatgpt: 'codex' };
+export const routes = {
+  auto: ['openai_api', 'chatgpt', 'google'],
+  chatgpt: ['openai_api', 'chatgpt'],
+  google: ['google'],
+  openai_api: ['openai_api'],
+};
 
 export function allowanceOf(account) {
   const agent = account.agent;
@@ -64,17 +69,13 @@ export function flowInfo() {
     max_references_per_frame: 5, aspect_ratio: 'best_effort', output_types: Object.keys(TYPES) };
 }
 
-export async function inspectProvider(id, { localOnly = false } = {}) {
-  if (id === 'google' && !localOnly && getSetting('picture_flow')) {
-    const info = flowInfo();
-    if (info.available || !getSetting('picture_google')) return { info };
-    const fallback = await inspectProvider(id, { localOnly: true });
-    return fallback.info.available ? fallback : { info };
-  }
+export async function inspectProvider(id) {
+  if (id === 'google') return { info: flowInfo() };
+  if (id === 'openai_api') return { info: apiInfo() };
   const agent = agents[id];
   const base = { id, agent, metered: false };
   const unavailable = reason => ({ info: { ...base, available: false, unavailable_reason: reason } });
-  if (!getSetting('picture_jobs') || (id === 'google' && !getSetting('picture_google'))) return unavailable('switched_off');
+  if (!getSetting('picture_jobs')) return unavailable('switched_off');
   if (pausedSince()) return unavailable('app_paused');
   const hold = pictureHold(id);
   if (hold) return { info: { ...base, available: false, unavailable_reason: 'out_of_usage', available_again_at: hold } };
@@ -105,8 +106,12 @@ export async function inspectProvider(id, { localOnly = false } = {}) {
     max_references_per_frame: 5, aspect_ratio: 'best_effort', output_types: Object.keys(TYPES) } };
 }
 
-export async function capabilities() {
-  const providers = await Promise.all(providerOrder().map(async id => (await inspectProvider(id)).info));
+export async function capabilities(ratio) {
+  const providers = await Promise.all(routes.auto.map(async id => id === 'openai_api' ? apiInfo(ratio) : (await inspectProvider(id)).info));
+  if (framesToday() >= getSetting('picture_daily')) {
+    for (const p of providers) if (!p.metered && p.available)
+      Object.assign(p, { available: false, unavailable_reason: 'daily_cap', available_again_at: nextDay() });
+  }
   return { on: getSetting('picture_jobs'), default_provider: providers.find(p => p.available)?.id ?? providers[0].id,
     providers, limits: { max_frames_per_job: 120, max_prompt_chars: 4000, max_reference_bytes: MAX_REFERENCE,
       reference_types: Object.keys(TYPES), frames_per_session: getSetting('picture_batch'), sessions_at_once: getSetting('picture_parallel'),
@@ -114,12 +119,12 @@ export async function capabilities() {
 }
 
 export const nextDay = () => new Date(Date.parse(now().slice(0, 10)) + 86400_000).toISOString();
-export function chooseProvider(requested, providers) {
+export function chooseProvider(requested, providers, browser = true) {
   requireOn();
-  const candidates = providers.filter(p => requested === 'auto' || requested === p.id);
+  const candidates = routes[requested].filter(id => browser || id !== 'google').map(id => providers.find(p => p.id === id)).filter(Boolean);
   const pick = candidates.find(p => p.available);
-  const limited = candidates.find(p => ['reserve','out_of_usage','daily_cap'].includes(p.unavailable_reason));
-  const capped = framesToday() >= getSetting('picture_daily');
+  const limited = candidates.find(p => ['reserve','out_of_usage','daily_cap','insufficient_quota','rate_limit','daily_budget','monthly_budget'].includes(p.unavailable_reason));
+  const capped = candidates.some(p => !p.metered) && !pick?.metered && framesToday() >= getSetting('picture_daily');
   if (capped || (!pick && limited)) {
     const p = pick ?? limited ?? candidates[0];
     problem(429, 'allowance_exhausted', 'The picture allowance is used up.', {
@@ -169,7 +174,7 @@ export function beginActivity(job, account) {
 export async function runPicture(ctx, frame) {
   const { job, account, runId, projectId, agent, steps } = ctx;
   const home = extraAccountHome(account);
-  const run = agent === 'codex' ? runCodexConversation : runAntigravityConversation;
+  const run = runCodexConversation;
   if (agent === 'codex') {
     const profile = home ?? codexHome();
     ctx.rememberSession = id => trackPictureThread(job.job_id, profile, id);

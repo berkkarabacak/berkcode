@@ -20,7 +20,7 @@ An Agent link gives full owner access. Use one per laptop and revoke it if the l
 
 ## Routing
 
-The external provider stays `google`. Enable Picture jobs and **Allow Flow helpers** to use a ready laptop. Flow is preferred at submission. The separate **Allow Google** switch still permits the unverified Antigravity route when Flow is unavailable. Leave it off to use Flow alone. Try Google first controls the order for `auto`. Existing jobs, including retries, stay on the original route. Flow uses no weekly reserve percentage.
+Select `google` for Flow alone. This slow browser route suits small batches. Enable Picture jobs and **Allow Flow helpers** to use a ready laptop. Automatic jobs try the paid OpenAI API and ChatGPT subscription before Flow. Send `allow_browser: false` to exclude it. Antigravity is disabled for pictures. Flow uses no weekly reserve percentage.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

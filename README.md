@@ -276,7 +276,7 @@ not known": they keep working until an Owner removes them.
 For scripts, create a token under **Access tokens for scripts** and send it as `Authorization: Bearer <token>`
 to `/api/mcp` or to the `/api/v1` API. Copy it when it appears and keep it private.
 
-[Picture jobs](docs/IMAGE-JOBS.md) lets Yearloop request pictures using included subscription tools under `/api/v1/images`. An Owner can enable it in Settings → Picture jobs.
+[Picture jobs](docs/IMAGE-JOBS.md) lets Yearloop request pictures under `/api/v1/images`. Once enabled in Settings → Picture jobs, automatic requests try the paid OpenAI API first with a saved key ($5 daily by default), then the ChatGPT subscription, then optional Google Flow for small batches.
 
 The optional [Google Flow helper](flow-helper/README.md) uses your existing Google sign-in. In `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and choose `%LOCALAPPDATA%\SubcrewFlowHelper\extension` once. The helper reconnects automatically. Chrome shows a debugging banner while Subcrew controls its own Flow tab. This is expected. The debugger permission is powerful. Install the extension only from your own trusted Subcrew and keep the helper folder private. See [setup and risks](docs/FLOW-HELPER.md).
 

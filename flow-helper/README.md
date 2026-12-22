@@ -26,7 +26,7 @@ The installer checks for Node.js 20 or newer and tries to install Node.js LTS fo
 1. In your everyday Chrome, open `chrome://extensions` and switch on **Developer mode**. Leave it on for unpacked extension updates.
 2. Click **Load unpacked** and choose `%LOCALAPPDATA%\SubcrewFlowHelper\extension` on Windows. The helper prints the folder path at startup.
 3. Keep Chrome open and sign in to Google there. You can turn remote debugging off. The helper reconnects automatically after Chrome, the helper or the laptop restarts.
-4. Check **Settings → Picture jobs → Google Flow helper** in Subcrew. Once the helper says ready and you want to test, enable Picture jobs and Allow Flow helpers. Allow Google is the separate Antigravity switch. Leave that off for Flow alone.
+4. Check **Settings → Picture jobs → Google Flow helper** in Subcrew. Once the helper says ready and you want to test, enable Picture jobs and Allow Flow helpers. Automatic jobs try the paid OpenAI API and ChatGPT subscription before Flow. Select `google` for Flow alone.
 
 ## Day to day
 
