@@ -92,7 +92,7 @@ jobs:
     # Never for pull requests, other branches or copies of this repository. The key and the server's address are in
     # the repository's "production" environment, which only main can use.
     needs: [tests, tests-windows, container]
-    if: github.repository == 'berkkarabacak/berkcode' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: (github.repository == 'berkkarabacak/subcrew' || github.repository == 'berkkarabacak/berkcode') && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     environment:

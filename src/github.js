@@ -219,7 +219,35 @@ async function changes(folder) {
   return lines(stdout).map((entry) => entry.slice(3));
 }
 
+/** GitHub answers a renamed repository's old name with a redirect, and every other request here refuses redirects. So a
+ *  project asks once, before its fetch or push, whether its repository was renamed, and keeps the new name. Only
+ *  GitHub's own numbered address of the repository gets the token, and the owner has to stay the same. */
+async function followRename(project, token) {
+  const old = project.github_repo;
+  const base = apiBase.replace(/\/$/, '');
+  const get = (url) => fetch(url, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+    headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
+  });
+  try {
+    const moved = await get(`${base}/repos/${old}`);
+    if (moved.status !== 301) return;
+    const address = moved.headers.get('location') ?? '';
+    if (!address.startsWith(`${base}/repositories/`) || !/\/\d+$/.test(address)) return;
+    const response = await get(address);
+    if (!response.ok) return;
+    const repo = parseRepo((await response.json()).full_name);
+    if (repo.split('/')[0].toLowerCase() !== old.split('/')[0].toLowerCase()) return;
+    db.prepare('UPDATE projects SET github_repo = ? WHERE github_repo = ?').run(repo, old);
+    project.github_repo = repo;
+  } catch {
+    // The fetch or push that follows reports the problem.
+  }
+}
+
 async function fetchGitHub(project) {
+  await followRename(project, tokenForGitHub());
   const url = repoUrl(project.github_repo);
   await git(project.folder, ['fetch', '--no-tags', '--no-recurse-submodules', '--', url, '+refs/heads/*:refs/remotes/origin/*'],
     { token: tokenForGitHub(), url });
@@ -333,6 +361,7 @@ export async function saveToGitHub(project, cid, branch, run, { undo = false, lo
     if (!dirty.length && !differs && (saved.pr || !remoteExists || await ancestor(folder, 'HEAD', baseRef))) return result;
 
     const token = tokenForGitHub();
+    await followRename(project, token);
     const exclude = remoteExists ? [baseRef, upstream] : [baseRef];
     if (dirty.length || differs) await guardSize(folder, dirty, exclude);
     if (dirty.length) {
