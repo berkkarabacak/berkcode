@@ -112,7 +112,8 @@ let chats = 0;
 async function work() {
   const chat = ++chats;
   const folder = path.join(tmp, `work-${chat}`);
-  git(tmp, 'clone', '--quiet', bare, folder);
+  // The app's own git ignores the computer's settings, so the clone must not take Windows line endings from them.
+  git(tmp, 'clone', '--quiet', '--config', 'core.autocrlf=false', bare, folder);
   const project = createProject({ name: `Project ${chat}`, folder, agent: 'kimi', github_repo: 'owner/old-name', github_base: 'main' });
   const { branch, warning } = await github.prepareGitHubRun(project, chat, chat, () => {});
   fs.writeFileSync(path.join(folder, 'b.txt'), 'two\n');
