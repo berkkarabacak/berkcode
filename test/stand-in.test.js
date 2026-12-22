@@ -205,12 +205,14 @@ test('a rest that ends within 5 minutes waits; a longer one goes to another agen
   await ready('kimi');
   setSetting('stand_in_order', ['kimi']);
   const p = project('codex');
-  const now = Date.now();
-  rest('codex', now + 3 * MINUTE);
-  const short = plannedAgent(getProject(p.id), now);
-  assert.equal(short.swap, 'none');
-  assert.equal(short.waiting.agent, 'codex');
-  assert.match(short.waiting.text, /^Waiting for ChatGPT: out of usage until today /);
+  const now = Date.UTC(2026, 11, 10, 12);
+  for (const [at, expected] of [[now, 'today 12:03'], [Date.UTC(2026, 11, 10, 23, 58), 'tomorrow 00:01']]) {
+    rest('codex', at + 3 * MINUTE);
+    const short = plannedAgent(getProject(p.id), at);
+    assert.equal(short.swap, 'none');
+    assert.equal(short.waiting.agent, 'codex');
+    assert.equal(short.waiting.text, `Waiting for ChatGPT: out of usage until ${expected}.`);
+  }
   rest('codex', now + 30 * MINUTE);
   const long = plannedAgent(getProject(p.id), now);
   assert.equal(long.swap, 'stand_in');
