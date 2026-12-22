@@ -1079,7 +1079,8 @@ describe('Google Flow helper', () => {
       await queue.cancelJob(lost.job_id);
       await until(() => logs().includes('Lease ended'));
       assert.equal(store.requireJob(lost.job_id).status, 'cancelled');
-      assert.ok(!fs.readdirSync(data).some(f => f.startsWith('references-')));
+      // The helper logs the lost lease first and removes the folder once the driver has stopped.
+      await until(() => !fs.readdirSync(data).some(f => f.startsWith('references-')));
       assert.ok(!logs().includes(key));
       assert.ok(!fs.readFileSync(path.join(data,'logs','helper.log'),'utf8').includes(key));
     } finally {
@@ -1122,6 +1123,7 @@ describe('OpenAI Images API', () => {
       if (fields.prompt === 'disconnect') return res.destroy();
       const errors = {
         refused: [400, 'moderation_blocked'], credit: [429, 'insufficient_quota'],
+        balance: [429, 'credit_balance_exhausted'], spend: [429, 'project_spend_limit_exceeded'], billing: [400, 'billing_hard_limit_reached'],
         throttle: [429, 'rate_limit_exceeded'], down: [503, 'server_error'], denied: [401, 'invalid_api_key'],
       };
       const failure = errors[fields.prompt];
@@ -1184,7 +1186,7 @@ describe('OpenAI Images API', () => {
     assert.ok(Math.abs((await info()).budget_left_today_usd - (5 - 6 * pictureCost)) < 1e-8);
   });
 
-  for (const [prompt, reason] of [['credit','insufficient_quota'],['throttle','rate_limit'],['down','outage'],['denied','invalid_key']]) {
+  for (const [prompt, reason] of [['credit','insufficient_quota'],['balance','insufficient_quota'],['spend','insufficient_quota'],['billing','insufficient_quota'],['throttle','rate_limit'],['down','outage'],['denied','invalid_key']]) {
     test(prompt + ' falls through to subscription without consuming an attempt', async () => {
       const job = await finished(await submit({ ...make('fallback-' + prompt, prompt), provider: 'chatgpt' }));
       assert.equal(job.status, 'done');
@@ -1198,7 +1200,7 @@ describe('OpenAI Images API', () => {
       assert.equal(status.unavailable_reason, reason);
       assert.equal(status.available_again_at, api.available_again_at);
       const duration = Date.parse(api.available_again_at) - Date.now();
-      assert.ok(Math.abs(duration - (prompt === 'credit' ? 21600000 : 123000)) < 15000);
+      assert.ok(Math.abs(duration - (reason === 'insufficient_quota' ? 21600000 : 123000)) < 15000);
       assert.equal((await submit({ ...make('strict-' + prompt, 'another'), provider: 'openai_api' })).job_id, undefined);
       assert.equal(requests.length, 1);
     });

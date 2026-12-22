@@ -103,6 +103,9 @@ function retryAfter(value) {
   const ms = value && (/^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now());
   return ms > 0 && Number.isFinite(ms) ? Math.min(ms, 365 * 86400_000) : 60_000;
 }
+// OpenAI names an empty balance or a reached spending limit in the code; the type can still be insufficient_quota.
+const noCredit = error => [error?.code, error?.type].some(v =>
+  /^(insufficient_quota|credit_balance_exhausted|billing_hard_limit_reached|\w+_(spend|usage)_limit_exceeded)$/.test(v));
 export async function makeImage(frame, signal) {
   let request;
   try { request = requestBody(frame); } catch { return { error: 'reference_missing', cost: 0 }; }
@@ -122,7 +125,7 @@ export async function makeImage(frame, signal) {
     if (/^(moderation_blocked|content_policy_violation|safety_violations?|image_generation_user_error)$/.test(code))
       return { error: 'refused', cost: cost ?? 0 };
     if (!res.ok) {
-      if (code === 'insufficient_quota') return { fallback: true, hold: 'insufficient_quota', ms: 21600000, cost: cost ?? 0 };
+      if (noCredit(data?.error)) return { fallback: true, hold: 'insufficient_quota', ms: 21600000, cost: cost ?? 0 };
       if (res.status === 429) return { fallback: true, hold: 'rate_limit', ms: retryAfter(res.headers.get('retry-after')), cost: cost ?? 0 };
       if ([408, 504].includes(res.status)) return { error: 'billing_unknown', cost };
       if ([401,403,404].includes(res.status) || res.status >= 500) return { fallback: true,
