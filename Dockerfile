@@ -34,10 +34,10 @@ RUN set -eu; \
     exit 1
 
 # Google's Antigravity CLI, pinned to a verified GitHub release for each server architecture.
-ARG AGY_VERSION=1.6.2
-ARG AGY_TAG=1.6.2
-ARG AGY_SHA256_X64=5d27b2b25f8a142815bf412d9a0bbde5e0cba4839f04616e6032f142b190736a
-ARG AGY_SHA256_ARM64=857296f25ea145a2f435690a67bb9b5ffabcf1d6d9841be3d03a3a0cd0b25a69
+ARG AGY_VERSION=1.6.3
+ARG AGY_TAG=1.6.3
+ARG AGY_SHA256_X64=1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d
+ARG AGY_SHA256_ARM64=5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) arch=x64; checksum="$AGY_SHA256_X64" ;; \
