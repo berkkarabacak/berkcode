@@ -229,7 +229,7 @@ export function runSpan(run, nowMs = Date.now()) {
   return [start, Math.max(start, Math.min(end, nowMs))];
 }
 
-function filesCount(json) {
+export function filesCount(json) {
   try {
     const changed = JSON.parse(json ?? 'null');
     if (!changed || typeof changed !== 'object') return null;

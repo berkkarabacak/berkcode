@@ -6,7 +6,7 @@ import { AGENTS, listProjects } from './projects.js';
 import { workingNow, usageRange } from './usage.js';
 import { availabilityFacts } from './availability.js';
 import { conversationTitle } from './conversations.js';
-import { dayKey } from './dailyStats.js';
+import { dayKey, filesCount } from './dailyStats.js';
 import { redact } from './redact.js';
 
 const OVERVIEW_DAYS = 30;
@@ -15,7 +15,7 @@ const HOUR = 3_600_000;
 
 const round = (value, digits = 2) => Number(value.toFixed(digits));
 
-/** The first sentence of an agent's closing words, without Markdown marks: one line for the list of results. */
+/** The first sentence of an agent's closing words (with the next ones while it says too little), without Markdown marks. */
 export function firstSentence(text, max = 170) {
   const plain = String(text ?? '')
     .replace(/```[\s\S]*?```/g, ' ')
@@ -24,18 +24,13 @@ export function firstSentence(text, max = 170) {
     .replace(/[*_`~]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const sentence = plain.split(/(?<=[.!?])\s+(?=[\p{Lu}\d"'(])/u)[0] ?? '';
+  let sentence = '';
+  for (const part of plain.split(/(?<=[.!?])\s+(?=[\p{Lu}\d"'(])/u)) {
+    sentence = `${sentence} ${part}`.trim();
+    if (sentence.length >= 25) break;
+  }
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
-
-const changedFiles = (json) => {
-  try {
-    const list = JSON.parse(json || '[]');
-    return Array.isArray(list) ? list.length : 0;
-  } catch {
-    return 0;
-  }
-};
 
 export function overview(at = new Date()) {
   const { start, end } = usageRange('30days', at);
@@ -95,13 +90,14 @@ export function overview(at = new Date()) {
     queued: w.queued,
   }));
 
+  // One row per project, its newest result: SQLite takes the other columns from the row that has the MAX.
   const latest = db.prepare(`
-    SELECT r.id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent, r.conversation_id, r.ended_at,
+    SELECT MAX(r.id) AS id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent, r.conversation_id, r.ended_at,
            r.duration_ms, r.summary, r.changed_files
     FROM runs r JOIN projects p ON p.id = r.project_id
     LEFT JOIN conversation_meta m ON m.conversation_id = r.conversation_id AND m.project_id = r.project_id
     WHERE r.status = 'success' AND r.ended_at IS NOT NULL AND m.deleted_at IS NULL
-    ORDER BY r.id DESC LIMIT ?
+    GROUP BY r.project_id ORDER BY MAX(r.id) DESC LIMIT ?
   `).all(LATEST).map((run) => ({
     id: run.id,
     project_id: run.project_id,
@@ -111,7 +107,7 @@ export function overview(at = new Date()) {
     title: run.conversation_id == null ? run.project : conversationTitle(run.conversation_id),
     ended_at: run.ended_at,
     duration_ms: run.duration_ms,
-    files: changedFiles(run.changed_files),
+    files: filesCount(run.changed_files) ?? 0,
     summary: redact(firstSentence(run.summary)),
   }));
 

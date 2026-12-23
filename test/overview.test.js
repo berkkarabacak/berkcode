@@ -18,7 +18,7 @@ const { db } = await import('../src/db.js');
 const { createProject } = await import('../src/projects.js');
 const { overview, firstSentence } = await import('../src/overview.js');
 const { isOpenPath } = await import('../src/auth.js');
-const { liveLine, agentNote, dotCount, niceTop } = await import('../public/js/home.js');
+const { liveLine, agentNote, dotCount, niceTop, chartHtml } = await import('../public/js/home.js');
 
 after(async () => {
   db.close();
@@ -49,28 +49,30 @@ test('an app without work has every day and agent, and no results', () => {
 test('it counts the sessions of the last 30 days, by agent and by day', () => {
   const a = createProject({ name: 'Recipe box', folder: path.join(tmp, 'projects', 'a'), agent: 'kimi' });
   const b = createProject({ name: 'Invoice reader', folder: path.join(tmp, 'projects', 'b'), agent: 'claude' });
-  addRun(a.id, { summary: '**Added** the [search](https://x.test). It finds recipes by ingredient.', changed_files: '["a.js","b.js"]' });
+  addRun(a.id, { summary: 'An older result of the same project.' });
+  addRun(a.id, { summary: '**Added** the [search](https://x.test). It finds recipes by ingredient.', changed_files: '{"added":["a.js"],"changed":["b.js"],"removed":[]}' });
   addRun(b.id, { agent: 'claude', status: 'failed', cost_usd: 1.25, duration_ms: HOUR });
   addRun(b.id, { agent: 'claude', status: 'skipped' });
   addRun(b.id, { agent: 'claude', started_at: new Date(now - 40 * 24 * HOUR).toISOString(), ended_at: new Date(now - 40 * 24 * HOUR).toISOString(), status: 'failed' });
   addRun(a.id, { status: 'running', ended_at: null, duration_ms: null });
 
   const o = overview(now);
-  assert.equal(o.totals.sessions, 3);
-  assert.equal(o.totals.finished, 1);
-  assert.equal(o.totals.hours, 2.5); // half an hour, one hour, and the hour so far of the running one
+  assert.equal(o.totals.sessions, 4);
+  assert.equal(o.totals.finished, 2);
+  assert.equal(o.totals.hours, 3); // twice half an hour, one hour, and the hour so far of the running one
   assert.equal(o.totals.cost_usd, 1.25);
   assert.equal(o.totals.projects, 2);
-  assert.equal(o.days.reduce((sum, d) => sum + d.sessions, 0), 3);
+  assert.equal(o.days.reduce((sum, d) => sum + d.sessions, 0), 4);
   assert.equal(o.agents.find((x) => x.agent === 'claude').sessions, 1);
-  assert.equal(o.latest.length, 1);
-  assert.equal(o.latest[0].summary, 'Added the search.');
+  assert.equal(o.latest.length, 1, 'one row per project: its newest result');
+  assert.equal(o.latest[0].summary, 'Added the search. It finds recipes by ingredient.');
   assert.equal(o.latest[0].files, 2);
   assert.deepEqual(o.working.map((w) => [w.project, w.agent]), [['Recipe box', 'kimi']]);
 });
 
-test('a result shows one plain sentence', () => {
-  assert.equal(firstSentence('## Done\n\n- Added `slots.mjs`. All 10 tests pass.'), 'Done Added slots.mjs.');
+test('a result shows one plain sentence, or more while it says too little', () => {
+  assert.equal(firstSentence('## Done\n\n- Added `slots.mjs`. All 10 tests pass. The rest follows.'), 'Done Added slots.mjs. All 10 tests pass.');
+  assert.equal(firstSentence('The booking page now takes payments. All tests pass.'), 'The booking page now takes payments.');
   assert.equal(firstSentence(null), '');
   assert.equal(firstSentence('a'.repeat(300)).length, 170);
 });
@@ -90,6 +92,18 @@ test('the page says what happens now in plain words', () => {
 test('dots and the chart follow the real hours', () => {
   assert.deepEqual([dotCount(0, 10), dotCount(0.1, 10), dotCount(5, 10), dotCount(10, 10), dotCount(3, 0)], [0, 1, 4, 7, 0]);
   assert.deepEqual([niceTop(0), niceTop(5), niceTop(9.4), niceTop(250)], [1, 6, 12, 300]);
+});
+
+test('a day without work has no bar: the chart uses no class name that the app styles elsewhere', () => {
+  const day = (hours, i) => ({ day: `2026-12-${String(i + 1).padStart(2, '0')}`, sessions: hours ? 1 : 0, hours });
+  const html = chartHtml(Array.from({ length: 30 }, (_, i) => day(i % 15 ? 3 : 0, i)));
+  assert.equal(html.match(/class="is-quiet"/g).length, 2);
+  const styles = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
+  for (const [, names] of html.matchAll(/class="([^"]*)"/g)) {
+    for (const name of names.split(/\s+/).filter((n) => n && n !== 'sr-only')) {
+      assert.doesNotMatch(styles, new RegExp(`^\\.${name}\\s*[,{]`, 'm'), name);
+    }
+  }
 });
 
 test('the sign-in page may load every file its movement needs, and nothing else opens with it', () => {

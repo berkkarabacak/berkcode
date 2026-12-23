@@ -94,7 +94,7 @@
 .home-bars { position: relative; display: flex; height: 130px; }
 .home-bar { flex: 1; display: flex; align-items: flex-end; justify-content: center; }
 .home-bar > i { width: min(24px, calc(100% - 2px)); height: max(3px, calc(var(--v) * 100%)); border-radius: 4px 4px 0 0; background: var(--accent); transform-origin: bottom; animation: home-grow .7s cubic-bezier(.2, .7, .2, 1) backwards; animation-delay: calc(var(--i) * 18ms); }
-.home-bar > i.empty { height: 0; }
+.home-bar > i.is-quiet { height: 0; }
 .home-chart.again .home-bar > i { animation: none; }
 .home-bar.on > i { background: var(--accent-dark); }
 .home-bars:has(.on) .home-bar:not(.on) > i { opacity: .45; }
