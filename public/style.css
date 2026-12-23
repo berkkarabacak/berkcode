@@ -442,6 +442,12 @@ textarea.code { font-family: var(--mono); font-size: 13px; }
 .inline-choice label { font-weight: 400; margin: 0; display: flex; gap: 6px; align-items: center; }
 .days label { border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 10px; }
 details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16px; }
+#idle-projects summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; list-style: none; cursor: pointer; }
+#idle-projects summary::-webkit-details-marker { display: none; }
+#idle-projects summary h2 { margin: 0; }
+#idle-projects summary .ic-chevron { transition: transform .15s; }
+#idle-projects details[open] > summary { margin-bottom: 8px; }
+#idle-projects details[open] > summary .ic-chevron { transform: rotate(90deg); }
 
 /* ---------- Panels, banners, badges ---------- */
 

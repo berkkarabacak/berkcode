@@ -1,6 +1,6 @@
 // feat/idle-projects: projects with nothing to do, and "keep going" on the pages: the grey ring in the sidebar, the
 // toggle in a project's Setup tab, its limits under Settings → Runs and limits, and the Usage page's "Idle projects".
-import { $$, esc, api, toast, agentBadge, fmtTime } from './util.js';
+import { $, $$, esc, api, toast, agentBadge, fmtTime, icon } from './util.js';
 import { instantRow, settingsSection } from './settingsUi.js';
 import { AGENTS } from './agents.js';
 
@@ -119,10 +119,13 @@ const sinceHtml = (row, now) => {
 const continueButton = (row) => row.run_blocked_reason ? '' :
   `<button type="button" class="small" data-continue="${esc(row.id)}" title="Sends “${esc(CONTINUE_PLAN_MESSAGE)}” in the project’s chat">Continue the plan</button>`;
 
+/** Whether the list is open: the page is drawn again at every change in the app, and must not fold it away. */
+let listOpen = false;
+
 /** The "Idle projects" section: projects that worked lately and have nothing to do, the longest idle first. */
 export function idleProjectsHtml(rows = [], now = Date.now()) {
-  const head = '<h2>Idle projects</h2><p class="muted small">Projects that worked in the last 14 days (or keep going) and have nothing to do now, the longest idle first.</p>';
-  if (!rows.length) return `<section class="panel usage-panel" id="idle-projects">${head}<p class="muted small">No project is idle right now.</p></section>`;
+  const about = '<p class="muted small">Projects that worked in the last 14 days (or keep going) and have nothing to do now, the longest idle first.</p>';
+  if (!rows.length) return `<section class="panel usage-panel" id="idle-projects"><h2>Idle projects</h2>${about}<p class="muted small">No project is idle right now.</p></section>`;
   const cells = (row) => [
     `<a href="#/project/${esc(row.id)}">${esc(row.name)}</a> ${agentBadge(row.agent)}`,
     sinceHtml(row, now),
@@ -131,14 +134,15 @@ export function idleProjectsHtml(rows = [], now = Date.now()) {
     esc(keepGoingText(row)),
     continueButton(row),
   ];
-  return `<section class="panel usage-panel" id="idle-projects">${head}
+  return `<section class="panel usage-panel" id="idle-projects"><details${listOpen ? ' open' : ''}>
+    <summary>${icon('chevron')}<h2>Idle projects</h2><span class="muted small">${esc(plural(rows.length, 'project'))} with nothing to do now</span></summary>${about}
     <table class="usage-table"><thead><tr>${['Project', 'Idle for', 'Why', 'Plan steps left', 'Keep going', ''].map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
       <tbody>${rows.map((row) => `<tr>${cells(row).map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table>
     <div class="runs-cards usage-cards">${rows.map((row) => `<div class="run-card">
       <div class="run-card-top"><span class="usage-card-title"><a href="#/project/${esc(row.id)}"><b>${esc(row.name)}</b></a> ${agentBadge(row.agent)}</span><span class="usage-card-fact">Idle for ${sinceHtml(row, now)}</span></div>
       <div class="run-card-details"><span>${esc(row.idle_reason ?? '')}</span><span>${esc(plural(row.open_plan_steps ?? 0, 'plan step'))} left</span><span>Keep going: ${esc(keepGoingText(row))}</span></div>
       ${continueButton(row)}
-    </div>`).join('')}</div></section>`;
+    </div>`).join('')}</div></details></section>`;
 }
 
 /**
@@ -154,6 +158,8 @@ export async function continuePlan(projectId, request = api) {
 
 /** The "Continue the plan" buttons; `onChange` redraws the page afterwards. */
 export function wireIdleProjects(root, { onChange = null } = {}) {
+  const list = $('#idle-projects details', root);
+  list?.addEventListener('toggle', () => { listOpen = list.open; });
   for (const button of $$('[data-continue]', root)) {
     button.addEventListener('click', async () => {
       button.disabled = true;
