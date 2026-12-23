@@ -276,7 +276,7 @@ function wireConnectedApps(root, { serverMode = false } = {}) {
     })).join('') : '<p class="settings-note">No connected apps yet.</p>';
     for (const disconnect of $$('[data-disconnect]', box)) disconnect.onclick = async () => {
       const app = apps.find(({ id }) => id === disconnect.dataset.disconnect);
-      const ok = await confirmModal('Disconnect this app?', `<b>${esc(app.name)}</b> will lose its access to Claude Agent Runner.`, 'Disconnect', true);
+      const ok = await confirmModal('Disconnect this app?', `<b>${esc(app.name)}</b> will lose its access to Subcrew.`, 'Disconnect', true);
       if (ok && await attempt(() => api('DELETE', `/api/connected-apps/${app.id}`), 'App disconnected.')) showApps();
     };
   }

@@ -1,6 +1,6 @@
-# Claude Agent Runner
+# Subcrew
 
-Claude Agent Runner lets an AI agent (ChatGPT, Kimi, Antigravity, OpenAI API, Claude or OpenRouter) build a software project for you **step by step**, in chat and **on a schedule** while you are away.
+Subcrew (the desktop icon and the ZIP file still say **Claude Agent Runner**) lets an AI agent (ChatGPT, Kimi, Antigravity, OpenAI API, Claude or OpenRouter) build a software project for you **step by step**, in chat and **on a schedule** while you are away.
 You use it from your web browser.
 
 Every session remembers what the earlier sessions did and carries on from there. You can read what happened in each session, and undo any session with one click.
@@ -18,6 +18,10 @@ Every session remembers what the earlier sessions did and carries on from there.
   - **Antigravity** uses your personal Google AI plan (Free, Plus, Pro or Ultra). The server includes the CLI. On desktop, install the CLI from the link in Settings → **Antigravity**, then sign in there. Use it for your own work only.
 
 Nothing else. The app downloads everything else it needs by itself the first time it starts (about 400 MB).
+
+## The start page
+
+**Home** shows everything at a glance: which agents work now, the last 30 days in numbers, the agents linked to their latest results, and the hours worked each day. All of it is counted from the sessions on this app. Press a result to open its conversation. If your device is set to reduce motion, nothing on the page moves.
 
 ## Choosing an agent
 

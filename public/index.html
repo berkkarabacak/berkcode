@@ -3,19 +3,24 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Claude Agent Runner</title>
+  <title>Subcrew</title>
   <link rel="icon" href="/icon.ico" />
   <script src="/js/theme.js"></script>
+  <script type="importmap">
+    { "imports": { "number-flow": "/vendor/number-flow/index.mjs", "esm-env": "/js/browser-env.js" } }
+  </script>
   <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/home.css" />
 </head>
 <body>
   <div class="app">
     <aside class="sidebar" id="sidebar" aria-label="Projects and conversations">
       <div class="side-top">
-        <a href="#/" class="brand" aria-label="Claude Agent Runner home"><img src="/icon.png" alt="" width="24" height="24" /><span>Agent Runner</span></a>
+        <a href="#/" class="brand" aria-label="Subcrew home"><img src="/icon.png" alt="" width="24" height="24" /><span>Subcrew</span></a>
         <button class="icon-btn side-close" id="side-close" type="button" aria-label="Hide sidebar" title="Hide sidebar" data-icon="sidebar"></button>
       </div>
       <nav class="side-nav" aria-label="App">
+        <a href="#/" data-nav="home" data-icon="home">Home</a>
         <a href="#/new" class="side-nav-new" data-nav="new" data-icon="plus">New project</a>
         <button id="search-open" type="button" data-icon="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K /">Search</button>
         <a href="#/schedules" data-nav="schedules" data-icon="clock">Scheduled</a>
@@ -26,8 +31,8 @@
       <div class="side-selection" id="side-selection" hidden></div>
       <div class="side-footer">
         <button class="side-account" id="side-account" type="button" aria-haspopup="menu" aria-expanded="false">
-          <span class="side-initials" aria-hidden="true">AR</span>
-          <span class="side-account-copy"><span>Agent Runner</span><small id="side-version"></small></span>
+          <span class="side-initials" aria-hidden="true">SC</span>
+          <span class="side-account-copy"><span>Subcrew</span><small id="side-version"></small></span>
           <span class="side-account-chevron" data-icon="chevrons"></span>
         </button>
       </div>

@@ -292,6 +292,7 @@ test('a project is made, and a message gets its reply in the same call', async (
 
 test('send_message returns a queued ticket immediately during a deploy pause', async () => {
   const db = new DatabaseSync(path.join(desktop.dir, 'data', 'app.db'));
+  db.exec('PRAGMA busy_timeout = 5000'); // The app writes to the same file.
   try {
     db.prepare("INSERT OR REPLACE INTO settings(key, value) VALUES ('update_pause', ?)").run(String(Date.now()));
     const r = await tool('send_message', { project: projectId, message: 'wait for the update', wait_seconds: 30 });

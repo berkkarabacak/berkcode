@@ -456,6 +456,9 @@ export function resetLoginLimits() {
 const OPEN_PATHS = new Set([
   '/login', '/signup', '/api/login', '/api/login/options', '/api/signup', '/api/ping', '/style.css', '/icon.png', '/icon.ico',
   '/js/login.js', '/js/signinPages.js', '/js/agentIcons.js', '/js/theme.js',
+  // The moving colours beside the sign-in form.
+  '/js/colours.js', '/vendor/paper-shaders/shader-mount.js', '/vendor/paper-shaders/vertex-shader.js',
+  '/vendor/paper-shaders/shaders/mesh-gradient.js', '/vendor/paper-shaders/shader-sizing.js', '/vendor/paper-shaders/shader-utils.js',
   // Part 4: GitHub and Google sign-in (src/signinProviders.js) and asking for a reset or sign-in link by email.
   '/api/login/github', '/api/login/google', '/api/login/github/callback', '/api/login/google/callback', '/api/login/email-link',
 ].map((openPath) => openPath.toLowerCase())); // isOpenPath compares lower-case paths.

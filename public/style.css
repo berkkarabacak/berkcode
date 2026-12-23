@@ -449,6 +449,8 @@ details.advanced summary { cursor: pointer; color: var(--muted); margin-top: 16p
 .page-head { margin-bottom: 20px; }
 .banner { padding: 6px 20px; background: var(--amber-soft); border-bottom: 1px solid var(--hint-border); display: flex; gap: 12px; align-items: center; font-size: 13px; min-width: 0; }
 .banner > span { flex: 1; min-width: 0; }
+/* Without a project's bar at the top the microphone sits over the first banner, whose button makes room for it. */
+.main:has(> .app-topbar > .top-project-controls[hidden]) > #banner > .banner:first-child { padding-right: 58px; }
 .banner > button, .banner > .btn { flex-shrink: 0; white-space: nowrap; }
 .banner.danger { background: var(--red-soft); border-color: var(--red); }
 .account-finish-banner { background: var(--side); border-color: var(--border); }
@@ -964,6 +966,24 @@ a.signin-btn { text-decoration: none; }
 .signin-shell.compact .signin-switch { margin-top: 14px; }
 
 .signin-art { flex: 1; min-width: 0; min-height: calc(100dvh - 28px); margin: 14px 14px 14px 0; border-radius: 22px; background: radial-gradient(ellipse 70% 60% at 78% 22%, var(--signin-art-glow), transparent 70%), radial-gradient(ellipse 60% 55% at 10% 96%, var(--signin-art-bottom), transparent 70%), var(--signin-art-base); position: relative; overflow: hidden; padding: clamp(70px, 8.85vw, 121px) clamp(28px, 4.7vw, 64px) 52px; display: flex; flex-direction: column; }
+/* The picture side moves (public/js/colours.js): drifting colours, and the example job plays once. */
+.signin-art { isolation: isolate; }
+.signin-colours { position: absolute; inset: 0; z-index: -1; }
+.signin-colours canvas { opacity: 0; transition: opacity 1.2s ease; }
+.signin-colours.has-shader canvas { opacity: .85; }
+@media (prefers-reduced-motion: no-preference) {
+  .signin-window { animation: signin-rise .7s cubic-bezier(.2, .7, .2, 1) backwards, signin-float 9s ease-in-out .7s infinite; }
+  .signin-me { animation: signin-rise .5s cubic-bezier(.2, .7, .2, 1) .7s backwards; }
+  .signin-agent { animation: signin-rise .5s cubic-bezier(.2, .7, .2, 1) 1.5s backwards; }
+  .signin-minis > * { animation: signin-rise .4s cubic-bezier(.2, .7, .2, 1) 2.1s backwards; }
+  .signin-minis > :nth-child(2) { animation-delay: 2.3s; }
+  .signin-minis > :nth-child(3) { animation-delay: 2.5s; }
+  .signin-voice { animation: signin-rise .6s cubic-bezier(.2, .7, .2, 1) 2.9s backwards; }
+  .signin-status i { animation: signin-breathe 1.6s ease-in-out infinite; }
+}
+@keyframes signin-rise { from { opacity: 0; transform: translateY(14px); } }
+@keyframes signin-float { 50% { transform: translateY(-7px); } }
+@keyframes signin-breathe { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 28%, transparent); } }
 .signin-say { font: 500 22px/28px var(--serif); color: var(--muted); margin: 0 0 8px; letter-spacing: -.2px; }
 .signin-say-sub { font-size: 14px; line-height: 20px; color: var(--faint); margin: 0; max-width: 470px; }
 .signin-stage { flex: 1; min-height: 330px; display: flex; flex-direction: column; justify-content: center; }
@@ -990,6 +1010,7 @@ a.signin-btn { text-decoration: none; }
 .signin-crew-label { font-size: 13px; color: var(--muted); margin-right: 4px; }
 .signin-agent-chip { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px 4px 4px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); font-size: 13px; font-weight: 600; }
 .signin-dot { width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: var(--agent-ink); flex: none; }
+.signin-dot .agent-icon { color: inherit; }
 .signin-dot .agent-icon, .signin-dot svg { display: flex; width: 13px; height: 13px; }
 .signin-dot.claude { background: var(--agent-claude); }
 .signin-dot.codex { background: var(--agent-codex); }
