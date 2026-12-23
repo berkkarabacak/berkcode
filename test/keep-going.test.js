@@ -868,6 +868,7 @@ test('the pages: the Setup toggle with its note, and the Usage page\'s idle proj
     { id: 4, name: 'Shop', agent: 'kimi', idle_since: '2026-12-07T09:00:00Z', idle_reason: 'waiting for a task', open_plan_steps: 3, keep_going: true, keep_going_note: null },
     { id: 5, name: 'Old <b>', agent: 'gemini', idle_since: null, idle_reason: 'plan is done', open_plan_steps: 0, keep_going: false, keep_going_note: 'Turned off because you pressed Stop.', run_blocked_reason: 'Gemini was removed' },
   ], now);
+  assert.match(html, /<details>\s*<summary>.*Idle projects.*2 projects with nothing to do now.*<\/summary>/s, 'folded, so the numbers below stay in sight');
   assert.match(html, /<td><a href="#\/project\/4">Shop<\/a>/);
   assert.match(html, />3 h</);
   assert.match(html, /data-continue="4"[^>]*>Continue the plan</);
