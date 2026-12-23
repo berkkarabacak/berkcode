@@ -34,6 +34,9 @@ test('Kimi: its own default "kimi-for-coding" (an older model without a number) 
   assert.equal(pickKimiModel([...kimi, 'kimi-code/k3.2-pro'], current), 'kimi-code/k3.2-pro');
   assert.equal(pickKimiModel([...kimi, 'kimi-code/k3.5-turbo-preview', 'kimi-code/k4-mini'], current), 'kimi-code/k3.1-pro');
   assert.equal(pickKimiModel([...kimi, 'other/k9-pro'], current), 'kimi-code/k3.1-pro');
+  // K3.2 Flash is newer but smaller than K3.1 Pro: it can be chosen, and never becomes the default by itself.
+  assert.equal(pickKimiModel([...kimi, 'kimi-code/k3.2-flash'], current), 'kimi-code/k3.1-pro');
+  assert.equal(pickKimiModel([...kimi, 'kimi-code/k3.2-flash'], 'kimi-code/k3.1-pro'), 'kimi-code/k3.1-pro');
   // A numbered default keeps the usual rule, and a list with no numbers keeps the default.
   assert.equal(pickKimiModel(kimi, 'kimi-code/k3.1-pro'), 'kimi-code/k3.1-pro');
   assert.equal(pickKimiModel(['kimi-code/kimi-for-coding'], current), current);

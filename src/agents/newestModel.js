@@ -16,7 +16,7 @@ export function compareVersions(a, b) {
 }
 
 // Words that mark a model that is not a plain newer release: previews and smaller, cheaper sizes.
-const NOT_MAIN_LINE = /preview|beta|alpha|\bexp\b|experimental|mini|nano|lite|small/i;
+const NOT_MAIN_LINE = /preview|beta|alpha|\bexp\b|experimental|mini|nano|lite|small|flash/i;
 
 /**
  * The newest numbered model of a list, for a CLI whose own default has no version number (Kimi's
