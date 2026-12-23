@@ -27,6 +27,7 @@ const { ensureStandardEntries, getEntry } = await import('../src/memory.js');
 const { startRun, stopRun, activeRunId, sessionBudget } = await import('../src/runner.js');
 const { setSetting } = await import('../src/settings.js');
 const { kimiStatus, peekKimiStatus, invalidateKimiStatus } = await import('../src/agents/kimiInfo.js');
+const { updateKimiModels } = await import('../src/agents/kimiModels.js');
 const { db } = await import('../src/db.js');
 
 const app = express();
@@ -102,6 +103,37 @@ test('Kimi follows its CLI line across sessions and falls back when a pin disapp
     assert.equal(getProject(p.id).model, 'kimi-code/gone');
   } finally {
     delete process.env.FAKE_KIMI_UPGRADE;
+    invalidateKimiStatus();
+  }
+});
+
+test('Kimi updates its saved model list by itself after a check, not at every check', async () => {
+  const calls = () => (fs.existsSync(path.join(tmp, 'web.jsonl')) ? fs.readFileSync(path.join(tmp, 'web.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : []);
+  const until = async (ready, what) => {
+    for (let i = 0; i < 200 && !ready(); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(ready(), what);
+  };
+  const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+  process.env.FAKE_KIMI_WEB = 'new';
+  process.env.RUNNER_KIMI_MODEL_UPDATES = '1';
+  try {
+    assert.equal((await kimiStatus({ refresh: true })).loggedIn, true);
+    await until(() => calls().length === 1 && peekKimiStatus() === null, 'a changed list drops the old check');
+    assert.equal(calls()[0].home, process.env.KIMI_CODE_HOME);
+    await until(() => gone(calls()[0].pid), 'the server is stopped');
+    await kimiStatus({ refresh: true });
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(calls().length, 1);
+
+    const command = { command: process.execPath, args: JSON.parse(process.env.RUNNER_KIMI_COMMAND).slice(1) };
+    const update = (mode) => updateKimiModels(command, { cwd: path.join(tmp, 'update'), env: { ...process.env, FAKE_KIMI_WEB: mode } });
+    assert.equal(await update('same'), false);
+    assert.equal(await update('early'), true);
+    await assert.rejects(update('failed'), /could not read its model list: offline/);
+    await assert.rejects(update('silent'), /stopped \(code 1\)/);
+  } finally {
+    delete process.env.FAKE_KIMI_WEB;
+    delete process.env.RUNNER_KIMI_MODEL_UPDATES;
     invalidateKimiStatus();
   }
 });

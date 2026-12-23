@@ -11,6 +11,7 @@ import { DATA_DIR } from '../paths.js';
 import { JsonRpcConnection } from './jsonrpc.js';
 import { killTree } from './processes.js';
 import { statusCache } from './statusCache.js';
+import { MODELS_EVERY_MS, MODELS_RETRY_MS, updateKimiModels } from './kimiModels.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -108,8 +109,30 @@ export async function initializeKimi(rpc, timeout) {
   }
 }
 
+const checkFolder = (home) => (home ? path.join(home, 'check') : path.join(DATA_DIR, 'kimi-check'));
+const nextModelUpdate = new Map();
+
+/**
+ * Now and then, let a signed-in Kimi update its saved model list (see kimiModels.js), in the background: the check
+ * does not wait for it, and a new model shows in the next check. A stand-in command (the tests) takes part only
+ * when RUNNER_KIMI_MODEL_UPDATES is 1.
+ */
+function updateModelsWhenDue(cmd, home) {
+  if (process.env.RUNNER_KIMI_COMMAND && process.env.RUNNER_KIMI_MODEL_UPDATES !== '1') return;
+  if (Date.now() < (nextModelUpdate.get(home) ?? 0)) return;
+  nextModelUpdate.set(home, Date.now() + MODELS_EVERY_MS);
+  updateKimiModels(cmd, { cwd: checkFolder(home), env: kimiEnv(home) }).then((changed) => {
+    if (!changed) return;
+    console.log('Kimi has a new model list.');
+    invalidateKimiStatus(home);
+  }, (error) => {
+    nextModelUpdate.set(home, Date.now() + MODELS_RETRY_MS);
+    console.warn(`Kimi's model list was not updated: ${error.message}`);
+  });
+}
+
 async function probe(cmd, home) {
-  const dir = home ? path.join(home, 'check') : path.join(DATA_DIR, 'kimi-check');
+  const dir = checkFolder(home);
   fs.mkdirSync(dir, { recursive: true });
   const child = spawn(cmd.command, [...cmd.args, 'acp'], {
     cwd: dir,
@@ -161,6 +184,7 @@ async function check(home) {
   try {
     const result = await probe(cmd, home);
     const ids = result.models.map((m) => m.id);
+    if (result.loggedIn) updateModelsWhenDue(cmd, home);
     return {
       installed: true,
       path: cmd.command,

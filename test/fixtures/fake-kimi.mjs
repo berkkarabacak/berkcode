@@ -47,6 +47,25 @@ if (args[0] === 'login' && process.env.FAKE_LOGIN_CONTROL) {
   await fakeLogin('kimi', home);
   process.exit();
 }
+// "kimi web --json": the local server that updates the saved model list. FAKE_KIMI_WEB: "new" (a model was added),
+// "same", "early" (added while the server started, so it answers that nothing changed), "failed" (Kimi could not read the list) or "silent" (stops before it is ready).
+if (args[0] === 'web' && process.env.FAKE_KIMI_WEB) {
+  if (process.env.FAKE_KIMI_WEB === 'silent') process.exit(1);
+  if (process.env.FAKE_KIMI_WEB === 'early') fs.appendFileSync(path.join(home, 'config.toml'), '[models."kimi-code/k3.2-flash"]\n');
+  const { createServer } = await import('node:http');
+  const token = 'one-time';
+  const port = Number(args[args.indexOf('--port') + 1]);
+  const web = createServer((req, res) => {
+    const good = req.method === 'POST' && req.url === '/api/v1/providers:refresh_oauth' && req.headers.authorization === `Bearer ${token}`;
+    const list = (name) => (process.env.FAKE_KIMI_WEB === name ? [{ provider: 'managed:kimi-code', reason: 'offline' }] : []);
+    if (good) fs.appendFileSync(path.join(process.env.FAKE_KIMI_STATE, 'web.jsonl'), `${JSON.stringify({ pid: process.pid, home: home ?? null })}\n`);
+    res.writeHead(good ? 200 : 401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(good ? { code: 0, data: { changed: list('new'), unchanged: [], failed: list('failed') } } : { code: 401 }));
+  });
+  await new Promise((resolve) => web.listen(port, '127.0.0.1', resolve));
+  process.stdout.write(`Starting\n${JSON.stringify({ origin: `http://127.0.0.1:${port}`, token })}\n`);
+  await new Promise(() => {});
+}
 if (args[0] !== 'acp') process.exit(2);
 const extra = path.basename(path.dirname(home ?? '')) === 'kimi' && path.basename(path.dirname(path.dirname(home ?? ''))) === 'accounts';
 const stateFile = path.join(process.env.FAKE_KIMI_STATE, extra ? `sessions-${path.basename(home)}.json` : 'sessions.json');
