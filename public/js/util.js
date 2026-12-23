@@ -164,6 +164,7 @@ export function confirmModal(title, message, confirmLabel = 'Confirm', danger = 
 // ---------- Icons (simple line icons, 24px grid) ----------
 
 const PATHS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 21v-6h4v6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',

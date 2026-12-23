@@ -1,4 +1,4 @@
-// Claude Agent Runner – browser UI (plain JavaScript, no build step).
+// Subcrew – browser UI (plain JavaScript, no build step).
 // Projects and conversations in the sidebar, with the selected conversation or page in the main view.
 import {
   $, $$, esc, md, state, api, toast, attempt, fmtTime, fmtCost, fmtDuration, timeAgo,
@@ -10,6 +10,8 @@ import { readPanelTab, savePanelTab, wirePanelResize } from './js/projectPanel.j
 import { renderFiles } from './js/projectFiles.js';
 import { renderChat, closeChat, focusChatRun, chatOnLog, chatOnRunUpdated, chatProjectUpdated, chatOnQueue, chatOnStep } from './js/chat.js';
 import { renderUsage as renderUsageView, closeUsage } from './js/usage.js';
+import { mountHome } from './js/home.js';
+import { enterPage } from './js/motion.js';
 // feat/activity-log: a session's timing header and clock times; the Runs tab's Waited and Tools.
 import { runLogLineHtml, runTimingHtml, runTools, runWaited, stepTimesOf } from './js/activity.js';
 import { openRouterModelHtml, openRouterProviderHtml, wireOpenRouterModel } from './js/openrouter.js';
@@ -219,6 +221,11 @@ function renderBanner() {
   const parts = [];
   if (accountPromptNeeded(state)) parts.push(accountFinishBannerHtml());
   if (state.guest) parts.push('<div class="banner guest-banner"><span>Demo login: you can look at everything and ask the voice assistant, but nothing is changed or saved.</span></div>');
+  if (state.guest) {
+    // The rest is about setting the app up, which a guest cannot do. The start page shows which agents rest.
+    b.innerHTML = parts.join('');
+    return;
+  }
   const counts = state.counts ?? { all: 0, claude: 0, kimi: 0, codex: 0, antigravity: 0 };
   if (state.settings && !state.settings.has_api_key && (counts.claude > 0 || counts.all === 0)) {
     parts.push(counts.claude > 0
@@ -363,11 +370,12 @@ async function refreshSidebar() {
   const [projects, folders] = await Promise.all([api('GET', '/api/projects'), api('GET', '/api/sidebar-folders').catch(() => state.folders)]);
   const shownProjects = groupProjects(projects, folders);
   const route = state.route;
-  await Promise.all(
-    [...shownProjects].flatMap(([folder, list]) => list.filter((p) =>
-      (route?.name === 'project' && route.id === p.id) || (!sidebar.collapsedFolders.has(folder) && !sidebar.collapsed.has(p.id))))
-      .map(async (p) => conversations.set(p.id, await api('GET', `/api/projects/${p.id}/conversations`).catch(() => null)))
-  );
+  const open = [...shownProjects].flatMap(([folder, list]) => list.filter((p) =>
+    (route?.name === 'project' && route.id === p.id) || (!sidebar.collapsedFolders.has(folder) && !sidebar.collapsed.has(p.id))));
+  if (open.length) {
+    const chats = await api('GET', `/api/sidebar-conversations?projects=${open.map((p) => p.id).join(',')}`).catch(() => ({}));
+    for (const [id, list] of Object.entries(chats)) conversations.set(Number(id), list);
+  }
   // The owner moved something while this was loading, or a move is still being saved: this may show the old order.
   if (request !== sidebarRequest) return;
   if (moves !== sidebar.moves || sidebar.saving) {
@@ -1340,6 +1348,7 @@ async function router() {
   routeSeq++;
   state.editing = false;
   closeUsage();
+  closeHome();
   state.route = parseRoute();
   if (state.route.name === 'settings' && !settingsAvailable(SETTINGS_PAGES[state.route.page], state)) {
     // Keep the index: on a phone it is where Settings shows its list and the way back out.
@@ -1384,6 +1393,7 @@ async function router() {
   }
   if (showingSettings || previousRoute?.name === 'settings') view.replaceChildren();
   renderSidebar();
+  if (previousRoute && previousRoute.name !== r.name) enterPage(view);
   view.className = r.name === 'project' ? 'view project-view' : showingSettings ? 'view settings-view' : 'view page-view';
   try {
     if (r.name === 'home') await renderHome();
@@ -1404,23 +1414,14 @@ async function router() {
 
 // ---------------- home ----------------
 
+let home = null;
 async function renderHome() {
-  const stale = routeGuard();
-  const projects = state.projects.length ? state.projects : await api('GET', '/api/projects');
-  if (stale()) return;
-  if (projects.length) {
-    // Continue where the work happens: the project that worked most recently.
-    const recent = [...projects].sort((a, b) => String(b.last_run?.started_at ?? '').localeCompare(String(a.last_run?.started_at ?? '')))[0];
-    location.replace(`#/project/${recent.id}`);
-    return;
-  }
-  view.innerHTML = `
-    <div class="welcome">
-      <div class="welcome-mark">${icon('spark', 30)}</div>
-      <h1>Welcome to Claude Agent Runner</h1>
-      <p class="muted">Describe a project in your own words, and an AI agent works on it step by step: when you chat with it, and on a schedule while you are away.</p>
-      <a class="btn primary big" href="#/new">${icon('plus', 16)} Add your first project</a>
-    </div>`;
+  home ??= mountHome(view, { onTalk: () => $('#voice-mic').click() });
+  return home.refresh();
+}
+function closeHome() {
+  home?.close();
+  home = null;
 }
 
 // ---------------- project: header and tabs ----------------
@@ -2768,7 +2769,8 @@ function refreshCurrent() {
     try {
       await refreshState();
       refreshSidebarSoon();
-      if (r?.name === 'schedules') await renderSchedules();
+      if (r?.name === 'home') await home?.refresh();
+      else if (r?.name === 'schedules') await renderSchedules();
       else if (r?.name === 'usage') await renderUsagePage();
       else if (r?.name === 'project') {
         const before = state.project;
@@ -3099,7 +3101,9 @@ window.addEventListener('keydown', (e) => {
 (async function init() {
   syncSidebar();
   await refreshState().catch(() => {});
-  await refreshSidebar().catch(() => {});
+  const sidebarReady = refreshSidebar().catch(() => {});
+  // A project page starts from the lists the sidebar loads. The others need not wait for them.
+  if (parseRoute().name === 'project') await sidebarReady;
   connectEvents();
   router();
 })();

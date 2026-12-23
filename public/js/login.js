@@ -1,4 +1,5 @@
 import { agentIcon } from './agentIcons.js';
+import { driftingColours } from './motion.js';
 import {
   DEFAULT_LOGIN_OPTIONS, pageRoute, getLoginOptions, signIn, getInvite, acceptInvite, getReset, resetPassword, createAccount,
   providerStartHtml, emailOnlyHtml, passwordStepHtml, sharedPasswordHtml, demoHtml, signupHtml, signupClosedHtml,
@@ -10,6 +11,8 @@ import {
 
 const center = document.querySelector('#signin-center');
 const shell = document.querySelector('#signin-shell');
+const colours = document.querySelector('#signin-colours');
+if (colours?.getClientRects().length) driftingColours(colours); // Not on a phone: the picture side is hidden there.
 const route = pageRoute(location.pathname);
 const params = new URLSearchParams(location.search);
 const continuation = params.get('continue') || '';

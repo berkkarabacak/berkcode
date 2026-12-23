@@ -30,6 +30,7 @@ import { backupInfo, makeBackup, importBackup, backupFileName, cleanUpAfterResto
 import { listProjects, setProjectOrder, getProject, createProject, updateProject, deleteProject, deletableFolder, setProjectFields, monthCost, openRouterMonthCost, openAiMonthCost, budgetPaused, effectiveLimits, AGENTS, EFFORTS, OPENROUTER_PROVIDER_SORTS, isSubscription, MAX_NAME_LENGTH, projectAgent, projectRunBlock } from './projects.js';
 import { searchAll } from './search.js';
 import { usageReport } from './usage.js';
+import { overview } from './overview.js';
 // feat/activity-log: the daily history and the activity report.
 import { activityReport, activityQuery, catchUpDays, snapshotRecentDays } from './dailyStats.js';
 import { accountDetails, accountsFor, addAccount, getAccount, isAccountAgent, mainLoginCommand, orderAccounts, removeAccount, subscriptionStatus } from './accounts.js';
@@ -723,6 +724,9 @@ app.post('/api/schedule/preview', wrap((req) => {
 
 app.get('/api/search', wrap((req) => searchAll(req.query.q)));
 
+// The start page: 30 days of work, who works now and the latest results (src/overview.js).
+app.get('/api/overview', wrap(() => overview()));
+
 app.get('/api/usage', wrap((req) => usageReport(String(req.query.period || 'today'))));
 // feat/activity-log: the activity report for the app's own pages, with step labels.
 // ?days=14 (1-90): the Usage page's "Day by day" covers that many days, whatever the period.
@@ -1119,6 +1123,12 @@ app.put('/api/order/projects/:id/conversations', wrap((req) => {
 app.get('/api/projects/:id/conversations', wrap((req) => {
   const p = requireProject(req.params.id);
   return listConversations(p.id, activeConversationId(p.id));
+}));
+
+/** The chats of several projects at once (?projects=3,7): the sidebar shows them all, and one request each was slow. */
+app.get('/api/sidebar-conversations', wrap((req) => {
+  const wanted = new Set(String(req.query.projects ?? '').split(',').map(Number).filter((id) => Number.isInteger(id) && id > 0));
+  return Object.fromEntries(listProjects().filter((p) => wanted.has(p.id)).map((p) => [p.id, listConversations(p.id, activeConversationId(p.id))]));
 }));
 
 /** A title of the owner's own (empty: automatic again), and whether the chat is pinned. */
@@ -1524,6 +1534,14 @@ app.use('/preview/:id', (req, res) => {
 // ---------- Static UI ----------
 
 app.get('/vendor/marked.js', (req, res) => res.sendFile(path.join(APP_ROOT, 'node_modules', 'marked', 'lib', 'marked.umd.js')));
+// Movement (public/js/motion.js): ready-made browser modules, served as they are. index.html's import map names them.
+for (const [name, dir] of Object.entries({
+  'paper-shaders': ['@paper-design', 'shaders', 'dist'],
+  'number-flow': ['number-flow', 'dist'],
+  'auto-animate': ['@formkit', 'auto-animate'],
+})) {
+  app.use(`/vendor/${name}`, express.static(path.join(APP_ROOT, 'node_modules', ...dir), { index: false, setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
+}
 app.use(express.static(path.join(APP_ROOT, 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
