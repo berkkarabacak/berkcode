@@ -15,7 +15,7 @@ const HOUR = 3_600_000;
 
 const round = (value, digits = 2) => Number(value.toFixed(digits));
 
-/** The first sentence of an agent's closing words, without Markdown marks: one line for the list of results. */
+/** The first sentence of an agent's closing words (with the next ones while it says too little), without Markdown marks. */
 export function firstSentence(text, max = 170) {
   const plain = String(text ?? '')
     .replace(/```[\s\S]*?```/g, ' ')
@@ -24,7 +24,11 @@ export function firstSentence(text, max = 170) {
     .replace(/[*_`~]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const sentence = plain.split(/(?<=[.!?])\s+(?=[\p{Lu}\d"'(])/u)[0] ?? '';
+  let sentence = '';
+  for (const part of plain.split(/(?<=[.!?])\s+(?=[\p{Lu}\d"'(])/u)) {
+    sentence = `${sentence} ${part}`.trim();
+    if (sentence.length >= 25) break;
+  }
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
 
@@ -95,13 +99,14 @@ export function overview(at = new Date()) {
     queued: w.queued,
   }));
 
+  // One row per project, its newest result: SQLite takes the other columns from the row that has the MAX.
   const latest = db.prepare(`
-    SELECT r.id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent, r.conversation_id, r.ended_at,
+    SELECT MAX(r.id) AS id, r.project_id, p.name AS project, COALESCE(r.agent, p.agent) AS agent, r.conversation_id, r.ended_at,
            r.duration_ms, r.summary, r.changed_files
     FROM runs r JOIN projects p ON p.id = r.project_id
     LEFT JOIN conversation_meta m ON m.conversation_id = r.conversation_id AND m.project_id = r.project_id
     WHERE r.status = 'success' AND r.ended_at IS NOT NULL AND m.deleted_at IS NULL
-    ORDER BY r.id DESC LIMIT ?
+    GROUP BY r.project_id ORDER BY MAX(r.id) DESC LIMIT ?
   `).all(LATEST).map((run) => ({
     id: run.id,
     project_id: run.project_id,

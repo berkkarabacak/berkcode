@@ -79,14 +79,14 @@ export function niceTop(max) {
   return steps.find((s) => s >= max) ?? Math.ceil(max / 100) * 100;
 }
 
-function chartHtml(days) {
+export function chartHtml(days) {
   const top = niceTop(Math.max(...days.map((d) => d.hours), 0));
   const label = (d) => dayName(d.day, { day: 'numeric', month: 'short' });
   const marks = [0, 7, 14, 21, days.length - 1];
   return `
     <div class="home-grid" aria-hidden="true"><span>${top} h</span><span>${top / 2} h</span><span>0</span></div>
     <div class="home-bars" aria-hidden="true">
-      ${days.map((d, i) => `<div class="home-bar" data-day="${i}"><i style="--v:${top ? (d.hours / top).toFixed(4) : 0};--i:${i}"${d.hours ? '' : ' class="empty"'}></i></div>`).join('')}
+      ${days.map((d, i) => `<div class="home-bar" data-day="${i}"><i style="--v:${top ? (d.hours / top).toFixed(4) : 0};--i:${i}"${d.hours ? '' : ' class="is-quiet"'}></i></div>`).join('')}
     </div>
     <div class="home-axis" aria-hidden="true">${marks.map((i) => `<span style="--at:${(i + 0.5) / days.length}">${i === days.length - 1 ? 'Today' : label(days[i])}</span>`).join('')}</div>
     <div class="home-tip" id="home-tip" hidden></div>
