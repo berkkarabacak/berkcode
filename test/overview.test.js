@@ -50,7 +50,7 @@ test('it counts the sessions of the last 30 days, by agent and by day', () => {
   const a = createProject({ name: 'Recipe box', folder: path.join(tmp, 'projects', 'a'), agent: 'kimi' });
   const b = createProject({ name: 'Invoice reader', folder: path.join(tmp, 'projects', 'b'), agent: 'claude' });
   addRun(a.id, { summary: 'An older result of the same project.' });
-  addRun(a.id, { summary: '**Added** the [search](https://x.test). It finds recipes by ingredient.', changed_files: '["a.js","b.js"]' });
+  addRun(a.id, { summary: '**Added** the [search](https://x.test). It finds recipes by ingredient.', changed_files: '{"added":["a.js"],"changed":["b.js"],"removed":[]}' });
   addRun(b.id, { agent: 'claude', status: 'failed', cost_usd: 1.25, duration_ms: HOUR });
   addRun(b.id, { agent: 'claude', status: 'skipped' });
   addRun(b.id, { agent: 'claude', started_at: new Date(now - 40 * 24 * HOUR).toISOString(), ended_at: new Date(now - 40 * 24 * HOUR).toISOString(), status: 'failed' });

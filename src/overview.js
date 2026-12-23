@@ -6,7 +6,7 @@ import { AGENTS, listProjects } from './projects.js';
 import { workingNow, usageRange } from './usage.js';
 import { availabilityFacts } from './availability.js';
 import { conversationTitle } from './conversations.js';
-import { dayKey } from './dailyStats.js';
+import { dayKey, filesCount } from './dailyStats.js';
 import { redact } from './redact.js';
 
 const OVERVIEW_DAYS = 30;
@@ -31,15 +31,6 @@ export function firstSentence(text, max = 170) {
   }
   return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
 }
-
-const changedFiles = (json) => {
-  try {
-    const list = JSON.parse(json || '[]');
-    return Array.isArray(list) ? list.length : 0;
-  } catch {
-    return 0;
-  }
-};
 
 export function overview(at = new Date()) {
   const { start, end } = usageRange('30days', at);
@@ -116,7 +107,7 @@ export function overview(at = new Date()) {
     title: run.conversation_id == null ? run.project : conversationTitle(run.conversation_id),
     ended_at: run.ended_at,
     duration_ms: run.duration_ms,
-    files: changedFiles(run.changed_files),
+    files: filesCount(run.changed_files) ?? 0,
     summary: redact(firstSentence(run.summary)),
   }));
 
