@@ -31,7 +31,8 @@ export function rollNumber(el, value, format = {}) {
     flow.transformTiming = { duration: 900, easing: 'cubic-bezier(.2, .7, .2, 1)' };
     el.replaceChildren(flow);
     flow.update(reducedMotion() ? value : 0);
-    if (!reducedMotion()) requestAnimationFrame(() => setTimeout(() => flow.update(Number(el.dataset.value)), 60));
+    // A timer, not an animation frame: a page in the background gets no frames and would stay at 0.
+    if (!reducedMotion()) setTimeout(() => flow.update(Number(el.dataset.value)), 100);
   });
 }
 

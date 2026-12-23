@@ -1392,6 +1392,10 @@ async function router() {
     settingsNav = null;
   }
   if (showingSettings || previousRoute?.name === 'settings') view.replaceChildren();
+  else if (r.name === 'project' && previousRoute && previousRoute.name !== 'project') {
+    // A project has a layout of its own: the page before must not show in it while the project loads.
+    view.innerHTML = '<div class="tab-content is-chat"><p class="project-loading muted">Loading…</p></div>';
+  }
   renderSidebar();
   if (previousRoute && previousRoute.name !== r.name) enterPage(view);
   view.className = r.name === 'project' ? 'view project-view' : showingSettings ? 'view settings-view' : 'view page-view';
