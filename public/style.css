@@ -966,7 +966,7 @@ a.signin-btn { text-decoration: none; }
 .signin-shell.compact .signin-switch { margin-top: 14px; }
 
 .signin-art { flex: 1; min-width: 0; min-height: calc(100dvh - 28px); margin: 14px 14px 14px 0; border-radius: 22px; background: radial-gradient(ellipse 70% 60% at 78% 22%, var(--signin-art-glow), transparent 70%), radial-gradient(ellipse 60% 55% at 10% 96%, var(--signin-art-bottom), transparent 70%), var(--signin-art-base); position: relative; overflow: hidden; padding: clamp(70px, 8.85vw, 121px) clamp(28px, 4.7vw, 64px) 52px; display: flex; flex-direction: column; }
-/* The picture side moves (public/js/motion.js): drifting colours, and the example job plays once. */
+/* The picture side moves (public/js/colours.js): drifting colours, and the example job plays once. */
 .signin-art { isolation: isolate; }
 .signin-colours { position: absolute; inset: 0; z-index: -1; }
 .signin-colours canvas { opacity: 0; transition: opacity 1.2s ease; }

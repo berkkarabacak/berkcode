@@ -2,7 +2,8 @@
 // Everything on it comes from GET /api/overview (src/overview.js). Nothing is a sample.
 import { $, $$, api, esc, state, icon, agentAvatar, fmtDuration, timeAgo } from './util.js';
 import { untilText } from './availability.js';
-import { driftingColours, reducedMotion, rollNumber, slideRows } from './motion.js';
+import { driftingColours, reducedMotion } from './colours.js';
+import { rollNumber, slideRows } from './motion.js';
 
 const REFRESH_MS = 30_000;
 const RESULTS = 5;

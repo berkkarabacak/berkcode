@@ -106,8 +106,8 @@ test('the sign-in page may load every file its movement needs, and nothing else 
     const source = fs.readFileSync(fileOf(url), 'utf8');
     for (const [, target] of source.matchAll(/^import\s[^;]*?from\s*["'](\.[^"']+)["']/gm)) walk(new URL(target, `http://x${url}`).pathname);
   };
-  for (const url of ['/js/login.js', '/js/motion.js', '/vendor/paper-shaders/shader-mount.js', '/vendor/paper-shaders/shaders/mesh-gradient.js']) walk(url);
-  for (const url of ['/js/home.js', '/home.css', '/vendor/number-flow/index.mjs', '/vendor/paper-shaders/index.js', '/api/overview']) {
+  for (const url of ['/js/login.js', '/js/colours.js', '/vendor/paper-shaders/shader-mount.js', '/vendor/paper-shaders/shaders/mesh-gradient.js']) walk(url);
+  for (const url of ['/js/home.js', '/js/motion.js', '/home.css', '/vendor/number-flow/index.mjs', '/vendor/paper-shaders/index.js', '/api/overview']) {
     assert.equal(isOpenPath('GET', url), false, url);
   }
 });
